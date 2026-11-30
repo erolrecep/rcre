@@ -2,13 +2,18 @@
 """
 RCRE Single-Header Amalgamation Script (Phase 6 Packaging)
 
-Bundles the public C23 header, autograd extensions, and all core kernel implementations
-into a single standalone header file: dist/rcre.h.
+Bundles the public C23 header and selected subsystem implementations into a
+single standalone header file.
 
 Usage:
-    python3 scripts/amalgamate.py
+    python3 scripts/amalgamate.py                     # full -> dist/rcre.h
+    python3 scripts/amalgamate.py --profile=core      # core -> dist/rcre_core.h
+    python3 scripts/amalgamate.py --profile=cv        # cv   -> dist/rcre_cv.h
+    python3 scripts/amalgamate.py --profile=ds        # ds   -> dist/rcre_ds.h
+    python3 scripts/amalgamate.py --profile=full --out path/to/rcre.h
 """
 
+import argparse
 import os
 import re
 from pathlib import Path
@@ -17,6 +22,63 @@ ROOT = Path(__file__).resolve().parent.parent
 INCLUDE_DIR = ROOT / "include"
 SRC_DIR = ROOT / "src"
 DIST_DIR = ROOT / "dist"
+
+CORE_FILES = [
+    SRC_DIR / "hal" / "kernels_scalar.c",
+    SRC_DIR / "hal" / "kernels_neon.c",
+    SRC_DIR / "hal" / "kernels_avx2.c",
+    SRC_DIR / "hal" / "kernels_avx512.c",
+    SRC_DIR / "hal" / "kernels_wasm.c",
+    SRC_DIR / "hal" / "cpu_probe.c",
+    SRC_DIR / "hal" / "hal_dispatch.c",
+    SRC_DIR / "core" / "arena.c",
+    SRC_DIR / "core" / "slice.c",
+    SRC_DIR / "core" / "str.c",
+    SRC_DIR / "core" / "tensor.c",
+    SRC_DIR / "core" / "linalg.c",
+    SRC_DIR / "core" / "reduce.c",
+    SRC_DIR / "core" / "sf.c",
+    SRC_DIR / "core" / "rng.c",
+    SRC_DIR / "core" / "adapt.c",
+    SRC_DIR / "core" / "threadpool.c",
+    SRC_DIR / "core" / "prof.c",
+]
+
+CV_EXTRA_FILES = [
+    SRC_DIR / "core" / "io.c",
+    SRC_DIR / "cv" / "color.c",
+    SRC_DIR / "cv" / "geom.c",
+    SRC_DIR / "cv" / "resize_gm.c",
+    SRC_DIR / "cv" / "filter.c",
+    SRC_DIR / "cv" / "fft.c",
+    SRC_DIR / "cv" / "features.c",
+    SRC_DIR / "cv" / "homography.c",
+    SRC_DIR / "cv" / "optical_flow.c",
+    SRC_DIR / "cv" / "nn.c",
+    SRC_DIR / "cv" / "codec.c",
+    SRC_DIR / "cv" / "onnx_subset.c",
+]
+
+DS_EXTRA_FILES = [
+    SRC_DIR / "core" / "io.c",
+    SRC_DIR / "core" / "df.c",
+    SRC_DIR / "core" / "sparse.c",
+    SRC_DIR / "core" / "fft.c",
+    SRC_DIR / "core" / "direct.c",
+    SRC_DIR / "core" / "krylov.c",
+    SRC_DIR / "core" / "stream.c",
+    SRC_DIR / "core" / "opt.c",
+    SRC_DIR / "ml" / "linear.c",
+    SRC_DIR / "ml" / "cluster.c",
+    SRC_DIR / "ml" / "e_means.c",
+    SRC_DIR / "ml" / "gbdt_infer.c",
+    SRC_DIR / "ml" / "forest.c",
+    SRC_DIR / "ml" / "hnsw.c",
+    SRC_DIR / "ml" / "stat.c",
+    SRC_DIR / "ml" / "prep.c",
+    SRC_DIR / "ml" / "metric.c",
+    SRC_DIR / "nn" / "vis_ds.c",
+]
 
 C_FILES = [
     SRC_DIR / "hal" / "kernels_scalar.c",
@@ -98,6 +160,63 @@ C_FILES = [
     SRC_DIR / "gen" / "lifecycle.c",
 ]
 
+PROFILES = {
+    "core": {
+        "default_out": DIST_DIR / "rcre_core.h",
+        "inline_headers": ["rcre_str.h"],
+        "append_headers": [
+            ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
+        ],
+        "internals": ["hal", "rng"],
+        "c_files": CORE_FILES,
+    },
+    "cv": {
+        "default_out": DIST_DIR / "rcre_cv.h",
+        "inline_headers": ["rcre_str.h", "rcre_io.h", "rcre_codec.h"],
+        "append_headers": [
+            ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
+        ],
+        "internals": ["hal", "rng"],
+        "c_files": CORE_FILES + CV_EXTRA_FILES,
+    },
+    "ds": {
+        "default_out": DIST_DIR / "rcre_ds.h",
+        "inline_headers": [
+            "rcre_str.h", "rcre_io.h", "rcre_df.h",
+            "rcre_stat.h", "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h",
+        ],
+        "append_headers": [
+            ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
+            ("Sparse Matrix & Pruning Engine (rcre_sparse)", INCLUDE_DIR / "rcre_sparse.h"),
+        ],
+        "internals": ["hal", "ml", "emeans", "rng"],
+        "c_files": CORE_FILES + DS_EXTRA_FILES,
+    },
+    "full": {
+        "default_out": DIST_DIR / "rcre.h",
+        "inline_headers": [
+            "rcre_str.h", "rcre_autograd.h", "rcre_transformer.h", "rcre_io.h",
+            "rcre_llm.h", "rcre_codec.h", "rcre_df.h", "rcre_stat.h",
+            "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h", "rcre_gen.h",
+        ],
+        "append_headers": [
+            ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
+            ("H6 GPU Bridge (rcre_gpu; cpu backend bundled, cuda is an opt-in TU)", INCLUDE_DIR / "extras" / "rcre_gpu.h"),
+            ("H9 MPI shim (rcre_mpi; loopback bundled, real MPI is an opt-in TU)", INCLUDE_DIR / "extras" / "rcre_mpi.h"),
+            ("Sparse Matrix & Pruning Engine (rcre_sparse)", INCLUDE_DIR / "rcre_sparse.h"),
+            ("HPC Natural Language Processing Engine (rcre_nlp)", INCLUDE_DIR / "rcre_nlp.h"),
+        ],
+        "internals": ["hal", "ml", "emeans", "rng", "transformer", "gen"],
+        "c_files": C_FILES,
+    },
+}
+
+ALL_INLINE_HEADERS = [
+    "rcre_str.h", "rcre_autograd.h", "rcre_transformer.h", "rcre_io.h",
+    "rcre_llm.h", "rcre_codec.h", "rcre_df.h", "rcre_stat.h",
+    "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h", "rcre_gen.h",
+]
+
 def clean_file_content(content: str) -> str:
     """Removes local includes that are redundant in amalgamated file."""
     lines = []
@@ -147,112 +266,85 @@ def verify_symbol_uniqueness(c_files):
         raise ValueError(f"Duplicate static symbols detected during amalgamation: {duplicates}")
 
 def main():
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
-    out_file = DIST_DIR / "rcre.h"
+    parser = argparse.ArgumentParser(
+        description="Amalgamate RCRE into a standalone single-header C23 release."
+    )
+    parser.add_argument(
+        "--profile",
+        choices=sorted(PROFILES.keys()),
+        default="full",
+        help="Subsystem bundle profile: core, cv, ds, or full (default: full)",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output header path (defaults to dist/rcre.h for full, dist/rcre_<profile>.h otherwise)",
+    )
+    args = parser.parse_args()
 
-    print(f"📦 Amalgamating RCRE into {out_file}...")
+    spec = PROFILES[args.profile]
+    out_file = args.out if args.out is not None else spec["default_out"]
+    out_file.parent.mkdir(parents=True, exist_ok=True)
 
-    verify_symbol_uniqueness(C_FILES)
+    c_files = spec["c_files"]
+    inline_set = set(spec["inline_headers"])
+
+    print(f"📦 Amalgamating RCRE [profile={args.profile}] into {out_file}...")
+
+    verify_symbol_uniqueness(c_files)
 
     header_content = (INCLUDE_DIR / "rcre.h").read_text(encoding="utf-8")
-    str_header = (INCLUDE_DIR / "rcre_str.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_str.h"', clean_file_content(str_header))
+    for hdr_name in ALL_INLINE_HEADERS:
+        directive = f'#include "{hdr_name}"'
+        if hdr_name in inline_set:
+            hdr_text = (INCLUDE_DIR / hdr_name).read_text(encoding="utf-8")
+            header_content = header_content.replace(directive, clean_file_content(hdr_text))
+        else:
+            header_content = header_content.replace(
+                directive,
+                f"/* [{hdr_name} omitted in --profile={args.profile}] */",
+            )
 
-    autograd_header = (INCLUDE_DIR / "rcre_autograd.h").read_text(encoding="utf-8")
-    autograd_clean = clean_file_content(autograd_header)
-    header_content = header_content.replace('#include "rcre_autograd.h"', autograd_clean)
+    for title, hdr_path in spec["append_headers"]:
+        hdr_text = hdr_path.read_text(encoding="utf-8")
+        header_content += f"\n/* --- {title} --- */\n" + clean_file_content(hdr_text) + "\n"
 
-    transformer_header = (INCLUDE_DIR / "rcre_transformer.h").read_text(encoding="utf-8")
-    transformer_clean = clean_file_content(transformer_header)
-    header_content = header_content.replace('#include "rcre_transformer.h"', transformer_clean)
-
-    io_header = (INCLUDE_DIR / "rcre_io.h").read_text(encoding="utf-8")
-    io_clean = clean_file_content(io_header)
-    header_content = header_content.replace('#include "rcre_io.h"', io_clean)
-
-    llm_header = (INCLUDE_DIR / "rcre_llm.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_llm.h"', clean_file_content(llm_header))
-
-    codec_header = (INCLUDE_DIR / "rcre_codec.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_codec.h"', clean_file_content(codec_header))
-
-    df_header = (INCLUDE_DIR / "rcre_df.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_df.h"', clean_file_content(df_header))
-
-    stat_header = (INCLUDE_DIR / "rcre_stat.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_stat.h"', clean_file_content(stat_header))
-
-    prep_header = (INCLUDE_DIR / "rcre_prep.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_prep.h"', clean_file_content(prep_header))
-
-    metric_header = (INCLUDE_DIR / "rcre_metric.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_metric.h"', clean_file_content(metric_header))
-
-    vis_ds_header = (INCLUDE_DIR / "rcre_vis_ds.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_vis_ds.h"', clean_file_content(vis_ds_header))
-
-    gen_header = (INCLUDE_DIR / "rcre_gen.h").read_text(encoding="utf-8")
-    header_content = header_content.replace('#include "rcre_gen.h"', clean_file_content(gen_header))
-
-    prof_header = (INCLUDE_DIR / "rcre_prof.h").read_text(encoding="utf-8")
-    header_content = header_content + "\n" + "/* --- Profiling & Telemetry Subsystem (rcre_prof) --- */\n" + clean_file_content(prof_header) + "\n"
-
-    gpu_header = (INCLUDE_DIR / "extras" / "rcre_gpu.h").read_text(encoding="utf-8")
-    header_content = header_content + "\n" + "/* --- H6 GPU Bridge (rcre_gpu; cpu backend bundled, cuda is an opt-in TU) --- */\n" + clean_file_content(gpu_header) + "\n"
-    mpi_header = (INCLUDE_DIR / "extras" / "rcre_mpi.h").read_text(encoding="utf-8")
-    header_content = header_content + "\n" + "/* --- H9 MPI shim (rcre_mpi; loopback bundled, real MPI is an opt-in TU) --- */\n" + clean_file_content(mpi_header) + "\n"
-
-    sparse_header = (INCLUDE_DIR / "rcre_sparse.h").read_text(encoding="utf-8")
-    header_content = header_content + "\n" + "/* --- Sparse Matrix & Pruning Engine (rcre_sparse) --- */\n" + clean_file_content(sparse_header) + "\n"
-
-    nlp_header = (INCLUDE_DIR / "rcre_nlp.h").read_text(encoding="utf-8")
-    header_content = header_content + "\n" + "/* --- HPC Natural Language Processing Engine (rcre_nlp) --- */\n" + clean_file_content(nlp_header) + "\n"
-
-    hal_internal = (SRC_DIR / "hal" / "hal_internal.h").read_text(encoding="utf-8")
-    ml_internal = (SRC_DIR / "ml" / "ml_internal.h").read_text(encoding="utf-8")
-    em_internal = (SRC_DIR / "ml" / "e_means_internal.h").read_text(encoding="utf-8")
-    rng_internal = (SRC_DIR / "core" / "rcre_rng.h").read_text(encoding="utf-8")
-    pcg_table = (SRC_DIR / "core" / "rng_pcg_table.h").read_text(encoding="utf-8")
-    sobol_table = (SRC_DIR / "core" / "rng_sobol_table.h").read_text(encoding="utf-8")
-    transformer_internal = (SRC_DIR / "transformer" / "transformer_internal.h").read_text(encoding="utf-8")
-    gen_sample_internal = (SRC_DIR / "gen" / "gen_diff_sample_int.h").read_text(encoding="utf-8")
+    internals = set(spec["internals"])
+    internal_blocks = []
+    if "hal" in internals:
+        internal_blocks.append(("Internal Hardware Abstraction Layer Declarations", SRC_DIR / "hal" / "hal_internal.h"))
+    if "ml" in internals:
+        internal_blocks.append(("Internal Machine Learning Mathematical Primitives", SRC_DIR / "ml" / "ml_internal.h"))
+    if "emeans" in internals:
+        internal_blocks.append(("e-means State Machine (test-visible internals)", SRC_DIR / "ml" / "e_means_internal.h"))
+    if "rng" in internals:
+        internal_blocks.append(("Internal Random Number Generation", SRC_DIR / "core" / "rcre_rng.h"))
+        internal_blocks.append(("PCG64 Skip-Ahead Jump Table (H1)", SRC_DIR / "core" / "rng_pcg_table.h"))
+        internal_blocks.append(("Sobol' Direction Numbers (H1)", SRC_DIR / "core" / "rng_sobol_table.h"))
+    if "transformer" in internals:
+        internal_blocks.append(("Internal Transformer Definitions & Helpers", SRC_DIR / "transformer" / "transformer_internal.h"))
+    if "gen" in internals:
+        internal_blocks.append(("Generative Diffusion Sampler Steppers (shared DDPM/DDIM)", SRC_DIR / "gen" / "gen_diff_sample_int.h"))
 
     out_lines = []
     out_lines.append("/* ========================================================================= */")
-    out_lines.append("/* RCRE — Recep's Code Run Everywhere (Amalgamated Single-Header C23)        */")
+    out_lines.append(f"/* RCRE — Recep's Code Run Everywhere (Single-Header C23, profile={args.profile}) */")
     out_lines.append("/* License: GNU AGPLv3 / Commercial | Auto-generated by amalgamate.py        */")
     out_lines.append("/* ========================================================================= */")
+    out_lines.append(f"#define RCRE_AMALGAMATED_PROFILE_{args.profile.upper()} 1")
     out_lines.append("")
     out_lines.append(header_content)
     out_lines.append("")
     out_lines.append("#ifdef RCRE_IMPLEMENTATION")
     out_lines.append("")
-    out_lines.append("/* --- Internal Hardware Abstraction Layer Declarations --- */")
-    out_lines.append(clean_file_content(hal_internal))
-    out_lines.append("")
-    out_lines.append("/* --- Internal Machine Learning Mathematical Primitives --- */")
-    out_lines.append(clean_file_content(ml_internal))
-    out_lines.append("")
-    out_lines.append("/* --- e-means State Machine (test-visible internals) --- */")
-    out_lines.append(clean_file_content(em_internal))
-    out_lines.append("")
-    out_lines.append("/* --- Internal Random Number Generation --- */")
-    out_lines.append(clean_file_content(rng_internal))
-    out_lines.append("")
-    out_lines.append("/* --- PCG64 Skip-Ahead Jump Table (H1) --- */")
-    out_lines.append(clean_file_content(pcg_table))
-    out_lines.append("")
-    out_lines.append("/* --- Sobol' Direction Numbers (H1) --- */")
-    out_lines.append(clean_file_content(sobol_table))
-    out_lines.append("")
-    out_lines.append("/* --- Internal Transformer Definitions & Helpers --- */")
-    out_lines.append(clean_file_content(transformer_internal))
-    out_lines.append("")
-    out_lines.append("/* --- Generative Diffusion Sampler Steppers (shared DDPM/DDIM) --- */")
-    out_lines.append(clean_file_content(gen_sample_internal))
-    out_lines.append("")
 
-    for c_file in C_FILES:
+    for title, path in internal_blocks:
+        out_lines.append(f"/* --- {title} --- */")
+        out_lines.append(clean_file_content(path.read_text(encoding="utf-8")))
+        out_lines.append("")
+
+    for c_file in c_files:
         print(f"  -> Bundling {c_file.relative_to(ROOT)}...")
         out_lines.append(f"/* --- Source: {c_file.name} --- */")
         code = clean_file_content(c_file.read_text(encoding="utf-8"))
@@ -269,7 +361,7 @@ def main():
         if re.match(r'^\s*#include\s*"', ln)
     ]
     if leaked:
-        raise ValueError(f"Un-inlined local #include directives leaked into dist/rcre.h: {leaked[:10]}")
+        raise ValueError(f"Un-inlined local #include directives leaked into {out_file}: {leaked[:10]}")
     out_file.write_text(full_amalgamated, encoding="utf-8")
 
     file_size_kb = len(full_amalgamated.encode('utf-8')) / 1024
