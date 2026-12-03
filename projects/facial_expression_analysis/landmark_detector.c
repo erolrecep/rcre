@@ -141,7 +141,7 @@ static void find_mouth_fissure(const uint8_t* rgb, const uint8_t* gray, int w,
 }
 
 /* Find mouth corner constrained to anthropometric mouth span */
-static void find_mouth_corner_constrained(const uint8_t* rgb, const uint8_t* gray, int w, 
+static void find_mouth_corner_constrained(const uint8_t* rgb, const uint8_t* gray, int w, int h,
                                           int rx0, int ry0, int rx1, int ry1, bool is_left, 
                                           float* out_x, float* out_y) {
     float best_x = (float)(rx0 + rx1) * 0.5f;
@@ -149,6 +149,7 @@ static void find_mouth_corner_constrained(const uint8_t* rgb, const uint8_t* gra
     float max_score = -1e9f;
 
     for (int y = ry0; y <= ry1; ++y) {
+        if (y < 0 || y >= h) continue;
         for (int x = rx0; x <= rx1; ++x) {
             if (x < 0 || x >= w) continue;
             size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
@@ -276,8 +277,8 @@ RCRE_NODISCARD int rcre_detect_landmarks(const uint8_t* canonical_rgb,
     float mouth_lx = mid_eye_x - mouth_half_w, mouth_ly = mouth_center_y;
     float mouth_rx = mid_eye_x + mouth_half_w, mouth_ry = mouth_center_y;
 
-    find_mouth_corner_constrained(canonical_rgb, blurred, W, left_c_x0, my_min, left_c_x1, my_max, true, &mouth_lx, &mouth_ly);
-    find_mouth_corner_constrained(canonical_rgb, blurred, W, right_c_x0, my_min, right_c_x1, my_max, false, &mouth_rx, &mouth_ry);
+    find_mouth_corner_constrained(canonical_rgb, blurred, W, H, left_c_x0, my_min, left_c_x1, my_max, true, &mouth_lx, &mouth_ly);
+    find_mouth_corner_constrained(canonical_rgb, blurred, W, H, right_c_x0, my_min, right_c_x1, my_max, false, &mouth_rx, &mouth_ry);
 
     out_landmarks->points[LANDMARK_MOUTH_LEFT_CORNER] = (RCRE_LandmarkPoint){mouth_lx, mouth_ly, 0.85f};
     out_landmarks->points[LANDMARK_MOUTH_RIGHT_CORNER] = (RCRE_LandmarkPoint){mouth_rx, mouth_ry, 0.85f};
