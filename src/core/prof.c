@@ -183,10 +183,15 @@ static uint64_t os_rss_bytes(void) {
 uint64_t rcre_prof_rss_bytes(void) { return os_rss_bytes(); }
 
 void rcre_prof_cpu_time_ns(uint64_t* user_ns, uint64_t* sys_ns) {
+#if defined(__APPLE__) || defined(__linux__)
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);
     *user_ns = (uint64_t)ru.ru_utime.tv_sec * 1000000000ULL + (uint64_t)ru.ru_utime.tv_usec * 1000ULL;
     *sys_ns  = (uint64_t)ru.ru_stime.tv_sec * 1000000000ULL + (uint64_t)ru.ru_stime.tv_usec * 1000ULL;
+#else
+    *user_ns = 0;
+    *sys_ns  = 0;
+#endif
 }
 
 int rcre_prof_disk_io_bytes(uint64_t* read_bytes, uint64_t* write_bytes) {

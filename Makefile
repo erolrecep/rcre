@@ -174,6 +174,7 @@ SRCS = src/core/arena.c \
        src/gen/vae.c \
        src/gen/diffusion.c \
        src/gen/vit_dit.c \
+       src/gen/text_dit.c \
        src/gen/lifecycle.c
 SRCS += $(ZSTD_SRC)
 # H6: GPU bridge registry + CPU reference backend (zero-dependency, always

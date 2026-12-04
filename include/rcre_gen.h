@@ -518,6 +518,18 @@ RCRE_NODISCARD int rcre_gen_load_quantized(
 );
 
 /**
+ * @brief Loads and dequantizes an "RGQ1" quantized checkpoint directly from an
+ *        in-memory byte buffer (ideal for WebAssembly fetch() without filesystem I/O).
+ */
+RCRE_NODISCARD int rcre_gen_load_quantized_mem(
+    RCRE_Tensor* const* params,
+    size_t num_params,
+    const uint8_t* data,
+    size_t nbytes,
+    RCRE_GenQuantType* out_qtype
+);
+
+/**
  * @brief Auto-detects file format ("RGC1", "RGQ1", or ".safetensors") and loads
  *        weights into params[]. Optionally writes human-readable format tag.
  */
@@ -529,6 +541,189 @@ RCRE_NODISCARD int rcre_gen_load_any(
     char* out_format,
     size_t max_fmt
 );
+
+/* ========================================================================= */
+/* 7. Text-Conditioned Diffusion Transformer (RCRE_TextDiT) w/ CFG & DDIM    */
+/* ========================================================================= */
+
+typedef struct {
+    size_t in_channels;     /* 3 for RGB pixel space; 4 for latent space     */
+    size_t height;          /* Divisible by patch_size (e.g., 32 or 16)      */
+    size_t width;           /* Divisible by patch_size (e.g., 32 or 16)      */
+    size_t patch_size;      /* e.g., 4 for 32x32, 2 for 16x16                */
+    size_t embed_dim;       /* Even & divisible by num_heads (e.g., 128)     */
+    size_t num_heads;       /* e.g., 4                                       */
+    size_t num_layers;      /* DiT depth (e.g., 4)                           */
+    size_t mlp_dim;         /* DiT & text encoder MLP width (e.g., 256)      */
+    size_t vocab_size;      /* Prompt token vocabulary (0 = <pad>/<null>)    */
+    size_t max_tokens;      /* Fixed prompt token sequence length (e.g., 16) */
+} RCRE_TextDiTConfig;
+
+typedef struct {
+    RCRE_TextDiTConfig cfg;
+    size_t num_patches;
+    size_t patch_dim;
+
+    /* Image patch embedder */
+    RCRE_Tensor* patch_w;       /* [patch_dim, embed_dim]     */
+    RCRE_Tensor* patch_b;       /* [embed_dim]                */
+    RCRE_Tensor* pos_emb;       /* [num_patches, embed_dim]   */
+
+    /* Timestep MLP */
+    RCRE_Tensor* time_fc1_w;    /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* time_fc1_b;    /* [embed_dim]                */
+    RCRE_Tensor* time_fc2_w;    /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* time_fc2_b;    /* [embed_dim]                */
+
+    /* 1-Layer Sequence-Aware Transformer Text Encoder */
+    RCRE_Tensor* txt_tok_emb;   /* [vocab_size, embed_dim]    */
+    RCRE_Tensor* txt_pos_emb;   /* [max_tokens, embed_dim]    */
+    RCRE_Tensor* txt_ln1_g;     /* [embed_dim]                */
+    RCRE_Tensor* txt_ln1_b;     /* [embed_dim]                */
+    RCRE_Tensor* txt_wq;        /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* txt_bq;        /* [embed_dim]                */
+    RCRE_Tensor* txt_wk;        /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* txt_bk;        /* [embed_dim]                */
+    RCRE_Tensor* txt_wv;        /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* txt_bv;        /* [embed_dim]                */
+    RCRE_Tensor* txt_wo;        /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* txt_bo;        /* [embed_dim]                */
+    RCRE_Tensor* txt_ln2_g;     /* [embed_dim]                */
+    RCRE_Tensor* txt_ln2_b;     /* [embed_dim]                */
+    RCRE_Tensor* txt_fc1_w;     /* [embed_dim, mlp_dim]       */
+    RCRE_Tensor* txt_fc1_b;     /* [mlp_dim]                  */
+    RCRE_Tensor* txt_fc2_w;     /* [mlp_dim, embed_dim]       */
+    RCRE_Tensor* txt_fc2_b;     /* [embed_dim]                */
+    RCRE_Tensor* txt_ln_f_g;    /* [embed_dim]                */
+    RCRE_Tensor* txt_ln_f_b;    /* [embed_dim]                */
+    RCRE_Tensor* txt_proj1_w;   /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* txt_proj1_b;   /* [embed_dim]                */
+    RCRE_Tensor* txt_proj2_w;   /* [embed_dim, embed_dim]     */
+    RCRE_Tensor* txt_proj2_b;   /* [embed_dim]                */
+
+    /* DiT AdaLN-Zero Transformer Blocks */
+    RCRE_DiTBlock* blocks;      /* [num_layers]               */
+
+    /* Final AdaLN-Zero + linear unpatchify head */
+    RCRE_Tensor* final_ada_w;   /* [embed_dim, 2 * embed_dim] */
+    RCRE_Tensor* final_ada_b;   /* [2 * embed_dim]            */
+    RCRE_Tensor* final_w;       /* [embed_dim, patch_dim]     */
+    RCRE_Tensor* final_b;       /* [patch_dim]                */
+} RCRE_TextDiT;
+
+typedef struct {
+    const RCRE_TextDiT*      model;
+    const RCRE_DiffSchedule* sched;
+    RCRE_Tensor*             x;             /* Current noisy state [1, C, H, W] */
+    RCRE_Tensor*             x0_pred;       /* Latest predicted clean x0 [1, C, H, W] */
+    RCRE_Tensor*             txt_cond;      /* Precomputed prompt emb [1, D] */
+    RCRE_Tensor*             txt_uncond;    /* Precomputed null emb [1, D] */
+    size_t                   total_steps;
+    size_t                   cur_step;
+    float                    guidance_scale;
+    float                    eta;
+    float                    clip_limit;    /* 1.0f for pixel space, 4.0f for latent */
+    uint64_t                 rng_state;
+} RCRE_TextDiTDdimState;
+
+RCRE_NODISCARD RCRE_TextDiT* rcre_textdit_create(RCRE_Arena* arena, RCRE_TextDiTConfig cfg, uint64_t* rng);
+RCRE_NODISCARD size_t rcre_textdit_param_count(const RCRE_TextDiT* m);
+RCRE_NODISCARD size_t rcre_textdit_params(const RCRE_TextDiT* m, RCRE_Tensor** out_params, size_t max_params);
+
+/** Encodes token_ids [batch_size * max_tokens] into [batch_size, embed_dim]. */
+RCRE_NODISCARD RCRE_Tensor* rcre_textdit_encode_text(
+    const RCRE_TextDiT* m, RCRE_TensorTape* tape,
+    const size_t* token_ids, size_t batch_size);
+
+/** Forward pass using a precomputed text embedding [N, embed_dim]. */
+RCRE_NODISCARD RCRE_Tensor* rcre_textdit_forward_cond(
+    const RCRE_TextDiT* m, RCRE_TensorTape* tape,
+    RCRE_Tensor* x_t, const float* timesteps, RCRE_Tensor* txt_emb);
+
+/** End-to-end forward pass from noisy x_t, timesteps, and token_ids [N * max_tokens]. */
+RCRE_NODISCARD RCRE_Tensor* rcre_textdit_forward(
+    const RCRE_TextDiT* m, RCRE_TensorTape* tape,
+    RCRE_Tensor* x_t, const float* timesteps, const size_t* token_ids);
+
+/** Initializes interactive step-by-step DDIM sampling with Classifier-Free Guidance. */
+RCRE_NODISCARD int rcre_textdit_ddim_init(
+    RCRE_TextDiTDdimState* st,
+    const RCRE_TextDiT* m,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* state_arena,
+    RCRE_Arena* scratch,
+    const size_t* prompt_tokens,
+    size_t ddim_steps,
+    float guidance_scale,
+    float eta,
+    float clip_limit,
+    uint64_t seed);
+
+/** Executes one DDIM denoising step. Returns 1 while more steps remain, 0 when done, <0 on error. */
+RCRE_NODISCARD int rcre_textdit_ddim_step(RCRE_TextDiTDdimState* st, RCRE_Arena* scratch);
+
+/**
+ * @brief Initializes interactive Rectified Flow (Flow Matching / SD3-Flux ODE) sampling
+ *        with Classifier-Free Guidance. Uses t in [1 -> 0] scaled by 100.0 for sinusoidal
+ *        timestep embeddings and Euler update x_{t-dt} = x_t - dt * v_cfg.
+ */
+RCRE_NODISCARD int rcre_textdit_flow_init(
+    RCRE_TextDiTDdimState* st,
+    const RCRE_TextDiT* m,
+    RCRE_Arena* state_arena,
+    RCRE_Arena* scratch,
+    const size_t* prompt_tokens,
+    size_t flow_steps,
+    float guidance_scale,
+    float clip_limit,
+    uint64_t seed);
+
+/** Executes one Rectified Flow Euler ODE step. Returns 1 while steps remain, 0 when done, <0 on error. */
+RCRE_NODISCARD int rcre_textdit_flow_step(RCRE_TextDiTDdimState* st, RCRE_Arena* scratch);
+
+/* ========================================================================= */
+/* 8. Spatial Convolutional VAE (RCRE_SpatialVAE) for Latent Diffusion       */
+/* ========================================================================= */
+
+typedef struct {
+    size_t in_channels;     /* 3 (RGB)                                       */
+    size_t height;          /* Divisible by 4 (e.g., 64)                     */
+    size_t width;           /* Divisible by 4 (e.g., 64)                     */
+    size_t base_channels;   /* Stage 1 channels (e.g., 32; stage 2 = 2*C)    */
+    size_t latent_channels; /* Spatial latent channels (e.g., 4)             */
+    float  latent_scale;    /* Latent std normalization factor (default 1.0) */
+} RCRE_SpatialVAEConfig;
+
+typedef struct {
+    RCRE_SpatialVAEConfig cfg;
+    size_t latent_h;        /* height / 4 */
+    size_t latent_w;        /* width  / 4 */
+
+    /* Encoder: 3->C (s2), C->2C (s2), res 2C->2C, mu 2C->Z, lv 2C->Z */
+    RCRE_Tensor* enc_conv1_w; RCRE_Tensor* enc_conv1_b;
+    RCRE_Tensor* enc_conv2_w; RCRE_Tensor* enc_conv2_b;
+    RCRE_Tensor* enc_res1_w;  RCRE_Tensor* enc_res1_b;
+    RCRE_Tensor* enc_mu_w;    RCRE_Tensor* enc_mu_b;
+    RCRE_Tensor* enc_lv_w;    RCRE_Tensor* enc_lv_b;
+
+    /* Decoder: Z->2C, res 2C->2C, up2x, 2C->C, res C->C, up2x, C->C, C->3 */
+    RCRE_Tensor* dec_in_w;    RCRE_Tensor* dec_in_b;
+    RCRE_Tensor* dec_res1_w;  RCRE_Tensor* dec_res1_b;
+    RCRE_Tensor* dec_up1_w;   RCRE_Tensor* dec_up1_b;
+    RCRE_Tensor* dec_res2_w;  RCRE_Tensor* dec_res2_b;
+    RCRE_Tensor* dec_up2_w;   RCRE_Tensor* dec_up2_b;
+    RCRE_Tensor* dec_out_w;   RCRE_Tensor* dec_out_b;
+} RCRE_SpatialVAE;
+
+#define RCRE_SPATIALVAE_NUM_PARAMS 22
+
+RCRE_NODISCARD RCRE_SpatialVAE* rcre_spatialvae_create(RCRE_Arena* arena, RCRE_SpatialVAEConfig cfg, uint64_t* rng);
+RCRE_NODISCARD size_t rcre_spatialvae_params(const RCRE_SpatialVAE* m, RCRE_Tensor** out_params, size_t max_params);
+RCRE_NODISCARD int rcre_spatialvae_encode(
+    const RCRE_SpatialVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* x,
+    RCRE_Tensor** out_mu, RCRE_Tensor** out_logvar);
+RCRE_NODISCARD RCRE_Tensor* rcre_spatialvae_decode(
+    const RCRE_SpatialVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* z);
 
 #ifdef __cplusplus
 }

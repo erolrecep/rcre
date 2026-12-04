@@ -157,6 +157,7 @@ C_FILES = [
     SRC_DIR / "gen" / "vae.c",
     SRC_DIR / "gen" / "diffusion.c",
     SRC_DIR / "gen" / "vit_dit.c",
+    SRC_DIR / "gen" / "text_dit.c",
     SRC_DIR / "gen" / "lifecycle.c",
 ]
 

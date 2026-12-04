@@ -427,6 +427,77 @@ int rcre_gen_save_quantized(
     return RCRE_OK;
 }
 
+int rcre_gen_load_quantized_mem(
+    RCRE_Tensor* const* params,
+    size_t num_params,
+    const uint8_t* data,
+    size_t nbytes,
+    RCRE_GenQuantType* out_qtype)
+{
+    if (!params || num_params == 0 || !data || nbytes < sizeof(GenRgq1Header)) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    size_t total = gen_lc_count_total(params, num_params);
+    if (total == 0) return RCRE_ERR_INVALID_ARG;
+
+    GenRgq1Header hdr;
+    memcpy(&hdr, data, sizeof(hdr));
+    if (memcmp(hdr.magic, "RGQ1", 4) != 0 ||
+        hdr.version != 1U ||
+        hdr.num_params != (uint32_t)num_params ||
+        hdr.total_floats != (uint64_t)total ||
+        hdr.padded_floats < (uint64_t)total) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+
+    RCRE_GenQuantType qtype = (RCRE_GenQuantType)hdr.qtype;
+    size_t expected_bytes = gen_lc_quant_payload_bytes(qtype, (size_t)hdr.padded_floats);
+    if (expected_bytes == 0 || hdr.payload_nbytes != (uint64_t)expected_bytes) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+
+    size_t numels_bytes = num_params * sizeof(uint64_t);
+    size_t min_bytes = sizeof(hdr) + numels_bytes + expected_bytes;
+    if (nbytes < min_bytes) {
+        return RCRE_ERR_IO;
+    }
+
+    const uint8_t* numels_ptr  = data + sizeof(hdr);
+    const uint8_t* payload_ptr = numels_ptr + numels_bytes;
+    for (size_t p = 0; p < num_params; ++p) {
+        uint64_t numel_val = 0;
+        memcpy(&numel_val, numels_ptr + p * sizeof(uint64_t), sizeof(uint64_t));
+        if (numel_val != (uint64_t)params[p]->numel) {
+            return RCRE_ERR_SHAPE_MISMATCH;
+        }
+    }
+
+    size_t need = (size_t)hdr.padded_floats * sizeof(float) + 4096U;
+    RCRE_Arena* tmp_arena = rcre_arena_create(need);
+    if (!tmp_arena) return RCRE_ERR_OUT_OF_MEMORY;
+
+    float* deq = (float*)rcre_arena_alloc(tmp_arena, (size_t)hdr.padded_floats * sizeof(float), 64);
+    if (!deq) {
+        rcre_arena_destroy(tmp_arena);
+        return RCRE_ERR_OUT_OF_MEMORY;
+    }
+
+    if (qtype == RCRE_GEN_QUANT_F16)       rcre_f16_to_f32(payload_ptr, deq, (size_t)hdr.padded_floats);
+    else if (qtype == RCRE_GEN_QUANT_BF16) rcre_bf16_to_f32(payload_ptr, deq, (size_t)hdr.padded_floats);
+    else if (qtype == RCRE_GEN_QUANT_Q8_0) rcre_dequantize_q8_0(payload_ptr, deq, (size_t)hdr.padded_floats);
+    else                                   rcre_dequantize_q4_0(payload_ptr, deq, (size_t)hdr.padded_floats);
+
+    size_t pos = 0;
+    for (size_t p = 0; p < num_params; ++p) {
+        memcpy(params[p]->data, deq + pos, params[p]->numel * sizeof(float));
+        pos += params[p]->numel;
+    }
+
+    rcre_arena_destroy(tmp_arena);
+    if (out_qtype) *out_qtype = qtype;
+    return RCRE_OK;
+}
+
 int rcre_gen_load_quantized(
     RCRE_Tensor* const* params,
     size_t num_params,

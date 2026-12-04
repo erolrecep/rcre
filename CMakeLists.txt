@@ -72,6 +72,7 @@ set(RCRE_CORE_SRCS
     src/gen/vae.c
     src/gen/diffusion.c
     src/gen/vit_dit.c
+    src/gen/text_dit.c
     src/gen/lifecycle.c
 )
 
