@@ -130,6 +130,7 @@ In addition to modular core kernels and unit benchmarks, RCRE includes fifteen s
 | **`rcre-emeans`** | [`projects/rcre_emeans/`](projects/rcre_emeans/) | Ultra-fast mini-batch EMA k-means clustering with scaling-law recipes & dead-cluster revival | EMA Updates, Gumbel-Max Revival, Dual-Kernel Argmin, Deterministic Slabs | `make project_emeans_demo` |
 | **`rcre-manifold`** | [`projects/rcre_manifold/`](projects/rcre_manifold/) | Multi-dimensional manifold learning, UMAP, Barnes-Hut t-SNE & PaCMAP untangling | Fuzzy Simplicial Sets, 2D Quadtree Repulsion, 3-Tier Pair Annealing, WebAssembly | `make project_manifold_demo` |
 | **`rcre-gen-studio`** | [`projects/rcre_gen_studio/`](projects/rcre_gen_studio/) | End-to-end generative & vision AI studio (ConvAE, ConvVAE, Diffusion Tiny U-Net, ViT, DiT) | Tensor Tape Autograd, Reparameterization, DDPM/DDIM, Batched MHSA, AdaLN-Zero, PNG/SafeTensors | `make project_gen_demo` |
+| **`rcre-imagine`** | [`projects/rcre_imagine/`](projects/rcre_imagine/) | Native local **FLUX.1-schnell (12B, Apache-2.0)** Text-to-Image engine & localhost daemon | Zero-Copy GGUF (`Q4_0`/`F16`), CLIP-L + T5-XXL, 3D RoPE, 16-ch AutoencoderKL, Apple Metal MPS (16+ TFLOPS) | `make t2i-inference` |
 | **`rcre-server-bench`** | [`projects/rcre_server_vs_go_benchmark/`](projects/rcre_server_vs_go_benchmark/) | High-performance C23 HTTP/1.1 kqueue reactor vs Go 1.27 web server benchmark | Zero-malloc SPSC kqueue reactor, BM25 Index, GBDT Inference, Arena Allocator | `make project_server_bench_verify` |
 | **`rcre-cam-stream`** | [`projects/rcre_cam_stream/`](projects/rcre_cam_stream/) | Zero-copy camera stream & live studio with GPU shaders & lock-free SPSC ring buffer | SPSC Atomic Ring, AVFoundation/V4L2 HAL, OpenGL 3.3 Fragment Filters, Snapshot Codec | `make project_cam_stream_demo` |
 | **`rcre-cv-ops`** | [`projects/rcre_cv_ops/`](projects/rcre_cv_ops/) | **[TODO / Planned]** Turnkey computer vision & image processing CLI (absorbing retired `rcvc` ops) | Continuous GM Resizing (16 Filters), Convolutions, Colorimetry, e-Means Palette, Sixel/Kitty Display | *Planned (Roadmap)* |
@@ -441,6 +442,51 @@ make profile
 ./bin/rcre_chat --demo
 ./bin/rcre_chat --serve 8080 --threads 4
 
+# 🎨 Native C23 Text-to-Image Inference (FLUX.1-schnell 12B, Apache-2.0 GGUF + Apple Metal MPS)
+make t2i-download       # One-time SHA-256-verified download into ~/.cache/rcre/models/flux1-schnell
+make t2i-inference      # Generate a 512x512 image with default parameters -> flux_out.png
+make t2i-serve          # Start localhost daemon (127.0.0.1:8090) for playground.html Tier 4
+make t2i-test           # Run ASan/UBSan unit tests (RoPE, Flash-Attention parity, CLIP/T5 tokenizers)
+```
+
+#### Text-to-Image Inference (`make t2i-inference`) — Default vs. Custom Parameters
+
+RCRE includes both **3 client-side WebAssembly SIMD128 tiers** (`web/playground.html#t2i-studio-section`, zero-install in the browser) and a **full native ISO C23 `FLUX.1-schnell` (12B MMDiT + 4.7B T5-XXL + CLIP-L + 16-ch AutoencoderKL)** local engine accelerated by Apple Metal + `MPSMatrixMultiplication` (with automatic multi-threaded CPU HAL fallback).
+
+**1. One-time weight setup (SHA-256 verified, safe GGUF/JSON/TXT only — zero pickle files):**
+```bash
+make t2i-download
+```
+
+**2. Run with default parameters** (`512×512`, `4` Rectified Flow steps, `seed=42`, output `flux_out.png`):
+```bash
+make t2i-inference
+```
+
+**3. Run with custom parameters** (override any subset via `make` variables):
+```bash
+make t2i-inference \
+  PROMPT="a retro neon coffee shop sign reading RCRE C23 in glowing cyan letters on a rainy Tokyo street at night, cinematic 35mm photography" \
+  WIDTH=512 HEIGHT=512 STEPS=4 SEED=77 OUT=tokyo_neon.png
+
+# High-resolution 1024x1024 example:
+make t2i-inference \
+  PROMPT="an astronaut riding a horse on Mars under a starry sky, dramatic lighting, photorealistic" \
+  WIDTH=1024 HEIGHT=1024 STEPS=4 SEED=123 OUT=mars_1024.png
+```
+
+| Parameter (alias) | Default | Description |
+| :--- | :--- | :--- |
+| `PROMPT` (`T2I_PROMPT`) | `"a cinematic golden sunset over the Bosphorus..."` | Open-vocabulary English prompt (encoded by both CLIP-L & T5-XXL) |
+| `WIDTH` (`T2I_WIDTH`) | `512` | Output width in pixels (multiple of 16, e.g. `512`, `768`, `1024`) |
+| `HEIGHT` (`T2I_HEIGHT`) | `512` | Output height in pixels (multiple of 16, e.g. `512`, `768`, `1024`) |
+| `STEPS` (`T2I_STEPS`) | `4` | Rectified Flow ODE steps (`4` recommended for `FLUX.1-schnell`) |
+| `SEED` (`T2I_SEED`) | `42` | Deterministic RNG seed for bit-reproducible sampling |
+| `OUT` (`T2I_OUT`) | `flux_out.png` | Output PNG path (written via RCRE's native `rcre_codec.h`) |
+| `MODEL_DIR` (`T2I_MODEL_DIR`) | `~/.cache/rcre/models/flux1-schnell` | Directory holding `flux1-schnell-Q4_0.gguf`, `t5xxl-Q4_0.gguf`, `clip_l-f16.gguf`, `ae-f16.gguf`, and tokenizers |
+| `PORT` (`T2I_PORT`) | `8090` | Localhost port for `make t2i-serve` (connects to **Tier 4** in `web/playground.html`) |
+
+```bash
 # 🐹 Verify Go cgo FFI bindings
 (cd bindings/go && GOWORK=off go test -v .)
 

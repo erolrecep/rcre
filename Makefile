@@ -12,7 +12,7 @@ UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
     CAM_SRCS = src/extras/cam_core.c src/extras/rcre_ringbuf.c src/extras/cam_dummy.c src/extras/cam_avf.m src/extras/gui_mac.m src/extras/gpu_metal.m
     CAM_OBJS = src/extras/cam_core.o src/extras/rcre_ringbuf.o src/extras/cam_dummy.o src/extras/cam_avf.o src/extras/gui_mac.o src/extras/gpu_metal.o
-    CAM_LDFLAGS = -framework AVFoundation -framework CoreVideo -framework CoreMedia -framework Foundation -framework Cocoa -framework Metal
+    CAM_LDFLAGS = -framework AVFoundation -framework CoreVideo -framework CoreMedia -framework Foundation -framework Cocoa -framework Metal -framework MetalPerformanceShaders
     OPEN_CMD = open
 else ifeq ($(UNAME_S),Linux)
     CAM_SRCS = src/extras/cam_core.c src/extras/rcre_ringbuf.c src/extras/cam_dummy.c src/extras/cam_v4l2.c src/extras/gui_stub.c src/extras/gpu_stub.c
@@ -175,6 +175,11 @@ SRCS = src/core/arena.c \
        src/gen/diffusion.c \
        src/gen/vit_dit.c \
        src/gen/text_dit.c \
+       src/gen/flux_ops.c \
+       src/gen/flux_tokenizers.c \
+       src/gen/flux_encoders.c \
+       src/gen/flux_vae.c \
+       src/gen/flux_dit.c \
        src/gen/lifecycle.c
 SRCS += $(ZSTD_SRC)
 # H6: GPU bridge registry + CPU reference backend (zero-dependency, always
@@ -951,6 +956,10 @@ help:
 	@echo "  make project_manifold_swiss   Run 3D Swiss Roll Unrolling Terminal Animation"
 	@echo "  make project_manifold_pacmap  Run PaCMAP 3-Stage Annealing Terminal Animation"
 	@echo "  make project_manifold_san     Run Manifold Learning under ASan + UBSan sanitizers"
+	@echo "  make t2i-download             Download SHA-256 verified FLUX.1-schnell GGUF weights"
+	@echo "  make t2i-inference            Run local C23 FLUX.1-schnell Text-to-Image (supports PROMPT/WIDTH/HEIGHT/STEPS/SEED/OUT)"
+	@echo "  make t2i-serve                Start local FLUX.1-schnell HTTP daemon (127.0.0.1:8090) for playground.html Tier 4"
+	@echo "  make t2i-test                 Run FLUX.1-schnell C23 ops, RoPE, Flash-Attention & tokenizer ASan/UBSan tests"
 	@echo ""
 	@echo "Build & Documentation Targets:"
 	@echo "  make prep               Detect OS/Arch/Bitness and prepare build environment"
@@ -1002,3 +1011,63 @@ bin/bench_h9: benchmarks/bench_h9.c $(LIB)
 bench_h9: bin/bench_h9
 	@echo "📊 RCRE H9 benchmark (2.6.0)..."
 	@bin/bench_h9
+
+# ---------------------------------------------------------------------------
+# Text-to-Image Inference (Native ISO C23 FLUX.1-schnell + Apple Metal MPS)
+# ---------------------------------------------------------------------------
+T2I_PROMPT    ?= $(if $(filter command line,$(origin PROMPT)),$(PROMPT),a cinematic golden sunset over the Bosphorus in Istanbul with sailboats and warm glowing clouds, ultra detailed photography)
+T2I_WIDTH     ?= $(if $(filter command line,$(origin WIDTH)),$(WIDTH),512)
+T2I_HEIGHT    ?= $(if $(filter command line,$(origin HEIGHT)),$(HEIGHT),512)
+T2I_STEPS     ?= $(if $(filter command line,$(origin STEPS)),$(STEPS),4)
+T2I_SEED      ?= $(if $(filter command line,$(origin SEED)),$(SEED),42)
+T2I_OUT       ?= $(if $(filter command line,$(origin OUT)),$(OUT),flux_out.png)
+T2I_PORT      ?= $(if $(filter command line,$(origin PORT)),$(PORT),8090)
+T2I_MODEL_DIR ?= $(if $(filter command line,$(origin MODEL_DIR)),$(MODEL_DIR),$(HOME)/.cache/rcre/models/flux1-schnell)
+
+.PHONY: t2i-download t2i-build t2i-inference t2i-serve t2i-test
+
+t2i-download:
+	@python3 scripts/download_flux_schnell.py --dir "$(T2I_MODEL_DIR)"
+
+t2i-build: $(LIB)
+	@$(MAKE) -C projects/rcre_imagine all
+
+t2i-inference: t2i-build
+	@if [ ! -f "$(T2I_MODEL_DIR)/flux1-schnell-Q4_0.gguf" ]; then \
+	    echo "❌ FLUX.1-schnell weights not found in $(T2I_MODEL_DIR)"; \
+	    echo "   Run 'make t2i-download' first (downloads SHA-256 verified Apache-2.0 GGUF files)."; \
+	    exit 1; \
+	fi
+	./projects/rcre_imagine/rcre-imagine \
+	    --model-dir "$(T2I_MODEL_DIR)" \
+	    --prompt "$(T2I_PROMPT)" \
+	    --width $(T2I_WIDTH) \
+	    --height $(T2I_HEIGHT) \
+	    --steps $(T2I_STEPS) \
+	    --seed $(T2I_SEED) \
+	    --out "$(T2I_OUT)"
+
+t2i-serve: t2i-build
+	@if [ ! -f "$(T2I_MODEL_DIR)/flux1-schnell-Q4_0.gguf" ]; then \
+	    echo "❌ FLUX.1-schnell weights not found in $(T2I_MODEL_DIR)"; \
+	    echo "   Run 'make t2i-download' first."; \
+	    exit 1; \
+	fi
+	./projects/rcre_imagine/rcre-imagine \
+	    --model-dir "$(T2I_MODEL_DIR)" \
+	    --serve $(T2I_PORT)
+
+t2i-test:
+	@mkdir -p bin
+	$(CC) -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    -Iinclude -Isrc/core -Isrc/gen -Itests \
+	    tests/test_flux.c src/gen/flux_ops.c src/gen/flux_tokenizers.c \
+	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
+	    src/core/arena.c src/core/tensor.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
+	    src/core/threadpool.c src/core/prof.c \
+	    src/transformer/llm.c src/transformer/gguf.c src/transformer/nn.c \
+	    src/hal/cpu_probe.c src/hal/hal_dispatch.c src/hal/kernels_scalar.c src/hal/kernels_neon.c \
+	    src/hal/kernels_avx2.c src/hal/kernels_avx512.c src/hal/kernels_wasm.c \
+	    $(if $(filter Darwin,$(UNAME_S)),-fobjc-arc -framework Metal -framework MetalPerformanceShaders -framework Foundation,) \
+	    -lm -lpthread -o bin/test_flux
+	./bin/test_flux

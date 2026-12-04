@@ -888,11 +888,14 @@
     }
     .t2i-tier-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 1rem;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.9rem;
       margin: 1.5rem 0;
     }
-    @media (max-width: 900px) {
+    @media (max-width: 1100px) {
+      .t2i-tier-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 680px) {
       .t2i-tier-grid { grid-template-columns: 1fr; }
     }
     .t2i-tier-card {
@@ -1666,6 +1669,15 @@
           </div>
           <div class="t2i-tier-sub">Two-stage Latent Diffusion: denoises in compact <code>4×16×16</code> latent space and decodes live to <code>64×64</code> RGB landscapes &amp; galaxies.</div>
           <div class="t2i-tier-meta">Latent DiT + SpatialVAE (1.78M) · RGQ1 Q8_0 (~1.9 MB)</div>
+        </button>
+
+        <button type="button" class="t2i-tier-card" data-tier="tier4_local" id="t2i-card-tier4">
+          <div class="t2i-tier-head">
+            <span class="t2i-tier-title">Tier 4 · FLUX.1-schnell 12B</span>
+            <span class="t2i-tier-badge" id="t2i-local-badge">Local C23 Daemon</span>
+          </div>
+          <div class="t2i-tier-sub">Full open-vocabulary photorealism &amp; typography (<code>512×512</code>, 4 steps) via local <code>rcre-imagine --serve 8090</code> (Apache-2.0 GGUF + Metal).</div>
+          <div class="t2i-tier-meta">12B MMDiT + T5-XXL + CLIP-L + 16ch VAE · Native C23</div>
         </button>
       </div>
 
@@ -3503,7 +3515,40 @@
       let loadedTier = null;
       let isBusy = false;
       let pendingGenerateAfterLoad = false;
+      let localFluxBackend = null;
+      const LOCAL_FLUX_URL = 'http://127.0.0.1:8090';
+      const elLocalBadge = document.getElementById('t2i-local-badge');
       const historyItems = [];
+
+      const TIER4_EXAMPLES = [
+        'a cinematic golden sunset over the Bosphorus in Istanbul with sailboats and warm glowing clouds, ultra detailed photography',
+        'a retro neon coffee shop sign reading RCRE C23 in glowing cyan letters on a rainy Tokyo street at night, cinematic 35mm photography',
+        'an astronaut riding a horse on Mars under a starry sky, dramatic lighting, photorealistic',
+        'macro photography of a crystal glass hummingbird perched on a blooming orchid, morning dew, shallow depth of field'
+      ];
+
+      async function probeLocalFlux() {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 1200);
+          const r = await fetch(`${LOCAL_FLUX_URL}/health`, { signal: ctrl.signal });
+          clearTimeout(timer);
+          if (r.ok) {
+            const info = await r.json();
+            localFluxBackend = info.backend || 'Local Native C23';
+            if (elLocalBadge) {
+              elLocalBadge.textContent = 'LIVE · Local';
+              elLocalBadge.style.background = 'rgba(16, 185, 129, 0.25)';
+              elLocalBadge.style.color = '#6ee7b7';
+              elLocalBadge.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+            }
+            return true;
+          }
+        } catch (_) {}
+        localFluxBackend = null;
+        if (elLocalBadge) elLocalBadge.textContent = 'Local C23 Daemon';
+        return false;
+      }
 
       function ensureWorker() {
         if (worker) return worker;
@@ -3600,6 +3645,10 @@
       }
 
       function renderTokenPreview() {
+        if (activeTierId === 'tier4_local') {
+          elTokStrip.innerHTML = '<span class="t2i-tok-ok">Open-Vocabulary · CLIP-L (49,408 BPE) + T5-XXL (32,100 Unigram)</span>';
+          return;
+        }
         if (!manifest || !manifest.tiers[activeTierId]) return;
         const vocab = manifest.tiers[activeTierId].vocab;
         const words = (elPrompt.value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
@@ -3619,6 +3668,43 @@
       }
 
       function selectTier(tierId, autoGenerate) {
+        if (tierId === 'tier4_local') {
+          activeTierId = 'tier4_local';
+          elTierCards.forEach((c) => c.classList.toggle('active', c.dataset.tier === tierId));
+          elCanvas.classList.remove('pixelated');
+          elLatSlot.style.display = 'none';
+          elOutLabel.textContent = 'FLUX.1-schnell Native Output (512×512 RGB)';
+          elSteps.min = '1'; elSteps.max = '8'; elSteps.step = '1'; elSteps.value = '4';
+          elValSteps.textContent = '4';
+          elCfg.value = '1.0'; elValCfg.textContent = '1.0 (distilled)';
+          elPrompt.value = TIER4_EXAMPLES[0];
+          elStatBack.textContent = localFluxBackend || 'Local Daemon';
+          elStatParams.textContent = '12.0B+4.7B';
+          elChips.innerHTML = '';
+          for (const ex of TIER4_EXAMPLES) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 't2i-chip';
+            btn.textContent = ex.length > 52 ? `${ex.slice(0, 49)}...` : ex;
+            btn.title = ex;
+            btn.addEventListener('click', () => {
+              elPrompt.value = ex;
+              renderTokenPreview();
+              startGeneration();
+            });
+            elChips.appendChild(btn);
+          }
+          elVocabList.textContent = 'Full open-vocabulary English & typography via CLIP-L + T5-XXL. Start local daemon: ./projects/rcre_imagine/rcre-imagine --serve 8090';
+          renderTokenPreview();
+          probeLocalFlux().then((ok) => {
+            elStatBack.textContent = localFluxBackend || 'Offline';
+            elStatus.textContent = ok
+              ? `Connected to local FLUX.1-schnell daemon (${localFluxBackend}) — click Generate!`
+              : 'Local daemon not detected on 127.0.0.1:8090. Run: ./projects/rcre_imagine/rcre-imagine --serve 8090';
+          });
+          return;
+        }
+        elSteps.min = '8'; elSteps.max = '36'; elSteps.step = '2';
         if (!manifest || !manifest.tiers[tierId]) return;
         activeTierId = tierId;
         const meta = manifest.tiers[tierId];
@@ -3683,7 +3769,62 @@
         });
       }
 
+      async function generateLocalFlux() {
+        const ok = await probeLocalFlux();
+        if (!ok) {
+          isBusy = false;
+          elBtnGen.disabled = false;
+          elStatus.textContent = 'Start local daemon first: ./projects/rcre_imagine/rcre-imagine --serve 8090';
+          return;
+        }
+        const steps = parseInt(elSteps.value, 10) || 4;
+        const seed = parseInt(elSeed.value, 10) || 42;
+        const prompt = elPrompt.value.trim() || TIER4_EXAMPLES[0];
+        elStepCnt.textContent = `FLUX (${steps} steps)`;
+        elProgress.style.width = '35%';
+        elStatus.textContent = `Running native C23 FLUX.1-schnell on ${localFluxBackend} (512×512, ${steps} steps)...`;
+        const t0 = performance.now();
+        try {
+          const url = `${LOCAL_FLUX_URL}/generate?prompt=${encodeURIComponent(prompt)}&width=512&height=512&steps=${steps}&seed=${seed}`;
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const srvSec = resp.headers.get('X-RCRE-Time-Sec');
+          const blob = await resp.blob();
+          const img = new Image();
+          const objUrl = URL.createObjectURL(blob);
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = objUrl;
+          });
+          elCanvas.width = img.width;
+          elCanvas.height = img.height;
+          outCtx.drawImage(img, 0, 0);
+          URL.revokeObjectURL(objUrl);
+
+          const elapsedS = srvSec ? parseFloat(srvSec) : (performance.now() - t0) / 1000;
+          elProgress.style.width = '100%';
+          elStepCnt.textContent = `${steps} / ${steps}`;
+          elStatStepMs.textContent = `${((elapsedS * 1000) / steps).toFixed(0)} ms`;
+          elStatTotal.textContent = `${elapsedS.toFixed(1)} s`;
+          elBtnDl.disabled = false;
+          elStatus.textContent = `Done in ${elapsedS.toFixed(1)}s on ${localFluxBackend} (512×512 FLUX.1-schnell Q4_0)`;
+          pushHistory(prompt, seed, 'tier4_local');
+        } catch (err) {
+          elStatus.textContent = `Local FLUX error: ${err.message}`;
+        } finally {
+          isBusy = false;
+          elBtnGen.disabled = false;
+        }
+      }
+
       function startGeneration() {
+        if (activeTierId === 'tier4_local') {
+          isBusy = true;
+          elBtnGen.disabled = true;
+          generateLocalFlux();
+          return;
+        }
         if (!manifest || !manifest.tiers[activeTierId]) {
           elStatus.textContent = 'Model manifest is still loading...';
           return;
@@ -3748,6 +3889,7 @@
         .then((data) => {
           manifest = data;
           selectTier('tier1', false);
+          probeLocalFlux();
         })
         .catch((err) => {
           elStatus.textContent = `Could not load T2I manifest (${err.message}).`;
