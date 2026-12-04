@@ -73,6 +73,11 @@ set(RCRE_CORE_SRCS
     src/gen/diffusion.c
     src/gen/vit_dit.c
     src/gen/text_dit.c
+    src/gen/flux_ops.c
+    src/gen/flux_tokenizers.c
+    src/gen/flux_encoders.c
+    src/gen/flux_vae.c
+    src/gen/flux_dit.c
     src/gen/lifecycle.c
 )
 
@@ -100,7 +105,7 @@ foreach(tgt rcre rcre_shared)
     if(UNIX AND NOT APPLE)
         target_link_libraries(${tgt} PUBLIC m pthread)
     elseif(APPLE)
-        target_link_libraries(${tgt} PUBLIC m "-framework Metal" "-framework Foundation")
+        target_link_libraries(${tgt} PUBLIC m "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation")
     endif()
 endforeach()
 

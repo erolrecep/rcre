@@ -57,6 +57,46 @@ RCRE_NODISCARD int rcre_gpu_gemm_f32(
     float* C, size_t ldc
 );
 
+/**
+ * @brief Hardware-accelerated quantized linear projection:
+ *        Y[M, N] = X[M, K] * W[N, K]^T + bias[N] (bias optional, may be NULL).
+ *        ggml_wtype: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 30=BF16.
+ *        Uses Metal GPU dequant + MPSMatrixMultiplication on Apple Silicon;
+ *        automatically falls back to multi-threaded CPU HAL elsewhere.
+ */
+RCRE_NODISCARD int rcre_gpu_linear_quant(
+    size_t M, size_t N, size_t K,
+    const float* X,
+    const void* W_raw,
+    uint32_t ggml_wtype,
+    const float* bias,
+    float* Y
+);
+
+/**
+ * @brief Hardware-accelerated FP32 matrix multiply C[M, N] = A[M, K] * B[N, K]^T + bias[N].
+ *        Ideal for Conv2d (im2col + GEMM) and full-precision layers on Metal GPU.
+ */
+RCRE_NODISCARD int rcre_gpu_gemm_nt_f32(
+    size_t M, size_t N, size_t K,
+    const float* A,
+    const float* B,
+    const float* bias,
+    float* C
+);
+
+/**
+ * @brief Hardware-accelerated Flash-Style Multi-Head Attention on Metal GPU:
+ *        Q, K, V, out: [L, n_heads * head_dim].
+ *        Returns RCRE_OK if executed on GPU, or non-zero if caller should fall back to CPU.
+ */
+RCRE_NODISCARD int rcre_gpu_flash_attention(
+    float* out,
+    const float* Q, const float* K, const float* V,
+    size_t L, size_t n_heads, size_t head_dim,
+    float scale, bool causal
+);
+
 /* ========================================================================= */
 /* H6 context API (2.3.0)                                                    */
 /* ========================================================================= */
