@@ -669,6 +669,533 @@
     .badge-status.high { background: rgba(6, 182, 212, 0.2); color: var(--accent-cyan); }
     .badge-status.balanced { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; }
     .badge-status.lossy { background: rgba(245, 158, 11, 0.2); color: var(--accent-amber); }
+
+    /* Navbar guideline pill */
+    .nav-guideline-pill {
+      background: rgba(99, 102, 241, 0.2);
+      border: 1px solid rgba(99, 102, 241, 0.5) !important;
+      border-radius: var(--radius-full);
+      padding: 0.35rem 0.85rem !important;
+      color: #c7d2fe !important;
+      font-weight: 600;
+      transition: all 0.2s ease;
+    }
+    .nav-guideline-pill:hover {
+      background: var(--accent-indigo) !important;
+      color: #ffffff !important;
+      box-shadow: var(--shadow-glow);
+    }
+
+    /* Template Guideline Section */
+    .template-guideline-section {
+      margin: 4.5rem 0 2rem;
+      padding: 2.75rem;
+      background: linear-gradient(145deg, rgba(15, 23, 42, 0.9), rgba(10, 13, 20, 0.98));
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 25px 50px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      position: relative;
+      overflow: hidden;
+    }
+    .template-guideline-section::before {
+      content: '';
+      position: absolute;
+      top: -100px;
+      right: -100px;
+      width: 320px;
+      height: 320px;
+      background: radial-gradient(circle, rgba(99, 102, 241, 0.15) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .guideline-header {
+      margin-bottom: 2rem;
+      text-align: left;
+    }
+    .guideline-header .section-tag {
+      display: inline-block;
+      margin-bottom: 0.5rem;
+    }
+    .guideline-title {
+      font-size: 1.85rem;
+      font-weight: 800;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .guideline-desc {
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      max-width: 820px;
+      margin-top: 0.5rem;
+      line-height: 1.6;
+    }
+    .guideline-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 1.75rem;
+    }
+    .guideline-card {
+      background: rgba(30, 41, 59, 0.45);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-md);
+      padding: 1.75rem;
+      display: flex;
+      flex-direction: column;
+      backdrop-filter: blur(8px);
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .guideline-card:hover {
+      border-color: rgba(99, 102, 241, 0.45);
+      transform: translateY(-2px);
+    }
+    .guideline-card-title {
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 0.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .guideline-terminal {
+      background: #050811;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: var(--radius-sm);
+      padding: 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: #e2e8f0;
+      position: relative;
+      margin: 0.75rem 0;
+      overflow-x: auto;
+      line-height: 1.6;
+    }
+    .guideline-terminal-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 0.75rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .term-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+    .term-dot.red { background: #ef4444; }
+    .term-dot.yellow { background: #f59e0b; }
+    .term-dot.green { background: #10b981; }
+    .term-title {
+      margin-left: 0.5rem;
+      font-size: 0.72rem;
+      color: var(--text-dim);
+    }
+    .guideline-copy-btn {
+      position: absolute;
+      top: 0.6rem;
+      right: 0.6rem;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      padding: 0.25rem 0.6rem;
+      font-size: 0.72rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      transition: all 0.2s;
+    }
+    .guideline-copy-btn:hover {
+      background: var(--accent-indigo);
+      color: #fff;
+      border-color: var(--accent-indigo);
+    }
+    .guideline-step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      margin-top: 0.5rem;
+    }
+    .guideline-step-item {
+      display: flex;
+      gap: 0.75rem;
+      align-items: flex-start;
+      padding: 0.65rem 0.85rem;
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      border-radius: var(--radius-sm);
+      font-size: 0.85rem;
+    }
+    .guideline-step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: rgba(99, 102, 241, 0.25);
+      color: #a5b4fc;
+      border: 1px solid rgba(99, 102, 241, 0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 0.75rem;
+      flex-shrink: 0;
+    }
+    .guideline-step-content strong {
+      color: #e0e7ff;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+    }
+    .guideline-step-content p {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      margin-top: 0.15rem;
+    }
+    .rule-item {
+      padding: 0.75rem 1rem;
+      background: rgba(15, 23, 42, 0.6);
+      border-left: 3px solid var(--accent-indigo);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+      margin-bottom: 0.75rem;
+    }
+    .rule-item.rule-amber { border-left-color: var(--accent-amber); }
+    .rule-item.rule-emerald { border-left-color: var(--accent-emerald); }
+    .rule-item-title {
+      font-weight: 700;
+      font-size: 0.88rem;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .rule-item-desc {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      margin-top: 0.25rem;
+      line-height: 1.5;
+    }
+
+    /* ===================================================================
+       Text-to-Image Generative Studio (WASM SIMD128)
+       =================================================================== */
+    .t2i-studio-section {
+      margin-top: 3.5rem;
+      padding-top: 2.5rem;
+      border-top: 1px solid var(--border-glass);
+    }
+    .t2i-tier-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1rem;
+      margin: 1.5rem 0;
+    }
+    @media (max-width: 900px) {
+      .t2i-tier-grid { grid-template-columns: 1fr; }
+    }
+    .t2i-tier-card {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-md);
+      padding: 1.1rem 1.25rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      text-align: left;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .t2i-tier-card:hover {
+      border-color: rgba(99, 102, 241, 0.55);
+      transform: translateY(-2px);
+    }
+    .t2i-tier-card.active {
+      border-color: var(--accent-cyan);
+      background: linear-gradient(145deg, rgba(99, 102, 241, 0.18), rgba(6, 182, 212, 0.12));
+      box-shadow: 0 0 24px rgba(6, 182, 212, 0.16);
+    }
+    .t2i-tier-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .t2i-tier-title {
+      font-weight: 700;
+      font-size: 0.98rem;
+      color: var(--text-main);
+    }
+    .t2i-tier-badge {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 0.18rem 0.5rem;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.2);
+      color: #a5b4fc;
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      white-space: nowrap;
+    }
+    .t2i-tier-card.active .t2i-tier-badge {
+      background: rgba(6, 182, 212, 0.22);
+      color: #67e8f9;
+      border-color: rgba(6, 182, 212, 0.45);
+    }
+    .t2i-tier-sub {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .t2i-tier-meta {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--text-dim);
+      margin-top: 0.25rem;
+    }
+    .t2i-workspace {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.5rem;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .t2i-workspace { grid-template-columns: 1fr; }
+    }
+    .t2i-stage-card, .t2i-controls-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-md);
+      padding: 1.4rem;
+      backdrop-filter: blur(12px);
+    }
+    .t2i-canvas-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 1.25rem;
+      flex-wrap: wrap;
+      min-height: 340px;
+      background: radial-gradient(circle at center, rgba(30, 41, 59, 0.65), rgba(5, 8, 17, 0.92));
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius-md);
+      padding: 1.25rem;
+      position: relative;
+    }
+    .t2i-canvas-slot {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .t2i-canvas-label {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      color: var(--text-muted);
+      letter-spacing: 0.03em;
+    }
+    .t2i-main-canvas {
+      width: 288px;
+      height: 288px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #080c16;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .t2i-main-canvas.pixelated {
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+    .t2i-latent-canvas {
+      width: 176px;
+      height: 176px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(6, 182, 212, 0.35);
+      background: #080c16;
+      image-rendering: pixelated;
+    }
+    .t2i-progress-wrap {
+      margin-top: 1rem;
+    }
+    .t2i-progress-head {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      margin-bottom: 0.35rem;
+    }
+    .t2i-progress-track {
+      width: 100%;
+      height: 7px;
+      background: rgba(15, 23, 42, 0.9);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .t2i-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent-indigo), var(--accent-cyan));
+      transition: width 0.08s linear;
+    }
+    .t2i-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.6rem;
+      margin-top: 1rem;
+    }
+    @media (max-width: 600px) {
+      .t2i-stats-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .t2i-stat-box {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: var(--radius-sm);
+      padding: 0.55rem 0.65rem;
+    }
+    .t2i-stat-k {
+      font-size: 0.68rem;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .t2i-stat-v {
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: #e0f2fe;
+      margin-top: 0.15rem;
+    }
+    .t2i-prompt-input {
+      width: 100%;
+      padding: 0.75rem 0.9rem;
+      background: rgba(5, 8, 17, 0.85);
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      border-radius: var(--radius-sm);
+      color: var(--text-main);
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      outline: none;
+      box-sizing: border-box;
+    }
+    .t2i-prompt-input:focus {
+      border-color: var(--accent-cyan);
+      box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.15);
+    }
+    .t2i-chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-top: 0.65rem;
+    }
+    .t2i-chip {
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #cbd5e1;
+      border-radius: 999px;
+      padding: 0.28rem 0.7rem;
+      font-size: 0.74rem;
+      font-family: var(--font-mono);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .t2i-chip:hover {
+      border-color: var(--accent-cyan);
+      color: #fff;
+      background: rgba(6, 182, 212, 0.18);
+    }
+    .t2i-token-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.5rem;
+      min-height: 22px;
+    }
+    .t2i-tok-ok {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 0.12rem 0.45rem;
+      border-radius: 4px;
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.32);
+    }
+    .t2i-tok-miss {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 0.12rem 0.45rem;
+      border-radius: 4px;
+      background: rgba(245, 158, 11, 0.15);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.3);
+    }
+    .t2i-slider-row {
+      margin-top: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.8rem;
+    }
+    .t2i-slider-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-bottom: 0.25rem;
+    }
+    .t2i-slider-label code {
+      font-family: var(--font-mono);
+      color: var(--accent-cyan);
+    }
+    .t2i-history-strip {
+      display: flex;
+      gap: 0.65rem;
+      margin-top: 1rem;
+      overflow-x: auto;
+      padding-bottom: 0.25rem;
+    }
+    .t2i-hist-item {
+      flex-shrink: 0;
+      width: 72px;
+      cursor: pointer;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+      background: #080c16;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .t2i-hist-item:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent-cyan);
+    }
+    .t2i-hist-item img {
+      width: 72px;
+      height: 72px;
+      display: block;
+    }
+    .t2i-vocab-details {
+      margin-top: 0.9rem;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: var(--radius-sm);
+      padding: 0.55rem 0.75rem;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+    .t2i-vocab-details summary {
+      cursor: pointer;
+      color: #a5b4fc;
+      font-weight: 600;
+    }
+    .t2i-vocab-list {
+      margin-top: 0.45rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      line-height: 1.6;
+      color: #cbd5e1;
+      word-spacing: 0.35rem;
+    }
   </style>
 </head>
 <body>
@@ -681,7 +1208,9 @@
       <ul class="nav-links">
         <li><a href="index.html">Overview</a></li>
         <li><a href="docs/index.html">Documentation</a></li>
-        <li><a href="playground.html" class="active">Webcam Playground</a></li>
+        <li><a href="playground.html" class="active">Playground</a></li>
+        <li><a href="#t2i-studio-section" class="nav-guideline-pill">✨ Text-to-Image</a></li>
+        <li><a href="#template-guideline" class="nav-guideline-pill">⚡ Starter Guide</a></li>
         <li><a href="learn/strides.html">3D Strides</a></li>
         <li><a href="learn/gemm_cache.html">Tiled GEMM</a></li>
         <li><a href="learn/stencils.html">SIMD Stencils</a></li>
@@ -693,12 +1222,16 @@
 
   <main class="container">
     <div class="section-header">
-      <div class="section-tag">Visualizer 4: Full Pipeline Trace & Codec Lab</div>
-      <h1 class="section-title">Live In-Browser Webcam Playground & PCA Lab</h1>
-      <p style="color: var(--text-muted); max-width: 760px; margin: 0.5rem auto 0;">
-        Experience RCRE's zero-copy CV filter and ML inference pipeline directly in your browser. 
-        Take high-resolution photos saved directly to your filesystem, and test real-time PCA image compression with rate-distortion benchmarks.
+      <div class="section-tag">Visualizer 4: CV Pipeline, PCA Lab &amp; Client-Side Generative Diffusion</div>
+      <h1 class="section-title">Live In-Browser Webcam, PCA &amp; Text-to-Image Studio</h1>
+      <p style="color: var(--text-muted); max-width: 780px; margin: 0.5rem auto 0;">
+        Experience RCRE's zero-copy CV filters, PCA rate-distortion codec, and <strong>100% client-side Text-to-Image Diffusion (WASM SIMD128)</strong> directly in your browser with zero server inference.
       </p>
+      <div style="display: flex; justify-content: center; gap: 0.65rem; flex-wrap: wrap; margin-top: 1rem;">
+        <a href="#viewport-box" class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.38rem 0.85rem; text-decoration: none;">📷 Live Webcam CV</a>
+        <a href="#pca-lab-section" class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.38rem 0.85rem; text-decoration: none;">🔬 PCA Compression Lab</a>
+        <a href="#t2i-studio-section" class="btn btn-primary" style="font-size: 0.8rem; padding: 0.38rem 0.9rem; text-decoration: none; background: linear-gradient(135deg, var(--accent-indigo), var(--accent-cyan)); color: #fff; font-weight: 700;">✨ Text-to-Image WASM Studio</a>
+      </div>
     </div>
 
     <div class="playground-layout">
@@ -1083,6 +1616,354 @@
               <tbody id="sweep-table-body">
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         RCRE Client-Side Text-to-Image Diffusion Studio (WASM SIMD128)
+         =================================================================== -->
+    <section class="t2i-studio-section" id="t2i-studio-section">
+      <div class="guideline-header" style="margin-bottom: 1.25rem;">
+        <div class="section-tag">100% Client-Side C23 → WebAssembly SIMD128 · Zero Server GPU</div>
+        <div class="guideline-title">
+          <span>✨ RCRE Text-to-Image Diffusion Studio</span>
+          <span class="badge-status high" id="t2i-engine-badge">rcre_t2i.wasm · 35 KB gz</span>
+        </div>
+        <p class="guideline-desc">
+          Runs RCRE's native ISO C23 <strong>Text-Conditioned Diffusion Transformer (<code>RCRE_TextDiT</code>)</strong>,
+          <strong>4× Spatial Convolutional VAE (<code>RCRE_SpatialVAE</code>)</strong>, Rectified Flow ODE + Classifier-Free Guidance,
+          and <code>RGQ1 Q8_0</code> dequantizer directly inside a browser Web Worker using 128-bit WASM SIMD register-blocked GEMM kernels.
+          Models are lazy-loaded on demand.
+        </p>
+      </div>
+
+      <!-- 3-Tier Architecture Selector -->
+      <div class="t2i-tier-grid" id="t2i-tier-grid">
+        <button type="button" class="t2i-tier-card active" data-tier="tier1" id="t2i-card-tier1">
+          <div class="t2i-tier-head">
+            <span class="t2i-tier-title">Tier 1 · Compositional Scenes</span>
+            <span class="t2i-tier-badge">32×32 Pixel DiT</span>
+          </div>
+          <div class="t2i-tier-sub">Multi-object geometric shapes, colors, sizes, positions &amp; backgrounds via word-order-aware Transformer text conditioning.</div>
+          <div class="t2i-tier-meta">RCRE_TextDiT (6L · 1.65M) · RGQ1 Q8_0 (~1.7 MB)</div>
+        </button>
+
+        <button type="button" class="t2i-tier-card" data-tier="tier2" id="t2i-card-tier2">
+          <div class="t2i-tier-head">
+            <span class="t2i-tier-title">Tier 2 · Pixel-Art Sprites</span>
+            <span class="t2i-tier-badge">32×32 Pixel DiT</span>
+          </div>
+          <div class="t2i-tier-sub">Crisp retro RPG &amp; arcade sprites (wizards, dragons, robots, castles, potions, gems) with palette &amp; glow control.</div>
+          <div class="t2i-tier-meta">RCRE_TextDiT (6L · 1.65M) · RGQ1 Q8_0 (~1.7 MB)</div>
+        </button>
+
+        <button type="button" class="t2i-tier-card" data-tier="tier3" id="t2i-card-tier3">
+          <div class="t2i-tier-head">
+            <span class="t2i-tier-title">Tier 3 · 64×64 Latent Diffusion</span>
+            <span class="t2i-tier-badge">DiT + SpatialVAE</span>
+          </div>
+          <div class="t2i-tier-sub">Two-stage Latent Diffusion: denoises in compact <code>4×16×16</code> latent space and decodes live to <code>64×64</code> RGB landscapes &amp; galaxies.</div>
+          <div class="t2i-tier-meta">Latent DiT + SpatialVAE (1.78M) · RGQ1 Q8_0 (~1.9 MB)</div>
+        </button>
+      </div>
+
+      <div class="t2i-workspace">
+        <!-- Left: Live Denoising Canvas + Telemetry -->
+        <div class="t2i-stage-card">
+          <div class="t2i-canvas-row">
+            <div class="t2i-canvas-slot" id="t2i-latent-slot" style="display: none;">
+              <canvas id="t2i-latent-canvas" class="t2i-latent-canvas" width="16" height="16"></canvas>
+              <span class="t2i-canvas-label">Latent Space (4×16×16 x_t)</span>
+            </div>
+            <div class="t2i-canvas-slot">
+              <canvas id="t2i-output-canvas" class="t2i-main-canvas" width="32" height="32"></canvas>
+              <span class="t2i-canvas-label" id="t2i-output-label">Pixel-Space Output (32×32 RGB)</span>
+            </div>
+          </div>
+
+          <div class="t2i-progress-wrap">
+            <div class="t2i-progress-head">
+              <span id="t2i-status-text">Ready — click Generate or pick a prompt chip to load WASM weights</span>
+              <span id="t2i-step-counter">0 / 24</span>
+            </div>
+            <div class="t2i-progress-track">
+              <div class="t2i-progress-fill" id="t2i-progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="t2i-stats-grid">
+            <div class="t2i-stat-box">
+              <div class="t2i-stat-k">WASM Backend</div>
+              <div class="t2i-stat-v" id="t2i-stat-backend">SIMD128</div>
+            </div>
+            <div class="t2i-stat-box">
+              <div class="t2i-stat-k">Parameters</div>
+              <div class="t2i-stat-v" id="t2i-stat-params">—</div>
+            </div>
+            <div class="t2i-stat-box">
+              <div class="t2i-stat-k">Step Latency</div>
+              <div class="t2i-stat-v" id="t2i-stat-stepms">—</div>
+            </div>
+            <div class="t2i-stat-box">
+              <div class="t2i-stat-k">Total Time</div>
+              <div class="t2i-stat-v" id="t2i-stat-total">—</div>
+            </div>
+          </div>
+
+          <div class="t2i-history-strip" id="t2i-history-strip" style="display: none;"></div>
+        </div>
+
+        <!-- Right: Prompt, Chips & Sampling Controls -->
+        <div class="t2i-controls-card">
+          <label for="t2i-prompt-input" style="display: block; font-size: 0.85rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.45rem;">
+            Text Prompt
+          </label>
+          <input type="text" id="t2i-prompt-input" class="t2i-prompt-input" placeholder="e.g. large gold star center on navy" autocomplete="off" />
+
+          <div class="t2i-token-strip" id="t2i-token-strip"></div>
+
+          <div style="margin-top: 0.85rem; font-size: 0.76rem; color: var(--text-dim); font-weight: 600;">
+            Try an example prompt:
+          </div>
+          <div class="t2i-chip-row" id="t2i-example-chips"></div>
+
+          <div class="t2i-slider-row">
+            <div>
+              <div class="t2i-slider-label">
+                <span>Rectified Flow Steps</span>
+                <code id="t2i-val-steps">24</code>
+              </div>
+              <input type="range" id="t2i-slider-steps" min="8" max="36" step="2" value="24" style="width: 100%;" />
+            </div>
+
+            <div>
+              <div class="t2i-slider-label">
+                <span>CFG Guidance Scale</span>
+                <code id="t2i-val-cfg">3.5</code>
+              </div>
+              <input type="range" id="t2i-slider-cfg" min="1.0" max="6.5" step="0.5" value="3.5" style="width: 100%;" />
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 0.6rem;">
+              <label for="t2i-seed-input" style="font-size: 0.8rem; color: var(--text-muted); white-space: nowrap;">Seed:</label>
+              <input type="number" id="t2i-seed-input" class="t2i-prompt-input" value="42" min="1" max="9999999" style="padding: 0.45rem 0.65rem; font-size: 0.82rem;" />
+              <button type="button" class="btn btn-secondary" id="t2i-btn-rand-seed" style="padding: 0.45rem 0.75rem; font-size: 0.82rem;" title="Randomize seed">🎲</button>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 0.65rem; margin-top: 1.15rem;">
+            <button type="button" class="btn btn-photo" id="t2i-btn-generate" style="flex: 1; justify-content: center;">
+              <span>✨ Generate in Browser</span>
+            </button>
+            <button type="button" class="btn btn-secondary" id="t2i-btn-download" disabled style="padding: 0.55rem 0.9rem;">
+              <span>⬇ PNG</span>
+            </button>
+          </div>
+
+          <details class="t2i-vocab-details">
+            <summary>Supported vocabulary for this tier</summary>
+            <div class="t2i-vocab-list" id="t2i-vocab-list">Loading manifest...</div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         Starter Project Template Mini Guideline Section
+         =================================================================== -->
+    <section class="template-guideline-section" id="template-guideline">
+      <div class="guideline-header">
+        <div class="section-tag">Zero-Friction Developer Toolkit</div>
+        <div class="guideline-title">
+          <span>⚡ Build Locally with the RCRE Project Template</span>
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+            <a href="https://erolrecep.github.io/rcre-book/chapters/starter_guide_ebook/" target="_blank" class="btn btn-primary" style="font-size: 0.8rem; padding: 0.35rem 0.75rem; text-decoration: none; background: linear-gradient(135deg, var(--accent-indigo), var(--accent-cyan)); color: #fff; font-weight: 700; box-shadow: var(--shadow-glow);">
+              <span>📖 10-Page Mini E-Book ↗</span>
+            </a>
+            <a href="https://github.com/erolrecep/rcre/tree/main/project-template" target="_blank" class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.35rem 0.75rem; text-decoration: none;">
+              <span>GitHub Template Folder ↗</span>
+            </a>
+          </div>
+        </div>
+        <p class="guideline-desc">
+          Ready to take your algorithms beyond the browser? The turnkey <strong>project-template</strong> gives you a clean, zero-dependency C23 starter kit. 
+          No package managers, no CMake hurdles—just pure ISO C23 and the single-header engine.
+        </p>
+      </div>
+
+      <div class="guideline-grid">
+        <!-- Card 1: 60-Second Quickstart -->
+        <div class="guideline-card">
+          <div class="guideline-card-title">
+            <span>🚀 60-Second Quickstart</span>
+            <span class="badge-status high">Terminal</span>
+          </div>
+          <p style="font-size: 0.8rem; color: var(--text-muted);">
+            Clone the repository and build the hardware-accelerated 1080p pipeline in three commands:
+          </p>
+
+          <div class="guideline-terminal">
+            <div class="guideline-terminal-header">
+              <span class="term-dot red"></span>
+              <span class="term-dot yellow"></span>
+              <span class="term-dot green"></span>
+              <span class="term-title">bash — project-template</span>
+            </div>
+            <button class="guideline-copy-btn" onclick="copyGuidelineCode('term-quickstart', 'Quickstart commands copied!')">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+              <span>Copy</span>
+            </button>
+            <pre id="term-quickstart"><span style="color: var(--accent-cyan);">cd</span> apps/rcre/project-template
+
+<span style="color: var(--text-dim);"># 1. Build & execute 1080p SIMD pipeline</span>
+<span style="color: var(--accent-indigo);">make</span> run
+
+<span style="color: var(--text-dim);"># 2. Run AddressSanitizer & UBSan tests</span>
+<span style="color: var(--accent-indigo);">make</span> test</pre>
+          </div>
+
+          <div style="font-size: 0.76rem; color: var(--text-dim); margin-top: auto; display: flex; gap: 0.5rem; flex-wrap: wrap;">
+            <span style="background: rgba(255,255,255,0.04); padding: 0.2rem 0.45rem; border-radius: 4px;">⚡ &gt;7,500 MP/s on NEON</span>
+            <span style="background: rgba(255,255,255,0.04); padding: 0.2rem 0.45rem; border-radius: 4px;">🛡️ 100% ASan Clean</span>
+          </div>
+        </div>
+
+        <!-- Card 2: 5-Step Lifecycle -->
+        <div class="guideline-card">
+          <div class="guideline-card-title">
+            <span>🔄 The 5-Step C23 Lifecycle</span>
+            <span class="badge-status excellent">Architecture</span>
+          </div>
+          <p style="font-size: 0.8rem; color: var(--text-muted);">
+            Every RCRE program follows this predictable, zero-fragmentation pattern:
+          </p>
+
+          <div class="guideline-step-list">
+            <div class="guideline-step-item">
+              <div class="guideline-step-num">1</div>
+              <div class="guideline-step-content">
+                <strong>rcre_hal_init()</strong>
+                <p>Probes host CPU (ARM NEON, AVX2, or SIMD128) and wires dynamic dispatch tables.</p>
+              </div>
+            </div>
+            <div class="guideline-step-item">
+              <div class="guideline-step-num">2</div>
+              <div class="guideline-step-content">
+                <strong>rcre_arena_create(16MB)</strong>
+                <p>Allocates a 64-byte aligned contiguous memory pool. Zero malloc in hot paths.</p>
+              </div>
+            </div>
+            <div class="guideline-step-item">
+              <div class="guideline-step-num">3</div>
+              <div class="guideline-step-content">
+                <strong>rcre_tensor_create(...)</strong>
+                <p>Sub-allocates strided N-D tensors linearly in O(1) time without OS syscalls.</p>
+              </div>
+            </div>
+            <div class="guideline-step-item">
+              <div class="guideline-step-num">4</div>
+              <div class="guideline-step-content">
+                <strong>rcre_cv_rgb_to_gray(...)</strong>
+                <p>Executes vector micro-kernels delivering multi-gigapixel throughput.</p>
+              </div>
+            </div>
+            <div class="guideline-step-item">
+              <div class="guideline-step-num">5</div>
+              <div class="guideline-step-content">
+                <strong>rcre_arena_reset() / destroy()</strong>
+                <p>Rewinds offset in O(1) time between frames; clean single unmap on exit.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 3: Three Golden Rules -->
+        <div class="guideline-card">
+          <div class="guideline-card-title">
+            <span>📐 Three Golden Silicon Rules</span>
+            <span class="badge-status balanced">Best Practices</span>
+          </div>
+          <p style="font-size: 0.8rem; color: var(--text-muted);">
+            Keep your code blazingly fast and free from memory bugs:
+          </p>
+
+          <div style="margin-top: 0.5rem;">
+            <div class="rule-item rule-amber">
+              <div class="rule-item-title">
+                <span>🚫 Rule 1: Zero malloc() in Inner Loops</span>
+              </div>
+              <div class="rule-item-desc">
+                Heap allocation locks mutexes and fragments memory. Sub-allocate from your arena and call <code style="color: #fcd34d;">rcre_arena_reset()</code> at batch/frame boundaries.
+              </div>
+            </div>
+
+            <div class="rule-item rule-emerald">
+              <div class="rule-item-title">
+                <span>⚡ Rule 2: Strictly 64-Byte Aligned</span>
+              </div>
+              <div class="rule-item-desc">
+                Cache lines are 64 bytes. Vector load instructions saturate memory bus bandwidth when tensors are aligned to 64 bytes (handled automatically by RCRE).
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-item-title">
+                <span>📦 Rule 3: Single Translation Unit Definition</span>
+              </div>
+              <div class="rule-item-desc">
+                Define <code style="color: #a5b4fc;">#define RCRE_IMPLEMENTATION</code> in exactly one file (<code style="color: var(--accent-cyan);">src/main.c</code>). In all other modules, just include <code style="color: var(--accent-cyan);">rcre.h</code>.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 4: Directory & Minimal Code Skeleton -->
+        <div class="guideline-card">
+          <div class="guideline-card-title">
+            <span>💻 Minimal Starter Skeleton</span>
+            <span class="badge-status high">C23 Code</span>
+          </div>
+          <p style="font-size: 0.8rem; color: var(--text-muted);">
+            Copy this minimal skeleton directly into your new project:
+          </p>
+
+          <div class="guideline-terminal" style="max-height: 220px;">
+            <button class="guideline-copy-btn" onclick="copyGuidelineCode('code-skeleton', 'C23 starter skeleton copied!')">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+              <span>Copy</span>
+            </button>
+            <pre id="code-skeleton" style="font-size: 0.75rem;"><span style="color: var(--accent-amber);">#define RCRE_IMPLEMENTATION</span>
+<span style="color: var(--accent-amber);">#include "rcre.h"</span>
+
+<span style="color: #a5b4fc;">int</span> <span style="color: #38bdf8;">main</span>(<span style="color: #a5b4fc;">void</span>) {
+    <span style="color: var(--text-dim);">// 1. Probe CPU SIMD</span>
+    rcre_hal_init();
+
+    <span style="color: var(--text-dim);">// 2. Pre-allocate 16MB linear arena</span>
+    RCRE_Arena* arena = rcre_arena_create(16 * 1024 * 1024);
+
+    <span style="color: var(--text-dim);">// 3. Create strided tensor & execute</span>
+    size_t shape[3] = {1080, 1920, 3};
+    RCRE_Tensor img = rcre_tensor_create(shape, 3, RCRE_DTYPE_U8, RCRE_LAYOUT_HWC, arena);
+
+    <span style="color: var(--text-dim);">// 4. Free arena in O(1) single unmap</span>
+    rcre_arena_destroy(arena);
+    <span style="color: #a5b4fc;">return</span> 0;
+}</pre>
+          </div>
+
+          <div style="display: flex; gap: 0.5rem; margin-top: auto; flex-wrap: wrap;">
+            <a href="https://erolrecep.github.io/rcre-book/chapters/starter_guide_ebook/" target="_blank" class="btn btn-primary" style="font-size: 0.75rem; flex: 1 1 100%; justify-content: center; text-decoration: none; background: linear-gradient(135deg, var(--accent-indigo), var(--accent-cyan)); color: #fff; font-weight: 700; box-shadow: var(--shadow-glow);">
+              <span>📖 Read 10-Page Mini E-Book for Beginners ↗</span>
+            </a>
+            <a href="https://github.com/erolrecep/rcre/blob/main/project-template/README.md" target="_blank" class="btn btn-secondary" style="font-size: 0.75rem; flex: 1; justify-content: center; text-decoration: none;">
+              <span>Full README ↗</span>
+            </a>
+            <a href="https://github.com/erolrecep/rcre/blob/main/project-template/GUIDELINES.md" target="_blank" class="btn btn-card-pca" style="font-size: 0.75rem; flex: 1; justify-content: center; text-decoration: none;">
+              <span>Developer Cheat Sheet ↗</span>
+            </a>
           </div>
         </div>
       </div>
@@ -2563,11 +3444,315 @@
       document.getElementById('val-edge-thresh').innerText = edgeThreshold;
     });
 
+    // Helper to copy code snippets from guideline cards
+    function copyGuidelineCode(elementId, successMsg) {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      const text = el.innerText || el.textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('Copied to Clipboard!', successMsg || 'Snippet copied.');
+      }).catch(() => {
+        showToast('Copy Failed', 'Please manually select and copy.');
+      });
+    }
+
     // Start video pipeline and initial PCA compression run
     renderPipeline();
     setTimeout(() => {
       runPcaCompression();
     }, 200);
+
+    // =========================================================================
+    // RCRE Text-to-Image Diffusion Studio Controller (Web Worker + WASM SIMD128)
+    // =========================================================================
+    (function initRcreT2IStudio() {
+      const MODELS_BASE = 'models/t2i';
+      const elTierCards  = document.querySelectorAll('.t2i-tier-card');
+      const elPrompt     = document.getElementById('t2i-prompt-input');
+      const elTokStrip   = document.getElementById('t2i-token-strip');
+      const elChips      = document.getElementById('t2i-example-chips');
+      const elSteps      = document.getElementById('t2i-slider-steps');
+      const elValSteps   = document.getElementById('t2i-val-steps');
+      const elCfg        = document.getElementById('t2i-slider-cfg');
+      const elValCfg     = document.getElementById('t2i-val-cfg');
+      const elSeed       = document.getElementById('t2i-seed-input');
+      const elBtnRand    = document.getElementById('t2i-btn-rand-seed');
+      const elBtnGen     = document.getElementById('t2i-btn-generate');
+      const elBtnDl      = document.getElementById('t2i-btn-download');
+      const elCanvas     = document.getElementById('t2i-output-canvas');
+      const elLatSlot    = document.getElementById('t2i-latent-slot');
+      const elLatCanvas  = document.getElementById('t2i-latent-canvas');
+      const elOutLabel   = document.getElementById('t2i-output-label');
+      const elStatus     = document.getElementById('t2i-status-text');
+      const elStepCnt    = document.getElementById('t2i-step-counter');
+      const elProgress   = document.getElementById('t2i-progress-fill');
+      const elStatBack   = document.getElementById('t2i-stat-backend');
+      const elStatParams = document.getElementById('t2i-stat-params');
+      const elStatStepMs = document.getElementById('t2i-stat-stepms');
+      const elStatTotal  = document.getElementById('t2i-stat-total');
+      const elVocabList  = document.getElementById('t2i-vocab-list');
+      const elHistory    = document.getElementById('t2i-history-strip');
+      if (!elCanvas || !elPrompt) return;
+
+      const outCtx = elCanvas.getContext('2d');
+      const latCtx = elLatCanvas.getContext('2d');
+
+      let manifest = null;
+      let activeTierId = 'tier1';
+      let worker = null;
+      let loadedTier = null;
+      let isBusy = false;
+      let pendingGenerateAfterLoad = false;
+      const historyItems = [];
+
+      function ensureWorker() {
+        if (worker) return worker;
+        worker = new Worker('wasm/t2i_worker.js');
+        worker.onmessage = (ev) => {
+          const msg = ev.data;
+          if (msg.type === 'progress') {
+            elStatus.textContent = msg.label || 'Loading...';
+            elProgress.style.width = `${msg.pct || 0}%`;
+          } else if (msg.type === 'tier_ready') {
+            loadedTier = msg.tierId;
+            elStatBack.textContent = msg.simd ? 'WASM SIMD128' : 'WASM Scalar';
+            elStatParams.textContent = `${(msg.params / 1e6).toFixed(2)}M`;
+            elProgress.style.width = '100%';
+            elStatus.textContent = `Loaded ${manifest.tiers[msg.tierId].name} (${((msg.weightBytes || 0) / 1e6).toFixed(2)} MB Q8_0)`;
+            if (pendingGenerateAfterLoad) {
+              pendingGenerateAfterLoad = false;
+              dispatchGenerate();
+            } else {
+              isBusy = false;
+              elBtnGen.disabled = false;
+            }
+          } else if (msg.type === 'frame' || msg.type === 'done') {
+            elCanvas.width = msg.outW;
+            elCanvas.height = msg.outH;
+            outCtx.putImageData(new ImageData(msg.rgba, msg.outW, msg.outH), 0, 0);
+
+            if (msg.latent && msg.latW > 0) {
+              elLatSlot.style.display = 'flex';
+              elLatCanvas.width = msg.latW;
+              elLatCanvas.height = msg.latH;
+              latCtx.putImageData(new ImageData(msg.latent, msg.latW, msg.latH), 0, 0);
+            } else {
+              elLatSlot.style.display = 'none';
+            }
+
+            const pct = Math.round((msg.step / Math.max(1, msg.totalSteps)) * 100);
+            elProgress.style.width = `${pct}%`;
+            elStepCnt.textContent = `${msg.step} / ${msg.totalSteps}`;
+            if (msg.step > 0) {
+              elStatStepMs.textContent = `${msg.stepMs.toFixed(1)} ms`;
+              elStatTotal.textContent = `${(msg.totalMs / 1000).toFixed(2)} s`;
+            }
+
+            if (msg.type === 'done') {
+              isBusy = false;
+              elBtnGen.disabled = false;
+              elBtnDl.disabled = false;
+              elStatus.textContent = `Done in ${(msg.totalMs / 1000).toFixed(2)}s (${(msg.totalMs / msg.totalSteps).toFixed(1)} ms/step · 100% browser WASM)`;
+              pushHistory(elPrompt.value.trim(), Number(elSeed.value) || 42, activeTierId);
+            } else {
+              const tVal = (1.0 - msg.step / msg.totalSteps).toFixed(2);
+              elStatus.textContent = `Denoising step ${msg.step}/${msg.totalSteps} (flow t = ${tVal})...`;
+            }
+          } else if (msg.type === 'error') {
+            isBusy = false;
+            pendingGenerateAfterLoad = false;
+            elBtnGen.disabled = false;
+            elStatus.textContent = `Error: ${msg.message}`;
+          }
+        };
+        return worker;
+      }
+
+      function pushHistory(prompt, seed, tierId) {
+        const up = document.createElement('canvas');
+        up.width = 128;
+        up.height = 128;
+        const uctx = up.getContext('2d');
+        uctx.imageSmoothingEnabled = !(manifest && manifest.tiers[tierId] && manifest.tiers[tierId].pixelated);
+        uctx.drawImage(elCanvas, 0, 0, 128, 128);
+        const url = up.toDataURL('image/png');
+        historyItems.unshift({ url, prompt, seed, tierId });
+        if (historyItems.length > 6) historyItems.pop();
+
+        elHistory.style.display = 'flex';
+        elHistory.innerHTML = '';
+        for (const item of historyItems) {
+          const card = document.createElement('div');
+          card.className = 't2i-hist-item';
+          card.title = `[${item.tierId}] "${item.prompt}" (seed ${item.seed})`;
+          const img = document.createElement('img');
+          img.src = item.url;
+          img.alt = item.prompt;
+          card.appendChild(img);
+          card.addEventListener('click', () => {
+            if (item.tierId !== activeTierId) selectTier(item.tierId, false);
+            elPrompt.value = item.prompt;
+            elSeed.value = item.seed;
+            renderTokenPreview();
+          });
+          elHistory.appendChild(card);
+        }
+      }
+
+      function renderTokenPreview() {
+        if (!manifest || !manifest.tiers[activeTierId]) return;
+        const vocab = manifest.tiers[activeTierId].vocab;
+        const words = (elPrompt.value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+        elTokStrip.innerHTML = '';
+        for (const w of words) {
+          const span = document.createElement('span');
+          if (Object.prototype.hasOwnProperty.call(vocab, w)) {
+            span.className = 't2i-tok-ok';
+            span.textContent = `${w}#${vocab[w]}`;
+          } else {
+            span.className = 't2i-tok-miss';
+            span.textContent = `${w}?`;
+            span.title = 'Not in this tier vocabulary (ignored)';
+          }
+          elTokStrip.appendChild(span);
+        }
+      }
+
+      function selectTier(tierId, autoGenerate) {
+        if (!manifest || !manifest.tiers[tierId]) return;
+        activeTierId = tierId;
+        const meta = manifest.tiers[tierId];
+        elTierCards.forEach((c) => c.classList.toggle('active', c.dataset.tier === tierId));
+
+        elCanvas.classList.toggle('pixelated', Boolean(meta.pixelated));
+        if (meta.kind === 'latent_dit') {
+          elLatSlot.style.display = 'flex';
+          elOutLabel.textContent = `SpatialVAE Decoded (${meta.vae_cfg.width}×${meta.vae_cfg.height} RGB)`;
+        } else {
+          elLatSlot.style.display = 'none';
+          elOutLabel.textContent = `Pixel-Space Output (${meta.dit_cfg.width}×${meta.dit_cfg.height} RGB)`;
+        }
+
+        elSteps.value = meta.default_steps || 24;
+        elValSteps.textContent = elSteps.value;
+        elCfg.value = meta.default_guidance || 3.5;
+        elValCfg.textContent = Number(elCfg.value).toFixed(1);
+        elPrompt.value = (meta.examples && meta.examples[0]) || '';
+
+        elChips.innerHTML = '';
+        for (const ex of (meta.examples || [])) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 't2i-chip';
+          btn.textContent = ex;
+          btn.addEventListener('click', () => {
+            elPrompt.value = ex;
+            renderTokenPreview();
+            startGeneration();
+          });
+          elChips.appendChild(btn);
+        }
+
+        const words = Object.keys(meta.vocab).filter((k) => k !== '<pad>');
+        elVocabList.textContent = words.join('  ·  ');
+        renderTokenPreview();
+
+        if (autoGenerate) {
+          startGeneration();
+        } else {
+          elStatus.textContent = loadedTier === tierId
+            ? `${meta.name} ready in WASM memory — press Generate.`
+            : `Selected ${meta.name} — click Generate to fetch RGQ1 weights & run.`;
+        }
+      }
+
+      function dispatchGenerate() {
+        const w = ensureWorker();
+        const steps = parseInt(elSteps.value, 10) || 24;
+        const guidance = parseFloat(elCfg.value) || 3.5;
+        const seed = parseInt(elSeed.value, 10) || 42;
+        elStepCnt.textContent = `0 / ${steps}`;
+        elProgress.style.width = '0%';
+        w.postMessage({
+          type: 'generate',
+          prompt: elPrompt.value.trim(),
+          steps,
+          guidance,
+          eta: 0.0,
+          seed,
+        });
+      }
+
+      function startGeneration() {
+        if (!manifest || !manifest.tiers[activeTierId]) {
+          elStatus.textContent = 'Model manifest is still loading...';
+          return;
+        }
+        const w = ensureWorker();
+        if (isBusy) {
+          w.postMessage({ type: 'cancel' });
+        }
+        isBusy = true;
+        elBtnGen.disabled = true;
+
+        if (loadedTier !== activeTierId) {
+          pendingGenerateAfterLoad = true;
+          const absBase = new URL(MODELS_BASE, window.location.href).href.replace(/\/$/, '');
+          w.postMessage({
+            type: 'load_tier',
+            tierId: activeTierId,
+            tierMeta: manifest.tiers[activeTierId],
+            schedSteps: (manifest.schedule && manifest.schedule.num_steps) || 200,
+            baseUrl: absBase,
+          });
+        } else {
+          dispatchGenerate();
+        }
+      }
+
+      elTierCards.forEach((card) => {
+        card.addEventListener('click', () => selectTier(card.dataset.tier, false));
+      });
+      elPrompt.addEventListener('input', renderTokenPreview);
+      elPrompt.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          startGeneration();
+        }
+      });
+      elSteps.addEventListener('input', () => { elValSteps.textContent = elSteps.value; });
+      elCfg.addEventListener('input', () => { elValCfg.textContent = Number(elCfg.value).toFixed(1); });
+      elBtnRand.addEventListener('click', () => {
+        elSeed.value = Math.floor(Math.random() * 999999) + 1;
+        if (loadedTier === activeTierId) startGeneration();
+      });
+      elBtnGen.addEventListener('click', startGeneration);
+      elBtnDl.addEventListener('click', () => {
+        const up = document.createElement('canvas');
+        up.width = 256;
+        up.height = 256;
+        const uctx = up.getContext('2d');
+        uctx.imageSmoothingEnabled = !(manifest && manifest.tiers[activeTierId] && manifest.tiers[activeTierId].pixelated);
+        uctx.drawImage(elCanvas, 0, 0, 256, 256);
+        const a = document.createElement('a');
+        a.download = `rcre_${activeTierId}_seed${elSeed.value}.png`;
+        a.href = up.toDataURL('image/png');
+        a.click();
+      });
+
+      fetch(`${MODELS_BASE}/manifest.json`)
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
+        .then((data) => {
+          manifest = data;
+          selectTier('tier1', false);
+        })
+        .catch((err) => {
+          elStatus.textContent = `Could not load T2I manifest (${err.message}).`;
+        });
+    })();
   </script>
 </body>
 </html>
