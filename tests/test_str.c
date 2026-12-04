@@ -390,6 +390,36 @@ static void test_strpool_and_paths(void) {
     rcre_arena_destroy(arena);
 }
 
+static void test_dynamic_precision_and_width_fmt(void) {
+    RCRE_Arena* arena = rcre_arena_create(64 * 1024);
+    ASSERT_NOT_NULL(arena);
+
+    /* Non-NUL-terminated exact-sized heap buffer to prove ASan-safe bounded scan */
+    uint8_t* raw = (uint8_t*)malloc(5);
+    ASSERT_NOT_NULL(raw);
+    memcpy(raw, "hello", 5);
+    RCRE_Slice non_nul = { .data = raw, .len = 5 };
+
+    RCRE_STRBUF_STACK(buf, 64);
+    ASSERT_TRUE(rcre_strbuf_fmt(&buf, "[" RCRE_STR_FMT "]", RCRE_STR_ARG(non_nul)));
+    ASSERT_STR_EQ("[hello]", rcre_strbuf_cstr(&buf));
+
+    RCRE_StrBuilder sb = rcre_sb_init(arena, 64);
+    ASSERT_TRUE(rcre_sb_append_fmt(&sb, "a=" RCRE_STR_FMT ",b=%*s,c=%*s",
+                                   RCRE_STR_ARG(non_nul), 4, "hi", -4, "go"));
+    ASSERT_TRUE(rcre_slice_eq(rcre_sb_to_slice(&sb), RCRE_STR("a=hello,b=  hi,c=go  ")));
+
+    /* Empty slice and nullptr with precision */
+    RCRE_Slice empty = rcre_slice_empty();
+    rcre_strbuf_reset(&buf);
+    ASSERT_TRUE(rcre_strbuf_fmt(&buf, "<" RCRE_STR_FMT ">:%.*s:%.*s",
+                                RCRE_STR_ARG(empty), 3, (const char*)nullptr, -1, "full"));
+    ASSERT_STR_EQ("<>:(nu:full", rcre_strbuf_cstr(&buf));
+
+    free(raw);
+    rcre_arena_destroy(arena);
+}
+
 int main(void) {
     rcre_hal_init();
     test_suite_begin("RCRE Safe String Library (STR-REQ-01 to STR-REQ-06)");
@@ -398,5 +428,6 @@ int main(void) {
     TEST_RUN(test_parsers_builder_and_transforms);
     TEST_RUN(test_utf8_rfc3629_and_simd_parity);
     TEST_RUN(test_strpool_and_paths);
+    TEST_RUN(test_dynamic_precision_and_width_fmt);
     return test_suite_report();
 }

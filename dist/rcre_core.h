@@ -7636,25 +7636,44 @@ static bool rcre_str__sink_vfmt(rcre_str__sink* sink, const char* fmt, va_list a
         }
         if (left_align) zero_pad = false;
 
-        /* Width */
+        /* Width (supports numeric literal or dynamic '*') */
         size_t width = 0;
-        while (*p >= '0' && *p <= '9') {
-            if (width < 4096U) {
-                width = width * 10U + (size_t)(*p - '0');
-            }
+        if (*p == '*') {
             p++;
+            int dyn_w = va_arg(ap, int);
+            if (dyn_w < 0) {
+                left_align = true;
+                zero_pad = false;
+                uint64_t mag = (uint64_t)(-(int64_t)dyn_w);
+                width = (mag > 4096U) ? 4096U : (size_t)mag;
+            } else {
+                width = ((size_t)dyn_w > 4096U) ? 4096U : (size_t)dyn_w;
+            }
+        } else {
+            while (*p >= '0' && *p <= '9') {
+                if (width < 4096U) {
+                    width = width * 10U + (size_t)(*p - '0');
+                }
+                p++;
+            }
         }
 
-        /* Precision */
+        /* Precision (supports numeric literal or dynamic '.*') */
         int precision = -1;
         if (*p == '.') {
             p++;
-            precision = 0;
-            while (*p >= '0' && *p <= '9') {
-                if (precision < 1000) {
-                    precision = precision * 10 + (int)(*p - '0');
-                }
+            if (*p == '*') {
                 p++;
+                int dyn_p = va_arg(ap, int);
+                precision = (dyn_p < 0) ? -1 : dyn_p;
+            } else {
+                precision = 0;
+                while (*p >= '0' && *p <= '9') {
+                    if (precision < 1000) {
+                        precision = precision * 10 + (int)(*p - '0');
+                    }
+                    p++;
+                }
             }
         }
 
@@ -7683,9 +7702,22 @@ static bool rcre_str__sink_vfmt(rcre_str__sink* sink, const char* fmt, va_list a
             }
             case 's': {
                 const char* cs = va_arg(ap, const char*);
-                RCRE_Slice s = cs ? rcre_slice_from_cstr(cs) : RCRE_STR("(null)");
-                if (precision >= 0 && (size_t)precision < s.len) {
-                    s.len = (size_t)precision;
+                RCRE_Slice s;
+                if (!cs) {
+                    s = RCRE_STR("(null)");
+                    if (precision >= 0 && (size_t)precision < s.len) {
+                        s.len = (size_t)precision;
+                    }
+                } else if (precision >= 0) {
+                    /* Bounded scan: never reads past precision bytes (ASan-safe for non-NUL slices) */
+                    size_t limit = (size_t)precision;
+                    size_t n = 0;
+                    while (n < limit && cs[n] != '\0') {
+                        n++;
+                    }
+                    s = (RCRE_Slice){ .data = (const uint8_t*)cs, .len = n };
+                } else {
+                    s = rcre_slice_from_cstr(cs);
                 }
                 if (!rcre_str__sink_write_aligned(sink, s.data, s.len, width, left_align, ' ')) ok = false;
                 break;
