@@ -44,8 +44,9 @@ static void apply_qk_rmsnorm(float* qk, size_t L, size_t n_heads, size_t head_di
     flux_rmsnorm(qk, qk, scale, L * n_heads, head_dim, 1e-6f);
 }
 
-int rcre_flux_dit_forward(
+int rcre_flux_dit_forward_lora(
     const RCRE_GGUFFile* g,
+    const RCRE_FluxLoRASet* loras,
     const float* x_latent,
     size_t lat_h,
     size_t lat_w,
@@ -96,20 +97,20 @@ int rcre_flux_dit_forward(
         }
     }
 
-    int rc = flux_linear_gguf(g, "img_in.weight", "img_in.bias", patches, L_img, 64, C, img);
-    if (rc == RCRE_OK) rc = flux_linear_gguf(g, "txt_in.weight", "txt_in.bias", t5_hidden, L_txt, 4096, C, txt);
+    int rc = flux_linear_gguf_lora(g, loras, "img_in.weight", "img_in.bias", patches, L_img, 64, C, img);
+    if (rc == RCRE_OK) rc = flux_linear_gguf_lora(g, loras, "txt_in.weight", "txt_in.bias", t5_hidden, L_txt, 4096, C, txt);
 
     /* 2. Conditioning vector vec = time_in(t) + vector_in(clip_pooled) */
     float t_sin[256];
     float t_h[3072], t_vec[3072], c_h[3072], c_vec[3072], vec_silu[3072];
     flux_timestep_embedding(timestep, t_sin, 256);
-    if (rc == RCRE_OK) rc = flux_linear_gguf(g, "time_in.in_layer.weight", "time_in.in_layer.bias", t_sin, 1, 256, C, t_h);
+    if (rc == RCRE_OK) rc = flux_linear_gguf_lora(g, loras, "time_in.in_layer.weight", "time_in.in_layer.bias", t_sin, 1, 256, C, t_h);
     flux_silu_inplace(t_h, C);
-    if (rc == RCRE_OK) rc = flux_linear_gguf(g, "time_in.out_layer.weight", "time_in.out_layer.bias", t_h, 1, C, C, t_vec);
+    if (rc == RCRE_OK) rc = flux_linear_gguf_lora(g, loras, "time_in.out_layer.weight", "time_in.out_layer.bias", t_h, 1, C, C, t_vec);
 
-    if (rc == RCRE_OK) rc = flux_linear_gguf(g, "vector_in.in_layer.weight", "vector_in.in_layer.bias", clip_pooled, 1, 768, C, c_h);
+    if (rc == RCRE_OK) rc = flux_linear_gguf_lora(g, loras, "vector_in.in_layer.weight", "vector_in.in_layer.bias", clip_pooled, 1, 768, C, c_h);
     flux_silu_inplace(c_h, C);
-    if (rc == RCRE_OK) rc = flux_linear_gguf(g, "vector_in.out_layer.weight", "vector_in.out_layer.bias", c_h, 1, C, C, c_vec);
+    if (rc == RCRE_OK) rc = flux_linear_gguf_lora(g, loras, "vector_in.out_layer.weight", "vector_in.out_layer.bias", c_h, 1, C, C, c_vec);
 
     for (size_t i = 0; i < C; ++i) vec_silu[i] = t_vec[i] + c_vec[i];
     flux_silu_inplace(vec_silu, C);
@@ -138,12 +139,12 @@ int rcre_flux_dit_forward(
     for (int b = 0; b < 19 && rc == RCRE_OK; ++b) {
         snprintf(nw, sizeof(nw), "double_blocks.%d.img_mod.lin.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.img_mod.lin.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, vec_silu, 1, C, 6U * C, img_mod);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, vec_silu, 1, C, 6U * C, img_mod);
         if (rc != RCRE_OK) break;
 
         snprintf(nw, sizeof(nw), "double_blocks.%d.txt_mod.lin.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.txt_mod.lin.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, vec_silu, 1, C, 6U * C, txt_mod);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, vec_silu, 1, C, 6U * C, txt_mod);
         if (rc != RCRE_OK) break;
 
         const float *ish1 = img_mod, *isc1 = img_mod + C, *ig1 = img_mod + 2*C;
@@ -155,7 +156,7 @@ int rcre_flux_dit_forward(
         apply_adaln(norm_buf, txt, tsh1, tsc1, L_txt, C);
         snprintf(nw, sizeof(nw), "double_blocks.%d.txt_attn.qkv.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.txt_attn.qkv.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, norm_buf, L_txt, C, 3U * C, qkv_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, norm_buf, L_txt, C, 3U * C, qkv_buf);
         if (rc != RCRE_OK) break;
         for (size_t i = 0; i < L_txt; ++i) {
             memcpy(Q + i * C, qkv_buf + i * 3U * C,         C * sizeof(float));
@@ -174,7 +175,7 @@ int rcre_flux_dit_forward(
         apply_adaln(norm_buf, img, ish1, isc1, L_img, C);
         snprintf(nw, sizeof(nw), "double_blocks.%d.img_attn.qkv.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.img_attn.qkv.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, norm_buf, L_img, C, 3U * C, qkv_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, norm_buf, L_img, C, 3U * C, qkv_buf);
         if (rc != RCRE_OK) break;
         for (size_t i = 0; i < L_img; ++i) {
             memcpy(Q + (L_txt + i) * C, qkv_buf + i * 3U * C,         C * sizeof(float));
@@ -197,38 +198,38 @@ int rcre_flux_dit_forward(
         /* Text stream attn proj + MLP */
         snprintf(nw, sizeof(nw), "double_blocks.%d.txt_attn.proj.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.txt_attn.proj.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, attn_out, L_txt, C, C, proj_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, attn_out, L_txt, C, C, proj_buf);
         if (rc != RCRE_OK) break;
         add_gated_residual(txt, proj_buf, tg1, L_txt, C);
 
         apply_adaln(norm_buf, txt, tsh2, tsc2, L_txt, C);
         snprintf(nw, sizeof(nw), "double_blocks.%d.txt_mlp.0.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.txt_mlp.0.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, norm_buf, L_txt, C, M, mlp_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, norm_buf, L_txt, C, M, mlp_buf);
         if (rc != RCRE_OK) break;
         flux_gelu_tanh_inplace(mlp_buf, L_txt * M);
         snprintf(nw, sizeof(nw), "double_blocks.%d.txt_mlp.2.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.txt_mlp.2.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, mlp_buf, L_txt, M, C, proj_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, mlp_buf, L_txt, M, C, proj_buf);
         if (rc != RCRE_OK) break;
         add_gated_residual(txt, proj_buf, tg2, L_txt, C);
 
         /* Image stream attn proj + MLP */
         snprintf(nw, sizeof(nw), "double_blocks.%d.img_attn.proj.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.img_attn.proj.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, attn_out + L_txt * C, L_img, C, C, proj_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, attn_out + L_txt * C, L_img, C, C, proj_buf);
         if (rc != RCRE_OK) break;
         add_gated_residual(img, proj_buf, ig1, L_img, C);
 
         apply_adaln(norm_buf, img, ish2, isc2, L_img, C);
         snprintf(nw, sizeof(nw), "double_blocks.%d.img_mlp.0.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.img_mlp.0.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, norm_buf, L_img, C, M, mlp_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, norm_buf, L_img, C, M, mlp_buf);
         if (rc != RCRE_OK) break;
         flux_gelu_tanh_inplace(mlp_buf, L_img * M);
         snprintf(nw, sizeof(nw), "double_blocks.%d.img_mlp.2.weight", b);
         snprintf(nb, sizeof(nb), "double_blocks.%d.img_mlp.2.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, mlp_buf, L_img, M, C, proj_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, mlp_buf, L_img, M, C, proj_buf);
         if (rc != RCRE_OK) break;
         add_gated_residual(img, proj_buf, ig2, L_img, C);
     }
@@ -247,7 +248,7 @@ int rcre_flux_dit_forward(
     for (int b = 0; b < 38 && rc == RCRE_OK; ++b) {
         snprintf(nw, sizeof(nw), "single_blocks.%d.modulation.lin.weight", b);
         snprintf(nb, sizeof(nb), "single_blocks.%d.modulation.lin.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, vec_silu, 1, C, 3U * C, img_mod);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, vec_silu, 1, C, 3U * C, img_mod);
         if (rc != RCRE_OK) break;
 
         const float *sh = img_mod, *sc = img_mod + C, *gt = img_mod + 2*C;
@@ -255,7 +256,7 @@ int rcre_flux_dit_forward(
 
         snprintf(nw, sizeof(nw), "single_blocks.%d.linear1.weight", b);
         snprintf(nb, sizeof(nb), "single_blocks.%d.linear1.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, norm_buf, L_tot, C, 3U * C + M, lin1_out);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, norm_buf, L_tot, C, 3U * C + M, lin1_out);
         if (rc != RCRE_OK) break;
 
         size_t stride1 = 3U * C + M;
@@ -290,7 +291,7 @@ int rcre_flux_dit_forward(
 
         snprintf(nw, sizeof(nw), "single_blocks.%d.linear2.weight", b);
         snprintf(nb, sizeof(nb), "single_blocks.%d.linear2.bias", b);
-        rc = flux_linear_gguf(g, nw, nb, lin2_in, L_tot, stride2, C, proj_buf);
+        rc = flux_linear_gguf_lora(g, loras, nw, nb, lin2_in, L_tot, stride2, C, proj_buf);
         if (rc != RCRE_OK) break;
 
         add_gated_residual(x_joint, proj_buf, gt, L_tot, C);
@@ -298,14 +299,14 @@ int rcre_flux_dit_forward(
 
     /* 6. Final Layer on image tokens x_joint[L_txt..L_tot] + 2x2 unpatchify */
     if (rc == RCRE_OK) {
-        rc = flux_linear_gguf(g, "final_layer.adaLN_modulation.1.weight",
-                              "final_layer.adaLN_modulation.1.bias", vec_silu, 1, C, 2U * C, img_mod);
+        rc = flux_linear_gguf_lora(g, loras, "final_layer.adaLN_modulation.1.weight",
+                                   "final_layer.adaLN_modulation.1.bias", vec_silu, 1, C, 2U * C, img_mod);
     }
     if (rc == RCRE_OK) {
         /* Official BFL FLUX LastLayer: chunk 0 = shift, chunk 1 = scale */
         apply_adaln(norm_buf, x_joint + L_txt * C, img_mod, img_mod + C, L_img, C);
-        rc = flux_linear_gguf(g, "final_layer.linear.weight", "final_layer.linear.bias",
-                              norm_buf, L_img, C, 64, patches);
+        rc = flux_linear_gguf_lora(g, loras, "final_layer.linear.weight", "final_layer.linear.bias",
+                                   norm_buf, L_img, C, 64, patches);
     }
     if (rc == RCRE_OK) {
         for (size_t py = 0; py < ph; ++py) {
@@ -330,6 +331,22 @@ int rcre_flux_dit_forward(
     return rc;
 }
 
+int rcre_flux_dit_forward(
+    const RCRE_GGUFFile* g,
+    const float* x_latent,
+    size_t lat_h,
+    size_t lat_w,
+    float timestep,
+    const float clip_pooled[768],
+    const float* t5_hidden,
+    size_t t5_len,
+    RCRE_ThreadPool* pool,
+    float* out_velocity)
+{
+    return rcre_flux_dit_forward_lora(
+        g, nullptr, x_latent, lat_h, lat_w, timestep, clip_pooled, t5_hidden, t5_len, pool, out_velocity);
+}
+
 /* ========================================================================= */
 /* High-Level End-to-End FLUX.1-schnell Pipeline                             */
 /* ========================================================================= */
@@ -342,7 +359,16 @@ struct RCRE_FluxPipeline {
     bool                has_dit, has_t5, has_clip, has_vae;
     RCRE_ClipTokenizer* clip_tok;
     RCRE_T5Tokenizer*   t5_tok;
+    char                dit_path[512];
 };
+
+const RCRE_GGUFFile* rcre_flux_pipe_dit(const RCRE_FluxPipeline* p)  { return (p && p->has_dit)  ? &p->dit  : nullptr; }
+const RCRE_GGUFFile* rcre_flux_pipe_vae(const RCRE_FluxPipeline* p)  { return (p && p->has_vae)  ? &p->vae  : nullptr; }
+const RCRE_GGUFFile* rcre_flux_pipe_clip(const RCRE_FluxPipeline* p) { return (p && p->has_clip) ? &p->clip : nullptr; }
+const RCRE_GGUFFile* rcre_flux_pipe_t5(const RCRE_FluxPipeline* p)   { return (p && p->has_t5)   ? &p->t5   : nullptr; }
+const RCRE_ClipTokenizer* flux_pipe_clip_tok(const RCRE_FluxPipeline* p) { return p ? p->clip_tok : nullptr; }
+const RCRE_T5Tokenizer*   flux_pipe_t5_tok(const RCRE_FluxPipeline* p)   { return p ? p->t5_tok   : nullptr; }
+const char*               flux_pipe_dit_path(const RCRE_FluxPipeline* p) { return p ? p->dit_path : ""; }
 
 RCRE_FluxPipeline* rcre_flux_open(const RCRE_FluxPaths* paths) {
     if (!paths || !paths->dit_gguf || !paths->t5_gguf || !paths->clip_gguf ||
@@ -354,6 +380,7 @@ RCRE_FluxPipeline* rcre_flux_open(const RCRE_FluxPaths* paths) {
     if (!p) return nullptr;
 
     p->has_dit  = (rcre_gguf_open(paths->dit_gguf,  &p->dit)  == RCRE_OK);
+    snprintf(p->dit_path, sizeof(p->dit_path), "%s", paths->dit_gguf);
     p->has_t5   = (rcre_gguf_open(paths->t5_gguf,   &p->t5)   == RCRE_OK);
     p->has_clip = (rcre_gguf_open(paths->clip_gguf, &p->clip) == RCRE_OK);
     p->has_vae  = (rcre_gguf_open(paths->vae_gguf,  &p->vae)  == RCRE_OK);
@@ -364,15 +391,20 @@ RCRE_FluxPipeline* rcre_flux_open(const RCRE_FluxPaths* paths) {
         rcre_flux_close(p);
         return nullptr;
     }
+    /* Register mmap'd GGUF archives for zero-copy Apple Metal unified-memory access */
+    rcre_gpu_register_mmap_region(p->dit.map.data,  p->dit.map.size);
+    rcre_gpu_register_mmap_region(p->t5.map.data,   p->t5.map.size);
+    rcre_gpu_register_mmap_region(p->clip.map.data, p->clip.map.size);
+    rcre_gpu_register_mmap_region(p->vae.map.data,  p->vae.map.size);
     return p;
 }
 
 void rcre_flux_close(RCRE_FluxPipeline* p) {
     if (!p) return;
-    if (p->has_dit)  rcre_gguf_close(&p->dit);
-    if (p->has_t5)   rcre_gguf_close(&p->t5);
-    if (p->has_clip) rcre_gguf_close(&p->clip);
-    if (p->has_vae)  rcre_gguf_close(&p->vae);
+    if (p->has_dit)  { rcre_gpu_unregister_mmap_region(p->dit.map.data);  rcre_gguf_close(&p->dit);  }
+    if (p->has_t5)   { rcre_gpu_unregister_mmap_region(p->t5.map.data);   rcre_gguf_close(&p->t5);   }
+    if (p->has_clip) { rcre_gpu_unregister_mmap_region(p->clip.map.data); rcre_gguf_close(&p->clip); }
+    if (p->has_vae)  { rcre_gpu_unregister_mmap_region(p->vae.map.data);  rcre_gguf_close(&p->vae);  }
     rcre_clip_tok_free(p->clip_tok);
     rcre_t5_tok_free(p->t5_tok);
     free(p);
@@ -450,7 +482,7 @@ int rcre_flux_generate(
         float dt         = sigma_next - sigma; /* negative */
 
         if (cfg->progress_cb) cfg->progress_cb("dit", (int)s, (int)steps, 0.0, cfg->user_data);
-        rc = rcre_flux_dit_forward(&pipe->dit, x, lat_h, lat_w, sigma, clip_pooled, t5_hidden, t5_len, pool, v);
+        rc = rcre_flux_dit_forward_lora(&pipe->dit, cfg->loras, x, lat_h, lat_w, sigma, clip_pooled, t5_hidden, t5_len, pool, v);
         if (rc != RCRE_OK) break;
 
         for (size_t i = 0; i < lat_n; ++i) {

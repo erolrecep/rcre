@@ -32,6 +32,20 @@ int flux_linear_gguf(
 );
 
 /**
+ * Quantized linear projection + optional Multi-LoRA additive delta:
+ *   Y = X @ W_base^T + bias + sum_k scale_k * (alpha_k/r_k) * ((X @ A_k^T) @ B_k^T).
+ */
+int flux_linear_gguf_lora(
+    const RCRE_GGUFFile* g,
+    const RCRE_FluxLoRASet* loras,
+    const char* w_name,
+    const char* b_name,
+    const float* X,
+    size_t M, size_t K, size_t N,
+    float* Y
+);
+
+/**
  * 2D Convolution (CHW) via im2col + Metal/HAL GEMM:
  *   in[C_in, H, W] * W[C_out, C_in, kH, kW] + bias[C_out] -> out[C_out, H, W] (stride=1, pad=k/2).
  */
@@ -39,6 +53,17 @@ int flux_conv2d_chw_f32(
     const float* in, size_t C_in, size_t H, size_t W,
     const float* weight, const float* bias,
     size_t C_out, size_t ksize,
+    float* out
+);
+
+/**
+ * 2D Stride-2 3x3 Convolution with FLUX VAE asymmetric padding (0, 1, 0, 1):
+ *   in[C_in, H, W] (H, W even) * W[C_out, C_in, 3, 3] + bias -> out[C_out, H/2, W/2].
+ */
+int flux_conv2d_chw_s2_f32(
+    const float* in, size_t C_in, size_t H, size_t W,
+    const float* weight, const float* bias,
+    size_t C_out,
     float* out
 );
 
@@ -90,6 +115,43 @@ void flux_precompute_rope_3d(
 void flux_apply_rope_inplace(
     float* X, size_t L, size_t n_heads, size_t head_dim,
     const float* cos_tab, const float* sin_tab
+);
+
+/** Applies inverse interleaved-pair RoPE (rotate by -sin) in-place for backward pass. */
+void flux_apply_rope_backward_inplace(
+    float* dX, size_t L, size_t n_heads, size_t head_dim,
+    const float* cos_tab, const float* sin_tab
+);
+
+/* Internal tokenizer accessors on RCRE_FluxPipeline for dataset caching */
+const RCRE_ClipTokenizer* flux_pipe_clip_tok(const RCRE_FluxPipeline* pipe);
+const RCRE_T5Tokenizer*   flux_pipe_t5_tok(const RCRE_FluxPipeline* pipe);
+const char*               flux_pipe_dit_path(const RCRE_FluxPipeline* pipe);
+
+/* Backward primitives (implemented in flux_train.c, exposed for finite-diff gradient tests) */
+void flux_adaln_backward(
+    float* dX, const float* dY, const float* x, const float* scale,
+    size_t L, size_t C, float eps
+);
+void flux_gelu_tanh_backward(float* dX, const float* dY, const float* x, size_t n);
+void flux_qk_rmsnorm_backward(
+    float* dX, const float* dY, const float* x, const float* scale,
+    size_t rows, size_t cols, float eps
+);
+int flux_attention_backward(
+    float* dQ, float* dK, float* dV,
+    const float* dO, const float* O,
+    const float* Q, const float* K, const float* V,
+    size_t L, size_t n_heads, size_t head_dim,
+    float scale, RCRE_ThreadPool* pool
+);
+int flux_linear_lora_backward(
+    const void* W_raw, uint32_t ggml_wtype,
+    const RCRE_FluxLoRALayer* lora_layer, /* may be NULL if frozen */
+    float* grad_A, float* grad_B,         /* may be NULL if frozen; accumulated (+=) */
+    const float* X, const float* dY,
+    size_t M, size_t K, size_t N,
+    float* dX                             /* overwritten (=) */
 );
 
 #endif /* RCRE_FLUX_OPS_H */

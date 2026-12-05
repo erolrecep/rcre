@@ -442,16 +442,20 @@ make profile
 ./bin/rcre_chat --demo
 ./bin/rcre_chat --serve 8080 --threads 4
 
-# 🎨 Native C23 Text-to-Image Inference (FLUX.1-schnell 12B, Apache-2.0 GGUF + Apple Metal MPS)
+# 🎨 Native C23 Text-to-Image Inference & Commercial QLoRA Fine-Tuning (FLUX.1-schnell 12B)
 make t2i-download       # One-time SHA-256-verified download into ~/.cache/rcre/models/flux1-schnell
 make t2i-inference      # Generate a 512x512 image with default parameters -> flux_out.png
-make t2i-serve          # Start localhost daemon (127.0.0.1:8090) for playground.html Tier 4
-make t2i-test           # Run ASan/UBSan unit tests (RoPE, Flash-Attention parity, CLIP/T5 tokenizers)
+make t2i-dataset        # Download safe benchmark dataset (diffusers/dog-example) with .txt captions
+make t2i-cache          # Pre-encode VAE latents + CLIP/T5 embeddings -> .rcache + .provenance.json
+make t2i-finetune       # Native C23 + Metal QLoRA training -> .rlora (GGUF v3) + .safetensors
+make t2i-eval           # Side-by-side Base vs. Fine-tuned LoRA A/B grid (trigger + control prompt)
+make t2i-serve          # Start localhost daemon (127.0.0.1:8090, /loras + /generate) for playground Tier 4
+make t2i-test           # Run ASan/UBSan unit tests (LoRA I/O, finite-diff gradients, RoPE, Flash-Attn)
 ```
 
 #### Text-to-Image Inference (`make t2i-inference`) — Default vs. Custom Parameters
 
-RCRE includes both **3 client-side WebAssembly SIMD128 tiers** (`web/playground.html#t2i-studio-section`, zero-install in the browser) and a **full native ISO C23 `FLUX.1-schnell` (12B MMDiT + 4.7B T5-XXL + CLIP-L + 16-ch AutoencoderKL)** local engine accelerated by Apple Metal + `MPSMatrixMultiplication` (with automatic multi-threaded CPU HAL fallback).
+RCRE includes both **3 client-side WebAssembly SIMD128 tiers** (`web/playground.html#t2i-studio-section`, zero-install in the browser) and a **full native ISO C23 `FLUX.1-schnell` (12B MMDiT + 4.7B T5-XXL + CLIP-L + 16-ch AutoencoderKL)** local engine accelerated by Apple Metal + `MPSMatrixMultiplication` (zero-copy mmap weights, with automatic multi-threaded CPU HAL fallback).
 
 **1. One-time weight setup (SHA-256 verified, safe GGUF/JSON/TXT only — zero pickle files):**
 ```bash
@@ -463,7 +467,7 @@ make t2i-download
 make t2i-inference
 ```
 
-**3. Run with custom parameters** (override any subset via `make` variables):
+**3. Run with custom parameters & Multi-LoRA composition** (override any subset via `make` variables):
 ```bash
 make t2i-inference \
   PROMPT="a retro neon coffee shop sign reading RCRE C23 in glowing cyan letters on a rainy Tokyo street at night, cinematic 35mm photography" \
@@ -473,6 +477,11 @@ make t2i-inference \
 make t2i-inference \
   PROMPT="an astronaut riding a horse on Mars under a starry sky, dramatic lighting, photorealistic" \
   WIDTH=1024 HEIGHT=1024 STEPS=4 SEED=123 OUT=mars_1024.png
+
+# Composable Multi-LoRA inference (supports both .rlora GGUF v3 and standard .safetensors):
+make t2i-inference \
+  PROMPT="a photo of sks dog sitting in a cozy Parisian cafe, golden hour photography" \
+  LORA="~/.cache/rcre/loras/sks_dog.rlora:1.0" OUT=corgi_paris.png
 ```
 
 | Parameter (alias) | Default | Description |
@@ -482,9 +491,43 @@ make t2i-inference \
 | `HEIGHT` (`T2I_HEIGHT`) | `512` | Output height in pixels (multiple of 16, e.g. `512`, `768`, `1024`) |
 | `STEPS` (`T2I_STEPS`) | `4` | Rectified Flow ODE steps (`4` recommended for `FLUX.1-schnell`) |
 | `SEED` (`T2I_SEED`) | `42` | Deterministic RNG seed for bit-reproducible sampling |
+| `LORA` (`T2I_LORA`) | *(empty)* | One or more `path[:scale]` adapters (`.rlora` or `.safetensors`), composed additively without mutating frozen base weights |
 | `OUT` (`T2I_OUT`) | `flux_out.png` | Output PNG path (written via RCRE's native `rcre_codec.h`) |
 | `MODEL_DIR` (`T2I_MODEL_DIR`) | `~/.cache/rcre/models/flux1-schnell` | Directory holding `flux1-schnell-Q4_0.gguf`, `t5xxl-Q4_0.gguf`, `clip_l-f16.gguf`, `ae-f16.gguf`, and tokenizers |
-| `PORT` (`T2I_PORT`) | `8090` | Localhost port for `make t2i-serve` (connects to **Tier 4** in `web/playground.html`) |
+| `PORT` (`T2I_PORT`) | `8090` | Localhost port for `make t2i-serve` (connects to **Tier 4** in `web/playground.html`, serving `/health`, `/loras`, and `/generate`) |
+
+#### Commercial Custom-Dataset QLoRA Fine-Tuning (`make t2i-cache` → `make t2i-finetune` → `make t2i-eval`)
+
+Fine-tune `FLUX.1-schnell` on your own custom image+caption dataset **100% natively in ISO C23 + Apple Metal** (zero Python training runtime required) with cryptographic SHA-256 provenance and dual-format **`.rlora` (GGUF v3) + `.safetensors`** export:
+
+```bash
+# 1. Prepare a dataset directory with paired images (.png/.jpg/.bmp/.ppm) and .txt captions,
+#    or download the official open-licensed benchmark dataset (diffusers/dog-example):
+make t2i-dataset
+
+# 2. Pre-encode VAE latents + CLIP-L & T5-XXL embeddings once (writes .rcache + .provenance.json):
+make t2i-cache DATASET=~/.cache/rcre/datasets/dog-example WIDTH=512 HEIGHT=512
+
+# 3. Train QLoRA adapter (block activation checkpointing, 4-step schnell-aware flow sampling, AdamW):
+make t2i-finetune \
+  CACHE=~/.cache/rcre/datasets/dog-example.rcache \
+  RANK=8 PRESET=attn TRAIN_STEPS=60 LR=1e-4 TRIGGER="sks dog" \
+  OUT_LORA=~/.cache/rcre/loras/sks_dog.rlora \
+  OUT_ST=~/.cache/rcre/loras/sks_dog.safetensors
+
+# 4. Run side-by-side Base vs. Fine-tuned A/B visual evaluation (trigger + non-trigger control):
+make t2i-eval LORA=~/.cache/rcre/loras/sks_dog.rlora:1.0 OUT=flux_ab_eval.png
+```
+
+| Fine-Tuning Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `DATASET` (`T2I_DATASET`) | `~/.cache/rcre/datasets/dog-example` | Directory containing paired image files + matching `.txt` captions |
+| `CACHE` (`T2I_CACHE`) | `~/.cache/rcre/datasets/dog-example.rcache` | Binary latent/embedding cache (accompanied by `<cache>.provenance.json`) |
+| `RANK` / `ALPHA` | `8` / `8` | LoRA bottleneck rank and scaling numerator (`scale * alpha / rank`) |
+| `PRESET` | `attn` | Target modules: `attn` (152 layers: double qkv/proj + single linear1/2), `all` (228 layers: + double MLPs), or `double_attn` (76 layers, fastest) |
+| `TRAIN_STEPS` / `GRAD_ACCUM` | `60` / `1` | Optimizer steps and gradient accumulation steps |
+| `LR` / `WARMUP` | `1e-4` / `5` | Peak AdamW learning rate (cosine schedule) and linear warmup steps |
+| `OUT_LORA` / `OUT_ST` | `~/.cache/rcre/loras/sks_dog.{rlora,safetensors}` | Dual-format outputs with embedded base-model & dataset SHA-256 provenance |
 
 ```bash
 # 🐹 Verify Go cgo FFI bindings

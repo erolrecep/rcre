@@ -97,6 +97,22 @@ int flux_linear_gguf(
     return rc;
 }
 
+int flux_linear_gguf_lora(
+    const RCRE_GGUFFile* g,
+    const RCRE_FluxLoRASet* loras,
+    const char* w_name,
+    const char* b_name,
+    const float* X,
+    size_t M, size_t K, size_t N,
+    float* Y)
+{
+    int rc = flux_linear_gguf(g, w_name, b_name, X, M, K, N, Y);
+    if (rc == RCRE_OK && loras && loras->count > 0) {
+        rc = rcre_flux_lora_apply_linear(loras, w_name, X, M, K, N, Y);
+    }
+    return rc;
+}
+
 int flux_conv2d_chw_f32(
     const float* in, size_t C_in, size_t H, size_t W,
     const float* weight, const float* bias,
@@ -164,6 +180,67 @@ int flux_conv2d_chw_f32(
 
         for (size_t co = 0; co < C_out; ++co) {
             float* dst = out + co * HW + y0 * W;
+            for (size_t p = 0; p < M; ++p) dst[p] = tmp[p * C_out + co];
+        }
+    }
+
+    free(col);
+    free(tmp);
+    return RCRE_OK;
+}
+
+int flux_conv2d_chw_s2_f32(
+    const float* in, size_t C_in, size_t H, size_t W,
+    const float* weight, const float* bias,
+    size_t C_out,
+    float* out)
+{
+    if (!in || !weight || !out || (H & 1U) != 0 || (W & 1U) != 0 || H == 0 || W == 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    const size_t ksize = 3U;
+    const size_t oH = H / 2U;
+    const size_t oW = W / 2U;
+    const size_t HW = H * W;
+    const size_t oHW = oH * oW;
+    const size_t K = C_in * 9U;
+    const size_t chunk_h = (oH >= 128U) ? 64U : oH;
+
+    float* col = (float*)malloc(chunk_h * oW * K * sizeof(float));
+    float* tmp = (float*)malloc(chunk_h * oW * C_out * sizeof(float));
+    if (!col || !tmp) { free(col); free(tmp); return RCRE_ERR_OUT_OF_MEMORY; }
+
+    for (size_t oy0 = 0; oy0 < oH; oy0 += chunk_h) {
+        size_t bh = (oy0 + chunk_h <= oH) ? chunk_h : (oH - oy0);
+        size_t M = bh * oW;
+        memset(col, 0, M * K * sizeof(float));
+
+        for (size_t c = 0; c < C_in; ++c) {
+            const float* plane = in + c * HW;
+            for (size_t ky = 0; ky < ksize; ++ky) {
+                for (size_t kx = 0; kx < ksize; ++kx) {
+                    size_t col_idx = (c * 3U + ky) * 3U + kx;
+                    for (size_t dy = 0; dy < bh; ++dy) {
+                        size_t iy = (oy0 + dy) * 2U + ky;
+                        if (iy >= H) continue;
+                        const float* src_row = plane + iy * W;
+                        size_t row_base = dy * oW;
+                        for (size_t ox = 0; ox < oW; ++ox) {
+                            size_t ix = ox * 2U + kx;
+                            if (ix < W) {
+                                col[(row_base + ox) * K + col_idx] = src_row[ix];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int rc = rcre_gpu_linear_quant(M, C_out, K, col, weight, RCRE_GGML_TYPE_F32, bias, tmp);
+        if (rc != RCRE_OK) { free(col); free(tmp); return rc; }
+
+        for (size_t co = 0; co < C_out; ++co) {
+            float* dst = out + co * oHW + oy0 * oW;
             for (size_t p = 0; p < M; ++p) dst[p] = tmp[p * C_out + co];
         }
     }
@@ -440,4 +517,159 @@ void flux_apply_rope_inplace(
             }
         }
     }
+}
+
+void flux_apply_rope_backward_inplace(
+    float* dX, size_t L, size_t n_heads, size_t head_dim,
+    const float* cos_tab, const float* sin_tab)
+{
+    size_t half = head_dim / 2U;
+    size_t C = n_heads * head_dim;
+    for (size_t i = 0; i < L; ++i) {
+        const float* ct = cos_tab + i * half;
+        const float* st = sin_tab + i * half;
+        float* xi = dX + i * C;
+        for (size_t h = 0; h < n_heads; ++h) {
+            float* xh = xi + h * head_dim;
+            for (size_t p = 0; p < half; ++p) {
+                float g0 = xh[2 * p];
+                float g1 = xh[2 * p + 1];
+                float c  = ct[p];
+                float s  = st[p];
+                /* Transpose of [[c, -s], [s, c]] is [[c, s], [-s, c]] */
+                xh[2 * p]     =  g0 * c + g1 * s;
+                xh[2 * p + 1] = -g0 * s + g1 * c;
+            }
+        }
+    }
+}
+
+/* ========================================================================= */
+/* FIPS 180-4 SHA-256 (Pure ISO C23, Zero External Dependencies)             */
+/* ========================================================================= */
+
+typedef struct {
+    uint32_t h[8];
+    uint64_t total_len;
+    uint8_t  buf[64];
+    size_t   buf_len;
+} FluxSha256Ctx;
+
+static inline uint32_t sha_rotr(uint32_t x, uint32_t n) {
+    return (x >> n) | (x << (32U - n));
+}
+
+static void sha256_compress(FluxSha256Ctx* ctx, const uint8_t blk[64]) {
+    static const uint32_t K[64] = {
+        0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,
+        0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,
+        0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,
+        0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,
+        0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,
+        0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,
+        0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,
+        0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
+               ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = sha_rotr(w[i - 15], 7) ^ sha_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = sha_rotr(w[i - 2], 17) ^ sha_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3];
+    uint32_t e = ctx->h[4], f = ctx->h[5], g = ctx->h[6], h = ctx->h[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = sha_rotr(e, 6) ^ sha_rotr(e, 11) ^ sha_rotr(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = h + S1 + ch + K[i] + w[i];
+        uint32_t S0 = sha_rotr(a, 2) ^ sha_rotr(a, 13) ^ sha_rotr(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
+    ctx->h[4] += e; ctx->h[5] += f; ctx->h[6] += g; ctx->h[7] += h;
+}
+
+static void sha256_init(FluxSha256Ctx* ctx) {
+    ctx->h[0] = 0x6a09e667U; ctx->h[1] = 0xbb67ae85U;
+    ctx->h[2] = 0x3c6ef372U; ctx->h[3] = 0xa54ff53aU;
+    ctx->h[4] = 0x510e527fU; ctx->h[5] = 0x9b05688cU;
+    ctx->h[6] = 0x1f83d9abU; ctx->h[7] = 0x5be0cd19U;
+    ctx->total_len = 0;
+    ctx->buf_len = 0;
+}
+
+static void sha256_update(FluxSha256Ctx* ctx, const uint8_t* data, size_t len) {
+    ctx->total_len += len;
+    size_t pos = 0;
+    if (ctx->buf_len > 0) {
+        size_t take = 64U - ctx->buf_len;
+        if (take > len) take = len;
+        memcpy(ctx->buf + ctx->buf_len, data, take);
+        ctx->buf_len += take;
+        pos += take;
+        if (ctx->buf_len == 64U) {
+            sha256_compress(ctx, ctx->buf);
+            ctx->buf_len = 0;
+        }
+    }
+    while (pos + 64U <= len) {
+        sha256_compress(ctx, data + pos);
+        pos += 64U;
+    }
+    if (pos < len) {
+        ctx->buf_len = len - pos;
+        memcpy(ctx->buf, data + pos, ctx->buf_len);
+    }
+}
+
+static void sha256_final_hex(FluxSha256Ctx* ctx, char out_hex[65]) {
+    uint64_t bit_len = ctx->total_len * 8ULL;
+    uint8_t pad = 0x80U;
+    sha256_update(ctx, &pad, 1);
+    uint8_t zero = 0;
+    while (ctx->buf_len != 56U) sha256_update(ctx, &zero, 1);
+    uint8_t len_be[8];
+    for (int i = 0; i < 8; ++i) len_be[i] = (uint8_t)(bit_len >> (56 - i * 8));
+    sha256_update(ctx, len_be, 8);
+    static const char HEX[] = "0123456789abcdef";
+    for (int i = 0; i < 8; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            out_hex[i * 8 + j] = HEX[(ctx->h[i] >> (28 - j * 4)) & 0xFU];
+        }
+    }
+    out_hex[64] = '\0';
+}
+
+void rcre_flux_sha256_bytes(const void* data, size_t len, char out_hex[65]) {
+    FluxSha256Ctx ctx;
+    sha256_init(&ctx);
+    if (data && len > 0) sha256_update(&ctx, (const uint8_t*)data, len);
+    sha256_final_hex(&ctx, out_hex);
+}
+
+int rcre_flux_sha256_file(const char* filepath, char out_hex[65]) {
+    if (!filepath || !out_hex) return RCRE_ERR_INVALID_ARG;
+    FILE* fp = fopen(filepath, "rb");
+    if (!fp) return RCRE_ERR_IO;
+    uint8_t* buf = (uint8_t*)malloc(1024U * 1024U);
+    if (!buf) { fclose(fp); return RCRE_ERR_OUT_OF_MEMORY; }
+    FluxSha256Ctx ctx;
+    sha256_init(&ctx);
+    size_t n;
+    while ((n = fread(buf, 1, 1024U * 1024U, fp)) > 0) {
+        sha256_update(&ctx, buf, n);
+    }
+    int err = ferror(fp);
+    fclose(fp);
+    free(buf);
+    if (err) return RCRE_ERR_IO;
+    sha256_final_hex(&ctx, out_hex);
+    return RCRE_OK;
 }

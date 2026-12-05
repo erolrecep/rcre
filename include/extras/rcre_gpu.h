@@ -97,6 +97,52 @@ RCRE_NODISCARD int rcre_gpu_flash_attention(
     float scale, bool causal
 );
 
+/**
+ * @brief Registers a page-aligned read-only mmap'd region (e.g. a GGUF file)
+ *        with Apple Metal unified memory via newBufferWithBytesNoCopy, eliminating
+ *        CPU->GPU weight copies during inference and QLoRA training.
+ *        Safe no-op on non-Metal platforms.
+ */
+void rcre_gpu_register_mmap_region(const void* base, size_t length);
+void rcre_gpu_unregister_mmap_region(const void* base);
+
+/**
+ * @brief Quantized linear backward w.r.t. input X:
+ *        dX[M, K] = dY[M, N] * W[N, K]  (where forward was Y = X * W^T).
+ *        Dequantizes frozen W on GPU and runs MPSMatrixMultiplication (transposeRight=NO).
+ */
+RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
+    size_t M, size_t N, size_t K,
+    const float* dY,
+    const void* W_raw,
+    uint32_t ggml_wtype,
+    float* dX
+);
+
+/**
+ * @brief FP32 GEMM C[M, N] = alpha * A[K, M]^T * B[K, N] + beta * C[M, N] (for LoRA dA/dB).
+ */
+RCRE_NODISCARD int rcre_gpu_gemm_tn_f32(
+    size_t M, size_t N, size_t K,
+    float alpha,
+    const float* A,
+    const float* B,
+    float beta,
+    float* C
+);
+
+/**
+ * @brief FP32 GEMM C[M, N] = alpha * A[M, K] * B[K, N] + beta * C[M, N].
+ */
+RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
+    size_t M, size_t N, size_t K,
+    float alpha,
+    const float* A,
+    const float* B,
+    float beta,
+    float* C
+);
+
 /* ========================================================================= */
 /* H6 context API (2.3.0)                                                    */
 /* ========================================================================= */

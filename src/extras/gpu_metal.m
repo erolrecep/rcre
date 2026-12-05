@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static id<MTLDevice> g_mtl_device = nil;
 static id<MTLCommandQueue> g_mtl_queue = nil;
@@ -35,6 +36,15 @@ static id<MTLBuffer> g_buf_q     = nil;   static size_t g_cap_q     = 0;
 static id<MTLBuffer> g_buf_k     = nil;   static size_t g_cap_k     = 0;
 static id<MTLBuffer> g_buf_v     = nil;   static size_t g_cap_v     = 0;
 static id<MTLBuffer> g_buf_o     = nil;   static size_t g_cap_o     = 0;
+
+/* Zero-copy unified-memory MTLBuffer table for mmap'd GGUF files */
+#define RCRE_MAX_MMAP_REGIONS 16
+typedef struct {
+    const uint8_t* base;
+    size_t         len;
+    id<MTLBuffer>  buf;
+} MetalMmapRegion;
+static MetalMmapRegion g_mmap_regions[RCRE_MAX_MMAP_REGIONS];
 
 static char g_gpu_name[128] = "CPU HAL Fallback";
 static bool g_mtl_inited = false;
@@ -200,6 +210,21 @@ static id<MTLBuffer> ensure_shared_buf(id<MTLBuffer> __strong * slot, size_t* ca
     *slot = b;
     *cap = alloc_sz;
     return b;
+}
+
+static bool find_mmap_mtlbuf(const void* ptr, size_t bytes, id<MTLBuffer> __autoreleasing * out_buf, size_t* out_off) {
+    const uint8_t* p = (const uint8_t*)ptr;
+    for (int i = 0; i < RCRE_MAX_MMAP_REGIONS; ++i) {
+        if (g_mmap_regions[i].buf && p >= g_mmap_regions[i].base) {
+            size_t off = (size_t)(p - g_mmap_regions[i].base);
+            if (off <= g_mmap_regions[i].len && bytes <= g_mmap_regions[i].len - off) {
+                *out_buf = g_mmap_regions[i].buf;
+                *out_off = off;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static void rcre_metal_ensure_init(void) {
@@ -393,10 +418,19 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
 
         id<MTLBuffer> bX32 = ensure_shared_buf(&g_buf_x_f32, &g_cap_x_f32, x_numel * sizeof(float));
         id<MTLBuffer> bX16 = ensure_shared_buf(&g_buf_x_f16, &g_cap_x_f16, x_numel * sizeof(uint16_t));
-        id<MTLBuffer> bWraw = ensure_shared_buf(&g_buf_w_raw, &g_cap_w_raw, w_bytes);
-        id<MTLBuffer> bW16 = (ggml_wtype == RCRE_GGML_TYPE_F16)
+        id<MTLBuffer> bWraw = nil;
+        size_t w_off = 0;
+        bool zero_copy_w = find_mmap_mtlbuf(W_raw, w_bytes, &bWraw, &w_off);
+        if (!zero_copy_w) {
+            bWraw = ensure_shared_buf(&g_buf_w_raw, &g_cap_w_raw, w_bytes);
+            w_off = 0;
+        }
+        id<MTLBuffer> bW16 = (ggml_wtype == RCRE_GGML_TYPE_F16 && !zero_copy_w)
                                  ? bWraw
-                                 : ensure_shared_buf(&g_buf_w_f16, &g_cap_w_f16, w_numel * sizeof(uint16_t));
+                                 : ((ggml_wtype == RCRE_GGML_TYPE_F16 && zero_copy_w && (w_off % 16U) == 0)
+                                        ? bWraw
+                                        : ensure_shared_buf(&g_buf_w_f16, &g_cap_w_f16, w_numel * sizeof(uint16_t)));
+        size_t w16_off = (bW16 == bWraw) ? w_off : 0;
         id<MTLBuffer> bY32 = ensure_shared_buf(&g_buf_y_f32, &g_cap_y_f32, y_numel * sizeof(float));
         id<MTLBuffer> bBias = bias ? ensure_shared_buf(&g_buf_bias, &g_cap_bias, N * sizeof(float)) : nil;
 
@@ -406,7 +440,10 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
         }
 
         memcpy([bX32 contents], X, x_numel * sizeof(float));
-        memcpy([bWraw contents], W_raw, w_bytes);
+        if (!zero_copy_w) memcpy([bWraw contents], W_raw, w_bytes);
+        if (ggml_wtype == RCRE_GGML_TYPE_F16 && bW16 != bWraw) {
+            memcpy([bW16 contents], W_raw, w_bytes);
+        }
         if (bias) memcpy([bBias contents], bias, N * sizeof(float));
 
         id<MTLCommandBuffer> cmd = [g_mtl_queue commandBuffer];
@@ -424,28 +461,28 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
         if (ggml_wtype == RCRE_GGML_TYPE_F32) {
             uint32_t wn = (uint32_t)w_numel;
             [enc setComputePipelineState:g_f32_to_f16_pso];
-            [enc setBuffer:bWraw offset:0 atIndex:0];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
             [enc setBuffer:bW16 offset:0 atIndex:1];
             [enc setBytes:&wn length:sizeof(wn) atIndex:2];
             [enc dispatchThreads:MTLSizeMake(wn, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         } else if (ggml_wtype == RCRE_GGML_TYPE_BF16) {
             uint32_t wn = (uint32_t)w_numel;
             [enc setComputePipelineState:g_bf16_to_f16_pso];
-            [enc setBuffer:bWraw offset:0 atIndex:0];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
             [enc setBuffer:bW16 offset:0 atIndex:1];
             [enc setBytes:&wn length:sizeof(wn) atIndex:2];
             [enc dispatchThreads:MTLSizeMake(wn, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         } else if (ggml_wtype == RCRE_GGML_TYPE_Q4_0) {
             uint32_t nb = (uint32_t)(w_numel / 32U);
             [enc setComputePipelineState:g_q4_0_to_f16_pso];
-            [enc setBuffer:bWraw offset:0 atIndex:0];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
             [enc setBuffer:bW16 offset:0 atIndex:1];
             [enc setBytes:&nb length:sizeof(nb) atIndex:2];
             [enc dispatchThreads:MTLSizeMake(nb, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         } else if (ggml_wtype == RCRE_GGML_TYPE_Q8_0) {
             uint32_t nb = (uint32_t)(w_numel / 32U);
             [enc setComputePipelineState:g_q8_0_to_f16_pso];
-            [enc setBuffer:bWraw offset:0 atIndex:0];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
             [enc setBuffer:bW16 offset:0 atIndex:1];
             [enc setBytes:&nb length:sizeof(nb) atIndex:2];
             [enc dispatchThreads:MTLSizeMake(nb, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
@@ -457,7 +494,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
         MPSMatrixDescriptor* dW = [MPSMatrixDescriptor matrixDescriptorWithRows:N columns:K rowBytes:K * sizeof(uint16_t) dataType:MPSDataTypeFloat16];
         MPSMatrixDescriptor* dY = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:N * sizeof(float) dataType:MPSDataTypeFloat32];
         MPSMatrix* mX = [[MPSMatrix alloc] initWithBuffer:bX16 descriptor:dX];
-        MPSMatrix* mW = [[MPSMatrix alloc] initWithBuffer:bW16 descriptor:dW];
+        MPSMatrix* mW = [[MPSMatrix alloc] initWithBuffer:bW16 offset:w16_off descriptor:dW];
         MPSMatrix* mY = [[MPSMatrix alloc] initWithBuffer:bY32 descriptor:dY];
 
         MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
@@ -597,4 +634,240 @@ RCRE_NODISCARD int rcre_gpu_flash_attention(
         memcpy(out, [bO contents], bytes);
     }
     return RCRE_OK;
+}
+
+void rcre_gpu_register_mmap_region(const void* base, size_t length) {
+    if (!base || length == 0) return;
+    rcre_metal_ensure_init();
+    if (!g_mtl_device) return;
+    /* Must be page-aligned (mmap always returns page-aligned base) */
+    size_t ps = (size_t)getpagesize();
+    if (((uintptr_t)base % ps) != 0) return;
+    size_t aligned_len = (length + ps - 1U) & ~(ps - 1U);
+    @autoreleasepool {
+        for (int i = 0; i < RCRE_MAX_MMAP_REGIONS; ++i) {
+            if (g_mmap_regions[i].base == (const uint8_t*)base) return;
+        }
+        for (int i = 0; i < RCRE_MAX_MMAP_REGIONS; ++i) {
+            if (!g_mmap_regions[i].buf) {
+                id<MTLBuffer> b = [g_mtl_device newBufferWithBytesNoCopy:(void*)base
+                                                                  length:aligned_len
+                                                                 options:MTLResourceStorageModeShared
+                                                             deallocator:nil];
+                if (b) {
+                    g_mmap_regions[i].base = (const uint8_t*)base;
+                    g_mmap_regions[i].len  = length;
+                    g_mmap_regions[i].buf  = b;
+                }
+                return;
+            }
+        }
+    }
+}
+
+void rcre_gpu_unregister_mmap_region(const void* base) {
+    if (!base) return;
+    @autoreleasepool {
+        for (int i = 0; i < RCRE_MAX_MMAP_REGIONS; ++i) {
+            if (g_mmap_regions[i].base == (const uint8_t*)base) {
+                g_mmap_regions[i].buf  = nil;
+                g_mmap_regions[i].base = nullptr;
+                g_mmap_regions[i].len  = 0;
+                return;
+            }
+        }
+    }
+}
+
+RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
+    size_t M, size_t N, size_t K,
+    const float* dY,
+    const void* W_raw,
+    uint32_t ggml_wtype,
+    float* dX)
+{
+    if (!dY || !W_raw || !dX || M == 0 || N == 0 || K == 0) return RCRE_ERR_INVALID_ARG;
+    size_t w_numel = N * K;
+    size_t w_bytes = ggml_weight_byte_size(ggml_wtype, w_numel);
+    if (w_bytes == 0) return RCRE_ERR_INVALID_ARG;
+
+    rcre_metal_ensure_init();
+    bool quant_ok = (ggml_wtype == RCRE_GGML_TYPE_F32 ||
+                     ggml_wtype == RCRE_GGML_TYPE_F16 ||
+                     ggml_wtype == RCRE_GGML_TYPE_BF16 ||
+                     ((ggml_wtype == RCRE_GGML_TYPE_Q4_0 || ggml_wtype == RCRE_GGML_TYPE_Q8_0) && (w_numel % 32U) == 0));
+
+    if (!g_mtl_device || !quant_ok || (M * N * K) < 65536ULL) {
+        float* w_f32 = (float*)malloc(w_numel * sizeof(float));
+        if (!w_f32) return RCRE_ERR_OUT_OF_MEMORY;
+        if (ggml_wtype == RCRE_GGML_TYPE_F32)       memcpy(w_f32, W_raw, w_numel * sizeof(float));
+        else if (ggml_wtype == RCRE_GGML_TYPE_F16)  rcre_f16_to_f32(W_raw, w_f32, w_numel);
+        else if (ggml_wtype == RCRE_GGML_TYPE_BF16) rcre_bf16_to_f32(W_raw, w_f32, w_numel);
+        else if (ggml_wtype == RCRE_GGML_TYPE_Q4_0) rcre_dequantize_q4_0(W_raw, w_f32, w_numel);
+        else                                        rcre_dequantize_q8_0(W_raw, w_f32, w_numel);
+        rcre_hal_init();
+        rcre_hal.gemm_f32(M, K, N, 1.0f, dY, N, w_f32, K, 0.0f, dX, K);
+        free(w_f32);
+        return RCRE_OK;
+    }
+
+    @autoreleasepool {
+        size_t dy_numel = M * N;
+        size_t dx_numel = M * K;
+
+        id<MTLBuffer> bDY32 = ensure_shared_buf(&g_buf_x_f32, &g_cap_x_f32, dy_numel * sizeof(float));
+        id<MTLBuffer> bDY16 = ensure_shared_buf(&g_buf_x_f16, &g_cap_x_f16, dy_numel * sizeof(uint16_t));
+        id<MTLBuffer> bWraw = nil;
+        size_t w_off = 0;
+        bool zero_copy_w = find_mmap_mtlbuf(W_raw, w_bytes, &bWraw, &w_off);
+        if (!zero_copy_w) {
+            bWraw = ensure_shared_buf(&g_buf_w_raw, &g_cap_w_raw, w_bytes);
+            w_off = 0;
+        }
+        id<MTLBuffer> bW16 = (ggml_wtype == RCRE_GGML_TYPE_F16 && (!zero_copy_w || (w_off % 16U) == 0))
+                                 ? bWraw
+                                 : ensure_shared_buf(&g_buf_w_f16, &g_cap_w_f16, w_numel * sizeof(uint16_t));
+        size_t w16_off = (bW16 == bWraw) ? w_off : 0;
+        id<MTLBuffer> bDX32 = ensure_shared_buf(&g_buf_y_f32, &g_cap_y_f32, dx_numel * sizeof(float));
+        if (!bDY32 || !bDY16 || !bWraw || !bW16 || !bDX32) return RCRE_ERR_OUT_OF_MEMORY;
+
+        memcpy([bDY32 contents], dY, dy_numel * sizeof(float));
+        if (!zero_copy_w) memcpy([bWraw contents], W_raw, w_bytes);
+        if (ggml_wtype == RCRE_GGML_TYPE_F16 && bW16 != bWraw) memcpy([bW16 contents], W_raw, w_bytes);
+
+        id<MTLCommandBuffer> cmd = [g_mtl_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        {
+            uint32_t n = (uint32_t)dy_numel;
+            [enc setComputePipelineState:g_f32_to_f16_pso];
+            [enc setBuffer:bDY32 offset:0 atIndex:0];
+            [enc setBuffer:bDY16 offset:0 atIndex:1];
+            [enc setBytes:&n length:sizeof(n) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }
+        if (ggml_wtype == RCRE_GGML_TYPE_F32) {
+            uint32_t wn = (uint32_t)w_numel;
+            [enc setComputePipelineState:g_f32_to_f16_pso];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
+            [enc setBuffer:bW16 offset:0 atIndex:1];
+            [enc setBytes:&wn length:sizeof(wn) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(wn, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        } else if (ggml_wtype == RCRE_GGML_TYPE_BF16) {
+            uint32_t wn = (uint32_t)w_numel;
+            [enc setComputePipelineState:g_bf16_to_f16_pso];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
+            [enc setBuffer:bW16 offset:0 atIndex:1];
+            [enc setBytes:&wn length:sizeof(wn) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(wn, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        } else if (ggml_wtype == RCRE_GGML_TYPE_Q4_0) {
+            uint32_t nb = (uint32_t)(w_numel / 32U);
+            [enc setComputePipelineState:g_q4_0_to_f16_pso];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
+            [enc setBuffer:bW16 offset:0 atIndex:1];
+            [enc setBytes:&nb length:sizeof(nb) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(nb, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        } else if (ggml_wtype == RCRE_GGML_TYPE_Q8_0) {
+            uint32_t nb = (uint32_t)(w_numel / 32U);
+            [enc setComputePipelineState:g_q8_0_to_f16_pso];
+            [enc setBuffer:bWraw offset:w_off atIndex:0];
+            [enc setBuffer:bW16 offset:0 atIndex:1];
+            [enc setBytes:&nb length:sizeof(nb) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(nb, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }
+        [enc endEncoding];
+
+        /* dX_f32[M, K] = dY_f16[M, N] @ W_f16[N, K] (transposeRight = NO) */
+        MPSMatrixDescriptor* dDY = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:N * sizeof(uint16_t) dataType:MPSDataTypeFloat16];
+        MPSMatrixDescriptor* dW  = [MPSMatrixDescriptor matrixDescriptorWithRows:N columns:K rowBytes:K * sizeof(uint16_t) dataType:MPSDataTypeFloat16];
+        MPSMatrixDescriptor* dDX = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:K * sizeof(float) dataType:MPSDataTypeFloat32];
+        MPSMatrix* mDY = [[MPSMatrix alloc] initWithBuffer:bDY16 descriptor:dDY];
+        MPSMatrix* mW  = [[MPSMatrix alloc] initWithBuffer:bW16 offset:w16_off descriptor:dW];
+        MPSMatrix* mDX = [[MPSMatrix alloc] initWithBuffer:bDX32 descriptor:dDX];
+
+        MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
+            initWithDevice:g_mtl_device
+            transposeLeft:NO transposeRight:NO
+            resultRows:M resultColumns:K interiorColumns:N
+            alpha:1.0 beta:0.0];
+        [mm encodeToCommandBuffer:cmd leftMatrix:mDY rightMatrix:mW resultMatrix:mDX];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        memcpy(dX, [bDX32 contents], dx_numel * sizeof(float));
+    }
+    return RCRE_OK;
+}
+
+static int metal_gemm_f32_ex(
+    bool transA, bool transB,
+    size_t M, size_t N, size_t K,
+    float alpha, const float* A, const float* B, float beta, float* C)
+{
+    if (!A || !B || !C || M == 0 || N == 0 || K == 0) return RCRE_ERR_INVALID_ARG;
+    rcre_metal_ensure_init();
+
+    if (!g_mtl_device || (M * N * K) < 65536ULL) {
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                double acc = 0.0;
+                for (size_t k = 0; k < K; ++k) {
+                    float a = transA ? A[k * M + i] : A[i * K + k];
+                    float b = transB ? B[j * K + k] : B[k * N + j];
+                    acc += (double)a * (double)b;
+                }
+                C[i * N + j] = alpha * (float)acc + (beta != 0.0f ? beta * C[i * N + j] : 0.0f);
+            }
+        }
+        return RCRE_OK;
+    }
+
+    @autoreleasepool {
+        size_t a_rows = transA ? K : M, a_cols = transA ? M : K;
+        size_t b_rows = transB ? N : K, b_cols = transB ? K : N;
+        size_t a_bytes = a_rows * a_cols * sizeof(float);
+        size_t b_bytes = b_rows * b_cols * sizeof(float);
+        size_t c_bytes = M * N * sizeof(float);
+
+        id<MTLBuffer> bA = ensure_shared_buf(&g_buf_x_f32, &g_cap_x_f32, a_bytes);
+        id<MTLBuffer> bB = ensure_shared_buf(&g_buf_w_raw, &g_cap_w_raw, b_bytes);
+        id<MTLBuffer> bC = ensure_shared_buf(&g_buf_y_f32, &g_cap_y_f32, c_bytes);
+        if (!bA || !bB || !bC) return RCRE_ERR_OUT_OF_MEMORY;
+
+        memcpy([bA contents], A, a_bytes);
+        memcpy([bB contents], B, b_bytes);
+        if (beta != 0.0f) memcpy([bC contents], C, c_bytes);
+
+        MPSMatrixDescriptor* dA = [MPSMatrixDescriptor matrixDescriptorWithRows:a_rows columns:a_cols rowBytes:a_cols * sizeof(float) dataType:MPSDataTypeFloat32];
+        MPSMatrixDescriptor* dB = [MPSMatrixDescriptor matrixDescriptorWithRows:b_rows columns:b_cols rowBytes:b_cols * sizeof(float) dataType:MPSDataTypeFloat32];
+        MPSMatrixDescriptor* dC = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:N * sizeof(float) dataType:MPSDataTypeFloat32];
+        MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:bA descriptor:dA];
+        MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bB descriptor:dB];
+        MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:bC descriptor:dC];
+
+        MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
+            initWithDevice:g_mtl_device
+            transposeLeft:(transA ? YES : NO) transposeRight:(transB ? YES : NO)
+            resultRows:M resultColumns:N interiorColumns:K
+            alpha:(double)alpha beta:(double)beta];
+
+        id<MTLCommandBuffer> cmd = [g_mtl_queue commandBuffer];
+        [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        memcpy(C, [bC contents], c_bytes);
+    }
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_gpu_gemm_tn_f32(
+    size_t M, size_t N, size_t K,
+    float alpha, const float* A, const float* B, float beta, float* C)
+{
+    return metal_gemm_f32_ex(true, false, M, N, K, alpha, A, B, beta, C);
+}
+
+RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
+    size_t M, size_t N, size_t K,
+    float alpha, const float* A, const float* B, float beta, float* C)
+{
+    return metal_gemm_f32_ex(false, false, M, N, K, alpha, A, B, beta, C);
 }

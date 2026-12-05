@@ -1763,6 +1763,26 @@
               <input type="number" id="t2i-seed-input" class="t2i-prompt-input" value="42" min="1" max="9999999" style="padding: 0.45rem 0.65rem; font-size: 0.82rem;" />
               <button type="button" class="btn btn-secondary" id="t2i-btn-rand-seed" style="padding: 0.45rem 0.75rem; font-size: 0.82rem;" title="Randomize seed">🎲</button>
             </div>
+
+            <div id="t2i-lora-controls" style="display: none; grid-column: 1 / -1; margin-top: 0.35rem; padding-top: 0.65rem; border-top: 1px solid rgba(148,163,184,0.18);">
+              <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 0.75rem; align-items: end;">
+                <div>
+                  <label for="t2i-lora-select" style="display: block; font-size: 0.76rem; color: var(--text-muted); margin-bottom: 0.3rem; font-weight: 600;">
+                    Custom QLoRA Adapter (<code>.rlora</code> / <code>.safetensors</code>)
+                  </label>
+                  <select id="t2i-lora-select" class="t2i-prompt-input" style="padding: 0.42rem 0.6rem; font-size: 0.82rem;">
+                    <option value="">Base Model (No LoRA)</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="t2i-slider-label">
+                    <span>LoRA Strength</span>
+                    <code id="t2i-val-lora-scale">1.00</code>
+                  </div>
+                  <input type="range" id="t2i-slider-lora-scale" min="0.0" max="1.5" step="0.05" value="1.0" style="width: 100%;" />
+                </div>
+              </div>
+            </div>
           </div>
 
           <div style="display: flex; gap: 0.65rem; margin-top: 1.15rem;">
@@ -3518,7 +3538,36 @@
       let localFluxBackend = null;
       const LOCAL_FLUX_URL = 'http://127.0.0.1:8090';
       const elLocalBadge = document.getElementById('t2i-local-badge');
+      const elLoraWrap   = document.getElementById('t2i-lora-controls');
+      const elLoraSelect = document.getElementById('t2i-lora-select');
+      const elLoraScale  = document.getElementById('t2i-slider-lora-scale');
+      const elValLoraSc  = document.getElementById('t2i-val-lora-scale');
+      if (elLoraScale && elValLoraSc) {
+        elLoraScale.addEventListener('input', () => {
+          elValLoraSc.textContent = Number(elLoraScale.value).toFixed(2);
+        });
+      }
       const historyItems = [];
+
+      async function refreshLocalLoras() {
+        if (!elLoraSelect) return;
+        try {
+          const r = await fetch(`${LOCAL_FLUX_URL}/loras`);
+          if (!r.ok) return;
+          const data = await r.json();
+          const prev = elLoraSelect.value;
+          elLoraSelect.innerHTML = '<option value="">Base Model (No LoRA)</option>';
+          for (const name of (data.loras || [])) {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            elLoraSelect.appendChild(opt);
+          }
+          if (prev && [...elLoraSelect.options].some((o) => o.value === prev)) {
+            elLoraSelect.value = prev;
+          }
+        } catch (_) {}
+      }
 
       const TIER4_EXAMPLES = [
         'a cinematic golden sunset over the Bosphorus in Istanbul with sailboats and warm glowing clouds, ultra detailed photography',
@@ -3673,6 +3722,7 @@
           elTierCards.forEach((c) => c.classList.toggle('active', c.dataset.tier === tierId));
           elCanvas.classList.remove('pixelated');
           elLatSlot.style.display = 'none';
+          if (elLoraWrap) elLoraWrap.style.display = 'block';
           elOutLabel.textContent = 'FLUX.1-schnell Native Output (512×512 RGB)';
           elSteps.min = '1'; elSteps.max = '8'; elSteps.step = '1'; elSteps.value = '4';
           elValSteps.textContent = '4';
@@ -3698,12 +3748,14 @@
           renderTokenPreview();
           probeLocalFlux().then((ok) => {
             elStatBack.textContent = localFluxBackend || 'Offline';
+            if (ok) refreshLocalLoras();
             elStatus.textContent = ok
               ? `Connected to local FLUX.1-schnell daemon (${localFluxBackend}) — click Generate!`
-              : 'Local daemon not detected on 127.0.0.1:8090. Run: ./projects/rcre_imagine/rcre-imagine --serve 8090';
+              : 'Local daemon not detected on 127.0.0.1:8090. Run: make t2i-serve';
           });
           return;
         }
+        if (elLoraWrap) elLoraWrap.style.display = 'none';
         elSteps.min = '8'; elSteps.max = '36'; elSteps.step = '2';
         if (!manifest || !manifest.tiers[tierId]) return;
         activeTierId = tierId;
@@ -3780,12 +3832,17 @@
         const steps = parseInt(elSteps.value, 10) || 4;
         const seed = parseInt(elSeed.value, 10) || 42;
         const prompt = elPrompt.value.trim() || TIER4_EXAMPLES[0];
+        const selectedLora = elLoraSelect ? elLoraSelect.value : '';
+        const loraScale = elLoraScale ? parseFloat(elLoraScale.value) : 1.0;
         elStepCnt.textContent = `FLUX (${steps} steps)`;
         elProgress.style.width = '35%';
-        elStatus.textContent = `Running native C23 FLUX.1-schnell on ${localFluxBackend} (512×512, ${steps} steps)...`;
+        elStatus.textContent = `Running native C23 FLUX.1-schnell${selectedLora ? ` + ${selectedLora}@${loraScale.toFixed(2)}` : ''} on ${localFluxBackend} (512×512, ${steps} steps)...`;
         const t0 = performance.now();
         try {
-          const url = `${LOCAL_FLUX_URL}/generate?prompt=${encodeURIComponent(prompt)}&width=512&height=512&steps=${steps}&seed=${seed}`;
+          let url = `${LOCAL_FLUX_URL}/generate?prompt=${encodeURIComponent(prompt)}&width=512&height=512&steps=${steps}&seed=${seed}`;
+          if (selectedLora) {
+            url += `&lora=${encodeURIComponent(selectedLora)}&lora_scale=${loraScale.toFixed(2)}`;
+          }
           const resp = await fetch(url);
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const srvSec = resp.headers.get('X-RCRE-Time-Sec');
