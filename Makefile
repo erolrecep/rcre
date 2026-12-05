@@ -180,6 +180,9 @@ SRCS = src/core/arena.c \
        src/gen/flux_encoders.c \
        src/gen/flux_vae.c \
        src/gen/flux_dit.c \
+       src/gen/flux_lora.c \
+       src/gen/flux_dataset.c \
+       src/gen/flux_train.c \
        src/gen/lifecycle.c
 SRCS += $(ZSTD_SRC)
 # H6: GPU bridge registry + CPU reference backend (zero-dependency, always
@@ -1013,21 +1016,40 @@ bench_h9: bin/bench_h9
 	@bin/bench_h9
 
 # ---------------------------------------------------------------------------
-# Text-to-Image Inference (Native ISO C23 FLUX.1-schnell + Apple Metal MPS)
+# Text-to-Image Inference & Commercial QLoRA Fine-Tuning (FLUX.1-schnell)
 # ---------------------------------------------------------------------------
-T2I_PROMPT    ?= $(if $(filter command line,$(origin PROMPT)),$(PROMPT),a cinematic golden sunset over the Bosphorus in Istanbul with sailboats and warm glowing clouds, ultra detailed photography)
-T2I_WIDTH     ?= $(if $(filter command line,$(origin WIDTH)),$(WIDTH),512)
-T2I_HEIGHT    ?= $(if $(filter command line,$(origin HEIGHT)),$(HEIGHT),512)
-T2I_STEPS     ?= $(if $(filter command line,$(origin STEPS)),$(STEPS),4)
-T2I_SEED      ?= $(if $(filter command line,$(origin SEED)),$(SEED),42)
-T2I_OUT       ?= $(if $(filter command line,$(origin OUT)),$(OUT),flux_out.png)
-T2I_PORT      ?= $(if $(filter command line,$(origin PORT)),$(PORT),8090)
-T2I_MODEL_DIR ?= $(if $(filter command line,$(origin MODEL_DIR)),$(MODEL_DIR),$(HOME)/.cache/rcre/models/flux1-schnell)
+T2I_PROMPT       ?= $(if $(filter command line,$(origin PROMPT)),$(PROMPT),a cinematic golden sunset over the Bosphorus in Istanbul with sailboats and warm glowing clouds, ultra detailed photography)
+T2I_CONTROL      ?= $(if $(filter command line,$(origin CONTROL)),$(CONTROL),a red vintage tram crossing a quiet cobblestone street in Lisbon)
+T2I_WIDTH        ?= $(if $(filter command line,$(origin WIDTH)),$(WIDTH),512)
+T2I_HEIGHT       ?= $(if $(filter command line,$(origin HEIGHT)),$(HEIGHT),512)
+T2I_STEPS        ?= $(if $(filter command line,$(origin STEPS)),$(STEPS),4)
+T2I_T5_LEN       ?= $(if $(filter command line,$(origin T5_LEN)),$(T5_LEN),256)
+T2I_SEED         ?= $(if $(filter command line,$(origin SEED)),$(SEED),42)
+T2I_OUT          ?= $(if $(filter command line,$(origin OUT)),$(OUT),flux_out.png)
+T2I_PORT         ?= $(if $(filter command line,$(origin PORT)),$(PORT),8090)
+T2I_MODEL_DIR    ?= $(if $(filter command line,$(origin MODEL_DIR)),$(MODEL_DIR),$(HOME)/.cache/rcre/models/flux1-schnell)
+T2I_LORA_DIR     ?= $(if $(filter command line,$(origin LORA_DIR)),$(LORA_DIR),$(HOME)/.cache/rcre/loras)
+T2I_LORA         ?= $(if $(filter command line,$(origin LORA)),$(LORA),)
+T2I_DATASET      ?= $(if $(filter command line,$(origin DATASET)),$(DATASET),$(HOME)/.cache/rcre/datasets/dog-example)
+T2I_CACHE        ?= $(if $(filter command line,$(origin CACHE)),$(CACHE),$(HOME)/.cache/rcre/datasets/dog-example.rcache)
+T2I_OUT_LORA     ?= $(if $(filter command line,$(origin OUT_LORA)),$(OUT_LORA),$(T2I_LORA_DIR)/sks_dog.rlora)
+T2I_OUT_ST       ?= $(if $(filter command line,$(origin OUT_ST)),$(OUT_ST),$(T2I_LORA_DIR)/sks_dog.safetensors)
+T2I_RANK         ?= $(if $(filter command line,$(origin RANK)),$(RANK),8)
+T2I_ALPHA        ?= $(if $(filter command line,$(origin ALPHA)),$(ALPHA),$(T2I_RANK))
+T2I_PRESET       ?= $(if $(filter command line,$(origin PRESET)),$(PRESET),attn)
+T2I_TRAIN_STEPS  ?= $(if $(filter command line,$(origin TRAIN_STEPS)),$(TRAIN_STEPS),60)
+T2I_GRAD_ACCUM   ?= $(if $(filter command line,$(origin GRAD_ACCUM)),$(GRAD_ACCUM),1)
+T2I_LR           ?= $(if $(filter command line,$(origin LR)),$(LR),1e-4)
+T2I_WARMUP       ?= $(if $(filter command line,$(origin WARMUP)),$(WARMUP),5)
+T2I_TRIGGER      ?= $(if $(filter command line,$(origin TRIGGER)),$(TRIGGER),sks dog)
 
-.PHONY: t2i-download t2i-build t2i-inference t2i-serve t2i-test
+.PHONY: t2i-download t2i-dataset t2i-build t2i-inference t2i-cache t2i-finetune t2i-eval t2i-serve t2i-test t2i-lora-test
 
 t2i-download:
 	@python3 scripts/download_flux_schnell.py --dir "$(T2I_MODEL_DIR)"
+
+t2i-dataset:
+	@python3 scripts/download_t2i_dataset.py --out "$(T2I_DATASET)" --trigger "$(T2I_TRIGGER)"
 
 t2i-build: $(LIB)
 	@$(MAKE) -C projects/rcre_imagine all
@@ -1038,6 +1060,8 @@ t2i-inference: t2i-build
 	    echo "   Run 'make t2i-download' first (downloads SHA-256 verified Apache-2.0 GGUF files)."; \
 	    exit 1; \
 	fi
+	@LORA_ARGS=""; \
+	for spec in $(T2I_LORA); do LORA_ARGS="$$LORA_ARGS --lora $$spec"; done; \
 	./projects/rcre_imagine/rcre-imagine \
 	    --model-dir "$(T2I_MODEL_DIR)" \
 	    --prompt "$(T2I_PROMPT)" \
@@ -1045,7 +1069,48 @@ t2i-inference: t2i-build
 	    --height $(T2I_HEIGHT) \
 	    --steps $(T2I_STEPS) \
 	    --seed $(T2I_SEED) \
+	    $$LORA_ARGS \
 	    --out "$(T2I_OUT)"
+
+t2i-cache: t2i-build
+	@mkdir -p "$(dir $(T2I_CACHE))"
+	./projects/rcre_imagine/rcre-imagine \
+	    --model-dir "$(T2I_MODEL_DIR)" \
+	    --cache-dataset "$(T2I_DATASET)" \
+	    --cache-out "$(T2I_CACHE)" \
+	    --width $(T2I_WIDTH) \
+	    --height $(T2I_HEIGHT) \
+	    --t5-len $(T2I_T5_LEN)
+
+t2i-finetune: t2i-build
+	@mkdir -p "$(T2I_LORA_DIR)" "$(dir $(T2I_OUT_LORA))"
+	./projects/rcre_imagine/rcre-imagine \
+	    --model-dir "$(T2I_MODEL_DIR)" \
+	    --train-lora "$(T2I_CACHE)" \
+	    --out-lora "$(T2I_OUT_LORA)" \
+	    --out-safetensors "$(T2I_OUT_ST)" \
+	    --rank $(T2I_RANK) \
+	    --alpha $(T2I_ALPHA) \
+	    --preset $(T2I_PRESET) \
+	    --train-steps $(T2I_TRAIN_STEPS) \
+	    --grad-accum $(T2I_GRAD_ACCUM) \
+	    --lr $(T2I_LR) \
+	    --warmup $(T2I_WARMUP) \
+	    --trigger "$(T2I_TRIGGER)" \
+	    --seed $(T2I_SEED)
+
+t2i-eval: t2i-build
+	./projects/rcre_imagine/rcre-imagine \
+	    --model-dir "$(T2I_MODEL_DIR)" \
+	    --eval-ab \
+	    --lora "$(if $(T2I_LORA),$(T2I_LORA),$(T2I_OUT_LORA):1.0)" \
+	    --prompt "$(if $(filter command line,$(origin PROMPT)),$(PROMPT),a photo of $(T2I_TRIGGER) sitting in a cozy Parisian cafe, golden hour photography)" \
+	    --control-prompt "$(T2I_CONTROL)" \
+	    --width $(T2I_WIDTH) \
+	    --height $(T2I_HEIGHT) \
+	    --steps $(T2I_STEPS) \
+	    --seed $(T2I_SEED) \
+	    --out "$(if $(filter command line,$(origin OUT)),$(OUT),flux_ab_eval.png)"
 
 t2i-serve: t2i-build
 	@if [ ! -f "$(T2I_MODEL_DIR)/flux1-schnell-Q4_0.gguf" ]; then \
@@ -1053,15 +1118,32 @@ t2i-serve: t2i-build
 	    echo "   Run 'make t2i-download' first."; \
 	    exit 1; \
 	fi
+	@mkdir -p "$(T2I_LORA_DIR)"
 	./projects/rcre_imagine/rcre-imagine \
 	    --model-dir "$(T2I_MODEL_DIR)" \
+	    --lora-dir "$(T2I_LORA_DIR)" \
 	    --serve $(T2I_PORT)
 
-t2i-test:
+t2i-lora-test:
 	@mkdir -p bin
 	$(CC) -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    -Iinclude -Isrc/core -Isrc/gen -Itests \
-	    tests/test_flux.c src/gen/flux_ops.c src/gen/flux_tokenizers.c \
+	    tests/test_flux_lora.c src/gen/flux_ops.c src/gen/flux_lora.c src/gen/flux_train.c \
+	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
+	    src/core/arena.c src/core/tensor.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
+	    src/core/threadpool.c src/core/prof.c \
+	    src/transformer/llm.c src/transformer/gguf.c src/transformer/nn.c \
+	    src/hal/cpu_probe.c src/hal/hal_dispatch.c src/hal/kernels_scalar.c src/hal/kernels_neon.c \
+	    src/hal/kernels_avx2.c src/hal/kernels_avx512.c src/hal/kernels_wasm.c \
+	    $(if $(filter Darwin,$(UNAME_S)),-fobjc-arc -framework Metal -framework MetalPerformanceShaders -framework Foundation,) \
+	    -lm -lpthread -o bin/test_flux_lora
+	./bin/test_flux_lora
+
+t2i-test: t2i-lora-test
+	@mkdir -p bin
+	$(CC) -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    -Iinclude -Isrc/core -Isrc/gen -Itests \
+	    tests/test_flux.c src/gen/flux_ops.c src/gen/flux_tokenizers.c src/gen/flux_lora.c \
 	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
 	    src/core/arena.c src/core/tensor.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
 	    src/core/threadpool.c src/core/prof.c \

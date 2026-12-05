@@ -78,6 +78,9 @@ set(RCRE_CORE_SRCS
     src/gen/flux_encoders.c
     src/gen/flux_vae.c
     src/gen/flux_dit.c
+    src/gen/flux_lora.c
+    src/gen/flux_dataset.c
+    src/gen/flux_train.c
     src/gen/lifecycle.c
 )
 

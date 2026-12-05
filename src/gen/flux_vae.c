@@ -26,6 +26,22 @@ static int vae_conv_named(
     return rc;
 }
 
+static int vae_conv_named_s2(
+    const RCRE_GGUFFile* g, const char* prefix,
+    const float* in, size_t C_in, size_t H, size_t W,
+    size_t C_out, float* out)
+{
+    char wn[128], bn[128];
+    snprintf(wn, sizeof(wn), "%s.weight", prefix);
+    snprintf(bn, sizeof(bn), "%s.bias", prefix);
+    float* w = flux_dequant_tensor_f32(g, wn, nullptr);
+    float* b = flux_dequant_tensor_f32(g, bn, nullptr);
+    if (!w || !b) { free(w); free(b); return RCRE_ERR_INVALID_ARG; }
+    int rc = flux_conv2d_chw_s2_f32(in, C_in, H, W, w, b, C_out, out);
+    free(w); free(b);
+    return rc;
+}
+
 static int vae_resblock(
     const RCRE_GGUFFile* g, const char* prefix,
     const float* in, size_t C_in, size_t C_out, size_t H, size_t W,
@@ -79,7 +95,7 @@ static int vae_resblock(
 }
 
 static int vae_mid_attn(
-    const RCRE_GGUFFile* g, float* x, size_t C, size_t H, size_t W, RCRE_ThreadPool* pool)
+    const RCRE_GGUFFile* g, const char* prefix, float* x, size_t C, size_t H, size_t W, RCRE_ThreadPool* pool)
 {
     size_t HW = H * W;
     float* h = (float*)malloc(C * HW * sizeof(float));
@@ -95,8 +111,11 @@ static int vae_mid_attn(
         return RCRE_ERR_OUT_OF_MEMORY;
     }
 
-    float* nw = flux_dequant_tensor_f32(g, "decoder.mid.attn_1.norm.weight", nullptr);
-    float* nb = flux_dequant_tensor_f32(g, "decoder.mid.attn_1.norm.bias", nullptr);
+    char nm[160], nm2[160];
+    snprintf(nm, sizeof(nm), "%s.norm.weight", prefix);
+    snprintf(nm2, sizeof(nm2), "%s.norm.bias", prefix);
+    float* nw = flux_dequant_tensor_f32(g, nm, nullptr);
+    float* nb = flux_dequant_tensor_f32(g, nm2, nullptr);
     if (!nw || !nb) {
         free(nw); free(nb); free(h); free(q); free(k); free(v); free(qt); free(kt); free(vt); free(ot);
         return RCRE_ERR_INVALID_ARG;
@@ -104,9 +123,12 @@ static int vae_mid_attn(
     flux_groupnorm_silu(h, x, nw, nb, C, H, W, 32, 1e-6f, false);
     free(nw); free(nb);
 
-    int rc = vae_conv_named(g, "decoder.mid.attn_1.q", h, C, H, W, C, 1, q);
-    if (rc == RCRE_OK) rc = vae_conv_named(g, "decoder.mid.attn_1.k", h, C, H, W, C, 1, k);
-    if (rc == RCRE_OK) rc = vae_conv_named(g, "decoder.mid.attn_1.v", h, C, H, W, C, 1, v);
+    snprintf(nm, sizeof(nm), "%s.q", prefix);
+    int rc = vae_conv_named(g, nm, h, C, H, W, C, 1, q);
+    snprintf(nm, sizeof(nm), "%s.k", prefix);
+    if (rc == RCRE_OK) rc = vae_conv_named(g, nm, h, C, H, W, C, 1, k);
+    snprintf(nm, sizeof(nm), "%s.v", prefix);
+    if (rc == RCRE_OK) rc = vae_conv_named(g, nm, h, C, H, W, C, 1, v);
 
     if (rc == RCRE_OK) {
         /* Transpose [C, HW] -> [HW, C] for Flash Attention (1 head, head_dim = C) */
@@ -123,7 +145,8 @@ static int vae_mid_attn(
                 h[c * HW + p] = ot[p * C + c];
             }
         }
-        rc = vae_conv_named(g, "decoder.mid.attn_1.proj_out", h, C, H, W, C, 1, q);
+        snprintf(nm, sizeof(nm), "%s.proj_out", prefix);
+        rc = vae_conv_named(g, nm, h, C, H, W, C, 1, q);
         if (rc == RCRE_OK) {
             for (size_t i = 0; i < C * HW; ++i) x[i] += q[i];
         }
@@ -186,7 +209,7 @@ int rcre_flux_vae_decode(
     free(cur); cur = nxt;
     if (rc != RCRE_OK) { free(cur); return rc; }
 
-    rc = vae_mid_attn(g, cur, C, H, W, pool);
+    rc = vae_mid_attn(g, "decoder.mid.attn_1", cur, C, H, W, pool);
     if (rc != RCRE_OK) { free(cur); return rc; }
 
     nxt = (float*)malloc(C * H * W * sizeof(float));
@@ -251,5 +274,105 @@ int rcre_flux_vae_decode(
     }
 
     free(rgb_f32);
+    return rc;
+}
+
+int rcre_flux_vae_encode(
+    const RCRE_GGUFFile* g,
+    const uint8_t* rgb_u8,
+    size_t img_h,
+    size_t img_w,
+    RCRE_ThreadPool* pool,
+    float* out_latent)
+{
+    if (!g || !rgb_u8 || !out_latent || img_h < 8 || img_w < 8 ||
+        (img_h % 8U) != 0 || (img_w % 8U) != 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+
+    size_t H = img_h, W = img_w, HW = H * W;
+    float* rgb_f32 = (float*)malloc(3U * HW * sizeof(float));
+    if (!rgb_f32) return RCRE_ERR_OUT_OF_MEMORY;
+    for (size_t i = 0; i < HW; ++i) {
+        for (size_t ch = 0; ch < 3U; ++ch) {
+            rgb_f32[ch * HW + i] = (float)rgb_u8[i * 3U + ch] / 127.5f - 1.0f;
+        }
+    }
+
+    size_t C = 128;
+    float* cur = (float*)malloc(C * HW * sizeof(float));
+    if (!cur) { free(rgb_f32); return RCRE_ERR_OUT_OF_MEMORY; }
+    int rc = vae_conv_named(g, "encoder.conv_in", rgb_f32, 3, H, W, C, 3, cur);
+    free(rgb_f32);
+    if (rc != RCRE_OK) { free(cur); return rc; }
+
+    /* Downsampling stages: down.0 (128) -> down.1 (256) -> down.2 (512) -> down.3 (512) */
+    const size_t stage_out_ch[4] = { 128, 256, 512, 512 };
+    char pfx[128];
+    for (int s = 0; s < 4; ++s) {
+        size_t out_ch = stage_out_ch[s];
+        for (int b = 0; b < 2; ++b) {
+            snprintf(pfx, sizeof(pfx), "encoder.down.%d.block.%d", s, b);
+            float* nxt = (float*)malloc(out_ch * H * W * sizeof(float));
+            if (!nxt) { free(cur); return RCRE_ERR_OUT_OF_MEMORY; }
+            rc = vae_resblock(g, pfx, cur, C, out_ch, H, W, nxt);
+            free(cur); cur = nxt;
+            C = out_ch;
+            if (rc != RCRE_OK) { free(cur); return rc; }
+        }
+        if (s < 3) {
+            size_t oH = H / 2U, oW = W / 2U;
+            float* nxt = (float*)malloc(C * oH * oW * sizeof(float));
+            if (!nxt) { free(cur); return RCRE_ERR_OUT_OF_MEMORY; }
+            snprintf(pfx, sizeof(pfx), "encoder.down.%d.downsample.conv", s);
+            rc = vae_conv_named_s2(g, pfx, cur, C, H, W, C, nxt);
+            free(cur); cur = nxt;
+            H = oH; W = oW;
+            if (rc != RCRE_OK) { free(cur); return rc; }
+        }
+    }
+
+    /* Mid block: block_1 -> attn_1 -> block_2 */
+    float* nxt = (float*)malloc(C * H * W * sizeof(float));
+    if (!nxt) { free(cur); return RCRE_ERR_OUT_OF_MEMORY; }
+    rc = vae_resblock(g, "encoder.mid.block_1", cur, C, C, H, W, nxt);
+    free(cur); cur = nxt;
+    if (rc != RCRE_OK) { free(cur); return rc; }
+
+    rc = vae_mid_attn(g, "encoder.mid.attn_1", cur, C, H, W, pool);
+    if (rc != RCRE_OK) { free(cur); return rc; }
+
+    nxt = (float*)malloc(C * H * W * sizeof(float));
+    if (!nxt) { free(cur); return RCRE_ERR_OUT_OF_MEMORY; }
+    rc = vae_resblock(g, "encoder.mid.block_2", cur, C, C, H, W, nxt);
+    free(cur); cur = nxt;
+    if (rc != RCRE_OK) { free(cur); return rc; }
+
+    /* Final norm_out + SiLU + conv_out (512 -> 32: [mean(16), logvar(16)]) */
+    float* norm_buf = (float*)malloc(C * H * W * sizeof(float));
+    float* moments  = (float*)malloc(32U * H * W * sizeof(float));
+    float* nw = flux_dequant_tensor_f32(g, "encoder.norm_out.weight", nullptr);
+    float* nb = flux_dequant_tensor_f32(g, "encoder.norm_out.bias", nullptr);
+    if (!norm_buf || !moments || !nw || !nb) {
+        free(cur); free(norm_buf); free(moments); free(nw); free(nb);
+        return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    flux_groupnorm_silu(norm_buf, cur, nw, nb, C, H, W, 32, 1e-6f, true);
+    free(cur); free(nw); free(nb);
+
+    rc = vae_conv_named(g, "encoder.conv_out", norm_buf, C, H, W, 32, 3, moments);
+    free(norm_buf);
+
+    if (rc == RCRE_OK) {
+        /* Deterministic mean mode + official FLUX scaling: z = (mean - 0.1159) * 0.3611 */
+        const float scale_factor = 0.3611f;
+        const float shift_factor = 0.1159f;
+        size_t z_n = 16U * H * W;
+        for (size_t i = 0; i < z_n; ++i) {
+            out_latent[i] = (moments[i] - shift_factor) * scale_factor;
+        }
+    }
+
+    free(moments);
     return rc;
 }
