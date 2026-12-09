@@ -1153,3 +1153,33 @@ t2i-test: t2i-lora-test
 	    $(if $(filter Darwin,$(UNAME_S)),-fobjc-arc -framework Metal -framework MetalPerformanceShaders -framework Foundation,) \
 	    -lm -lpthread -o bin/test_flux
 	./bin/test_flux
+
+# ==============================================================================
+# RCRE Native Qwen4 Inference Engine (projects/inference-engine)
+# ==============================================================================
+INFER_MODEL_DIR ?= $(HOME)/.lmstudio/models/lmstudio-community/Qwen4-35B-A3B-MLX-4bit
+INFER_PORT      ?= 8088
+INFER_PROMPT    ?= Explain how Mixture-of-Experts and Gated DeltaNet reduce LLM memory bandwidth on Apple Silicon.
+INFER_MAX_TOK   ?= 256
+INFER_EFFORT    ?= off
+
+.PHONY: infer-build infer-serve infer-prompt infer-bench
+
+infer-build: $(STATIC_LIB)
+	$(MAKE) -C projects/inference-engine
+
+infer-serve: infer-build
+	./projects/inference-engine/rcre-infer \
+	    --model-dir "$(INFER_MODEL_DIR)" \
+	    --web-dir projects/inference-engine/web \
+	    --serve $(INFER_PORT)
+
+infer-prompt: infer-build
+	./projects/inference-engine/rcre-infer \
+	    --model-dir "$(INFER_MODEL_DIR)" \
+	    --effort $(INFER_EFFORT) \
+	    --max-tokens $(INFER_MAX_TOK) \
+	    --prompt "$(INFER_PROMPT)"
+
+infer-bench: infer-build
+	python3 projects/inference-engine/bench/benchmark_compare.py

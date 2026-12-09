@@ -131,6 +131,7 @@ In addition to modular core kernels and unit benchmarks, RCRE includes fifteen s
 | **`rcre-manifold`** | [`projects/rcre_manifold/`](projects/rcre_manifold/) | Multi-dimensional manifold learning, UMAP, Barnes-Hut t-SNE & PaCMAP untangling | Fuzzy Simplicial Sets, 2D Quadtree Repulsion, 3-Tier Pair Annealing, WebAssembly | `make project_manifold_demo` |
 | **`rcre-gen-studio`** | [`projects/rcre_gen_studio/`](projects/rcre_gen_studio/) | End-to-end generative & vision AI studio (ConvAE, ConvVAE, Diffusion Tiny U-Net, ViT, DiT) | Tensor Tape Autograd, Reparameterization, DDPM/DDIM, Batched MHSA, AdaLN-Zero, PNG/SafeTensors | `make project_gen_demo` |
 | **`rcre-imagine`** | [`projects/rcre_imagine/`](projects/rcre_imagine/) | Native local **FLUX.1-schnell (12B, Apache-2.0)** Text-to-Image engine & localhost daemon | Zero-Copy GGUF (`Q4_0`/`F16`), CLIP-L + T5-XXL, 3D RoPE, 16-ch AutoencoderKL, Apple Metal MPS (16+ TFLOPS) | `make t2i-inference` |
+| **`rcre-infer`** | [`projects/inference-engine/`](projects/inference-engine/) | Native **Qwen4-35B-A3B (+ 20B NVMe Engram)** LLM inference engine, OpenAI SSE API & Chat Web UI | Zero-Copy SafeTensors, `F_NOCACHE` NVMe Engram Streaming, Single-CommandBuffer Metal (DeltaNet + 256-MoE + QSA) | `make infer-serve` |
 | **`rcre-server-bench`** | [`projects/rcre_server_vs_go_benchmark/`](projects/rcre_server_vs_go_benchmark/) | High-performance C23 HTTP/1.1 kqueue reactor vs Go 1.27 web server benchmark | Zero-malloc SPSC kqueue reactor, BM25 Index, GBDT Inference, Arena Allocator | `make project_server_bench_verify` |
 | **`rcre-cam-stream`** | [`projects/rcre_cam_stream/`](projects/rcre_cam_stream/) | Zero-copy camera stream & live studio with GPU shaders & lock-free SPSC ring buffer | SPSC Atomic Ring, AVFoundation/V4L2 HAL, OpenGL 3.3 Fragment Filters, Snapshot Codec | `make project_cam_stream_demo` |
 | **`rcre-cv-ops`** | [`projects/rcre_cv_ops/`](projects/rcre_cv_ops/) | **[TODO / Planned]** Turnkey computer vision & image processing CLI (absorbing retired `rcvc` ops) | Continuous GM Resizing (16 Filters), Convolutions, Colorimetry, e-Means Palette, Sixel/Kitty Display | *Planned (Roadmap)* |
@@ -528,6 +529,24 @@ make t2i-eval LORA=~/.cache/rcre/loras/sks_dog.rlora:1.0 OUT=flux_ab_eval.png
 | `TRAIN_STEPS` / `GRAD_ACCUM` | `60` / `1` | Optimizer steps and gradient accumulation steps |
 | `LR` / `WARMUP` | `1e-4` / `5` | Peak AdamW learning rate (cosine schedule) and linear warmup steps |
 | `OUT_LORA` / `OUT_ST` | `~/.cache/rcre/loras/sks_dog.{rlora,safetensors}` | Dual-format outputs with embedded base-model & dataset SHA-256 provenance |
+
+#### Native Qwen4-35B-A3B LLM Inference Engine & Chat Web UI (`make infer-serve` / `make infer-bench`)
+
+Run the 55B-parameter **`Qwen4-35B-A3B-MLX-4bit`** (35B MoE + 20B NVMe-streamed Engram) natively in ISO C23 + Apple Metal with a live streaming Chat Web UI and head-to-head benchmark suite (see [`projects/inference-engine/README.md`](projects/inference-engine/README.md)):
+
+```bash
+# Build native ISO C23 + Apple Metal binary (projects/inference-engine/rcre-infer)
+make infer-build
+
+# Launch Chat Web UI + OpenAI-compatible SSE server at http://127.0.0.1:8088
+make infer-serve
+
+# Run a single prompt from CLI (supports INFER_EFFORT=off|low|high)
+make infer-prompt INFER_PROMPT="Explain Gated DeltaNet and 256-expert MoE." INFER_MAX_TOK=256
+
+# Run head-to-head benchmark vs LM Studio, oMLX, and Ollama
+make infer-bench
+```
 
 ```bash
 # 🐹 Verify Go cgo FFI bindings

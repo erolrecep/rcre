@@ -1,0 +1,58 @@
+{
+  "model": "Qwen4-35B-A3B-MLX-4bit",
+  "hardware": "Apple M5 Max \u00b7 128 GB Unified Memory",
+  "prompt": "Write a concise technical explanation of how Mixture-of-Experts and Gated DeltaNet reduce LLM memory bandwidth on Apple Silicon.",
+  "max_tokens": 128,
+  "temperature": 0.0,
+  "timestamp": "2026-12-09 05:35 UTC",
+  "results": [
+    {
+      "engine": "RCRE inference-engine (C23 + Metal \u00b7 NVMe Engram)",
+      "status": "OK",
+      "decode_tok_s": 85.28,
+      "prefill_tok_s": 533.26,
+      "ttft_ms": 92.2,
+      "ram_gb": 18.95,
+      "completion_tokens": 128,
+      "notes": "Zero-RAM NVMe Engram (198 KB read) \u00b7 RAM 19.0 GB"
+    },
+    {
+      "engine": "RCRE inference-engine (C23 + Metal \u00b7 Mmap Engram)",
+      "status": "OK",
+      "decode_tok_s": 85.45,
+      "prefill_tok_s": 552.06,
+      "ttft_ms": 89.0,
+      "ram_gb": 18.96,
+      "completion_tokens": 128,
+      "notes": "11.5 GB Engram mmap'd \u00b7 RAM 19.0 GB"
+    },
+    {
+      "engine": "LM Studio (MLX Runtime \u00b7 localhost:1234)",
+      "status": "OK",
+      "decode_tok_s": 82.21,
+      "prefill_tok_s": 342.63,
+      "ttft_ms": 140.1,
+      "ram_gb": 30.74,
+      "completion_tokens": 128,
+      "notes": "MLX 4-bit resident in LM Studio \u00b7 RAM 30.7 GB"
+    },
+    {
+      "engine": "oMLX (MLX Production Server \u00b7 localhost:8089)",
+      "status": "Arch unsupported",
+      "decode_tok_s": 0.0,
+      "prefill_tok_s": 0.0,
+      "ttft_ms": 0.0,
+      "ram_gb": 0.0,
+      "notes": "Installed oMLX mlx_vlm lacks qwen4_moe support (HTTP 409)"
+    },
+    {
+      "engine": "Ollama (localhost:11434)",
+      "status": "Not installed",
+      "decode_tok_s": 0.0,
+      "prefill_tok_s": 0.0,
+      "ttft_ms": 0.0,
+      "ram_gb": 0.0,
+      "notes": "Not installed on host (also note: Ollama uses GGUF, not MLX-4bit SafeTensors)"
+    }
+  ]
+}
