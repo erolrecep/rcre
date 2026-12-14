@@ -42,4 +42,5 @@ projects/rcre_imagine/rcre-imagine
 projects/rcre_imagine/flux_out.png
 projects/inference-engine/rcre-infer
 projects/inference-engine/bench/*.log
+projects/rcre_nqueens/bin/
 flux_out.png

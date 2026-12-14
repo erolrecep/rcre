@@ -1183,3 +1183,17 @@ infer-prompt: infer-build
 
 infer-bench: infer-build
 	python3 projects/inference-engine/bench/benchmark_compare.py
+
+# ==============================================================================
+# RCRE N-Queens Bitboard & Backtracking Visualizer (projects/rcre_nqueens)
+# ==============================================================================
+.PHONY: nqueens-build nqueens-test nqueens-wasm
+
+nqueens-build:
+	$(MAKE) -C projects/rcre_nqueens all
+
+nqueens-test:
+	$(MAKE) -C projects/rcre_nqueens test
+
+nqueens-wasm:
+	bash scripts/build_wasm_nqueens.sh
