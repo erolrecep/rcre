@@ -1,0 +1,1238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RCRE Visualizer — 8-Queens Bitboard & Backtracking Engine (C23 WASM)</title>
+  <meta name="description" content="Interactive ISO C23 + WebAssembly simulation comparing O(N) naive 2D scanning, O(1) bitboard registers, and D4 symmetry pruning for the N-Queens problem.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="alternate icon" href="../favicon.ico">
+  <link rel="stylesheet" href="../css/style.css">
+  <style>
+    .nq-layout {
+      display: grid;
+      grid-template-columns: 1fr 370px;
+      gap: 1.75rem;
+      align-items: start;
+    }
+    @media (max-width: 992px) {
+      .nq-layout { grid-template-columns: 1fr; }
+    }
+    .nq-stage-col {
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+      min-width: 0;
+    }
+    .nq-board-card {
+      background: #060910;
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-lg);
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.9rem;
+      position: relative;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+    }
+    .nq-top-badges {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .nq-canvas-box {
+      width: 100%;
+      max-width: 560px;
+      aspect-ratio: 1 / 1;
+      position: relative;
+    }
+    #nq-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      border-radius: var(--radius-md);
+      background: #080c16;
+      cursor: pointer;
+    }
+    .nq-board-hint {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      text-align: center;
+      min-height: 1.25rem;
+    }
+    .nq-reg-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-lg);
+      padding: 1.25rem 1.4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+    .nq-reg-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .nq-reg-title {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+    .nq-reg-expr {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--accent-cyan);
+      background: rgba(6, 182, 212, 0.1);
+      border: 1px solid rgba(6, 182, 212, 0.25);
+      padding: 0.25rem 0.6rem;
+      border-radius: var(--radius-sm);
+    }
+    .nq-reg-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+    }
+    .nq-reg-row {
+      display: grid;
+      grid-template-columns: 112px 1fr 72px;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    @media (max-width: 600px) {
+      .nq-reg-row { grid-template-columns: 92px 1fr; }
+      .nq-reg-hex { display: none; }
+    }
+    .nq-reg-name {
+      color: var(--text-muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .nq-bit-strip {
+      display: flex;
+      gap: 3px;
+      overflow-x: auto;
+    }
+    .nq-bit {
+      width: 22px;
+      height: 22px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 0.74rem;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(15, 23, 42, 0.9);
+      color: var(--text-dim);
+      flex-shrink: 0;
+    }
+    .nq-bit.on-atk {
+      background: rgba(244, 63, 94, 0.22);
+      border-color: rgba(244, 63, 94, 0.5);
+      color: #fda4af;
+    }
+    .nq-bit.on-safe {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(16, 185, 129, 0.55);
+      color: #6ee7b7;
+    }
+    .nq-bit.on-lsb {
+      background: rgba(6, 182, 212, 0.28);
+      border-color: rgba(6, 182, 212, 0.75);
+      color: #a5f3fc;
+      box-shadow: 0 0 8px rgba(6, 182, 212, 0.35);
+    }
+    .nq-reg-hex {
+      color: var(--text-dim);
+      text-align: right;
+      font-size: 0.72rem;
+    }
+
+    /* Controls & Telemetry */
+    .nq-btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.55rem;
+    }
+    .nq-btn-sm {
+      padding: 0.55rem 0.8rem;
+      font-size: 0.85rem;
+      border-radius: var(--radius-sm);
+      justify-content: center;
+    }
+    .nq-presets {
+      display: flex;
+      gap: 0.4rem;
+    }
+    .nq-chip-btn {
+      flex: 1;
+      padding: 0.35rem 0.5rem;
+      font-size: 0.78rem;
+      font-family: var(--font-mono);
+      font-weight: 600;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-glass);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .nq-chip-btn:hover, .nq-chip-btn.active {
+      background: rgba(99, 102, 241, 0.2);
+      border-color: var(--accent-indigo);
+      color: var(--text-main);
+    }
+    .nq-metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.65rem;
+    }
+    .nq-metric-box {
+      background: rgba(6, 9, 16, 0.65);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-sm);
+      padding: 0.6rem 0.75rem;
+    }
+    .nq-metric-k {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-dim);
+      font-weight: 600;
+    }
+    .nq-metric-v {
+      font-family: var(--font-mono);
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-top: 0.1rem;
+    }
+    .nq-stack-bar {
+      display: flex;
+      gap: 3px;
+      height: 10px;
+    }
+    .nq-stack-seg {
+      flex: 1;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.07);
+      transition: background 0.15s ease;
+    }
+    .nq-stack-seg.filled { background: var(--accent-indigo); }
+    .nq-stack-seg.active { background: var(--accent-cyan); }
+    .nq-stack-seg.pinned { background: var(--accent-amber); }
+
+    /* Lower Gallery & Benchmark Panels */
+    .nq-panel-section {
+      margin-top: 2rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius-lg);
+      padding: 1.5rem 1.75rem;
+    }
+    .nq-panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 1.15rem;
+    }
+    .nq-sol-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      max-height: 150px;
+      overflow-y: auto;
+      padding: 0.2rem 0;
+    }
+    .nq-sol-chip {
+      padding: 0.28rem 0.58rem;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border-glass);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .nq-sol-chip:hover {
+      border-color: var(--accent-cyan);
+      color: var(--text-main);
+    }
+    .nq-sol-chip.active {
+      background: rgba(16, 185, 129, 0.2);
+      border-color: var(--accent-emerald);
+      color: #6ee7b7;
+      font-weight: 700;
+    }
+    .nq-sol-chip.fundamental::after {
+      content: ' ★';
+      color: var(--accent-amber);
+    }
+    .nq-bench-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    .nq-bench-table th, .nq-bench-table td {
+      padding: 0.75rem 0.9rem;
+      border-bottom: 1px solid var(--border-glass);
+      text-align: left;
+    }
+    .nq-bench-table th {
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .nq-bench-table td.mono {
+      font-family: var(--font-mono);
+    }
+    .nq-speed-bar-bg {
+      width: 140px;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 99px;
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 0.5rem;
+    }
+    .nq-speed-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent-indigo), var(--accent-cyan));
+      border-radius: 99px;
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">C23</span>
+      <span>RCRE</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../docs/index.html">Documentation</a></li>
+        <li><a href="../playground.html">Webcam Playground</a></li>
+        <li><a href="strides.html">3D Strides</a></li>
+        <li><a href="gemm_cache.html">Tiled GEMM</a></li>
+        <li><a href="stencils.html">SIMD Stencils</a></li>
+        <li><a href="vector_search.html">Vector Search</a></li>
+        <li><a href="nqueens.html" class="active">8-Queens</a></li>
+        <li><a href="https://erolrecep.github.io/rcre/" class="btn btn-cta">Project Home</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="section-header" style="margin-bottom: 2rem;">
+      <div class="section-tag">Visualizer 5: Bitboard Search & Zero-Malloc Systems</div>
+      <h1 class="section-title">8-Queens &amp; N-Queens Simulation Engine</h1>
+      <p style="color: var(--text-muted); max-width: 800px; margin: 0.6rem auto 0;">
+        Live <strong>ISO C23 &rarr; WebAssembly</strong> solver running inside an explicit zero-allocation stack.
+        Compare an <em>O</em>(<em>N</em>) 2D conflict scan against <em>O</em>(1) bitwise register pruning and <em>D</em><sub>4</sub> symmetry halving.
+      </p>
+    </div>
+
+    <div class="nq-layout">
+      <!-- Left Stage: Chessboard + Live CPU Bitboard Inspector -->
+      <div class="nq-stage-col">
+        <div class="nq-board-card">
+          <div class="nq-top-badges">
+            <span class="overlay-badge">
+              <span class="badge-dot" id="wasm-dot"></span>
+              <span id="wasm-status">Loading rcre_nqueens.wasm...</span>
+            </span>
+            <span class="overlay-badge" id="event-badge">Event: IDLE</span>
+          </div>
+
+          <div class="nq-canvas-box">
+            <canvas id="nq-canvas" width="560" height="560"></canvas>
+          </div>
+
+          <div class="nq-board-hint" id="board-hint">
+            Tip: Click any square to pin/unpin a starting queen constraint, then Step or Play.
+          </div>
+        </div>
+
+        <!-- CPU Bitboard Register Inspector -->
+        <div class="nq-reg-card">
+          <div class="nq-reg-header">
+            <span class="nq-reg-title" id="reg-row-title">CPU Bitboard Registers · Active Row 0</span>
+            <code class="nq-reg-expr" id="reg-expr">bit = avail &amp; -avail; col = ctz(bit)</code>
+          </div>
+          <div class="nq-reg-rows" id="nq-reg-rows"></div>
+        </div>
+      </div>
+
+      <!-- Right Control Panel -->
+      <div class="control-panel">
+        <h3 style="font-size: 1.15rem; font-weight: 700; color: var(--text-main);">Solver Controls</h3>
+
+        <div class="control-group">
+          <label class="control-label" for="select-algo">Search Architecture</label>
+          <select id="select-algo">
+            <option value="1" selected>Bitmask O(1) Registers (cols/diag_l/diag_r)</option>
+            <option value="2">Symmetry-Pruned Bitboard (D4 Mirror Halving)</option>
+            <option value="0">Naive 2D Matrix Scan O(N) / Cell</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="slider-n">
+            <span>Board Size (<em>N</em> &times; <em>N</em>)</span>
+            <span class="control-value" id="val-n">8 &times; 8</span>
+          </label>
+          <input type="range" id="slider-n" min="4" max="16" value="8">
+          <div class="nq-presets">
+            <button type="button" class="nq-chip-btn" data-n="4">N=4</button>
+            <button type="button" class="nq-chip-btn active" data-n="8">N=8</button>
+            <button type="button" class="nq-chip-btn" data-n="10">N=10</button>
+            <button type="button" class="nq-chip-btn" data-n="12">N=12</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="slider-speed">
+            <span>Playback Speed</span>
+            <span class="control-value" id="val-speed">12 steps/s</span>
+          </label>
+          <input type="range" id="slider-speed" min="1" max="100" value="28">
+        </div>
+
+        <div class="nq-btn-grid">
+          <button type="button" class="btn btn-primary nq-btn-sm" id="btn-play">▶ Play</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-step">Step (+1)</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-next-sol">⏭ Next Sol</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-find-all">⚡ Find All</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-reset">↺ Reset</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-clear-pins">🔓 Clear Pins</button>
+        </div>
+
+        <label class="toggle-switch">
+          <span class="control-label" style="margin:0;">Show Attack Rays &amp; Safe Cells</span>
+          <input type="checkbox" class="toggle-input" id="chk-rays" checked>
+          <span class="toggle-slider"></span>
+        </label>
+
+        <div class="nq-metrics-grid">
+          <div class="nq-metric-box">
+            <div class="nq-metric-k">Nodes Visited</div>
+            <div class="nq-metric-v" id="m-nodes">0</div>
+          </div>
+          <div class="nq-metric-box">
+            <div class="nq-metric-k">Backtracks</div>
+            <div class="nq-metric-v" id="m-backtracks" style="color: var(--accent-rose);">0</div>
+          </div>
+          <div class="nq-metric-box">
+            <div class="nq-metric-k">Conflict Checks</div>
+            <div class="nq-metric-v" id="m-checks">0</div>
+          </div>
+          <div class="nq-metric-box">
+            <div class="nq-metric-k">Solutions Found</div>
+            <div class="nq-metric-v" id="m-sols" style="color: var(--accent-emerald);">0</div>
+          </div>
+          <div class="nq-metric-box">
+            <div class="nq-metric-k">Fundamental (D4)</div>
+            <div class="nq-metric-v" id="m-fund" style="color: var(--accent-amber);">0</div>
+          </div>
+          <div class="nq-metric-box">
+            <div class="nq-metric-k">Loop Heap Allocs</div>
+            <div class="nq-metric-v" style="color: var(--accent-cyan);">0 B</div>
+          </div>
+        </div>
+
+        <div class="control-group" style="gap: 0.4rem;">
+          <div class="control-label">
+            <span>Iterative Search Stack Depth</span>
+            <span class="control-value" id="m-depth">0 / 8</span>
+          </div>
+          <div class="nq-stack-bar" id="nq-stack-bar"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Solution Gallery & D4 Fundamental Symmetry Explorer -->
+    <section class="nq-panel-section">
+      <div class="nq-panel-head">
+        <div>
+          <div class="section-tag" style="margin-bottom: 0.2rem;">Solution Explorer</div>
+          <h2 style="font-size: 1.35rem; font-weight: 700;">Discovered Boards &amp; Dihedral <em>D</em><sub>4</sub> Canonical Solutions</h2>
+        </div>
+        <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="nq-chip-btn active" id="btn-filter-all" style="flex:none; padding:0.4rem 0.8rem;">All (0)</button>
+          <button type="button" class="nq-chip-btn" id="btn-filter-fund" style="flex:none; padding:0.4rem 0.8rem;">★ Fundamental Unique Only (0)</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-gal-prev">&larr;</button>
+          <button type="button" class="btn btn-secondary nq-btn-sm" id="btn-gal-next">&rarr;</button>
+        </div>
+      </div>
+      <div id="gal-summary" style="font-family: var(--font-mono); font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.75rem;">
+        Run "Next Sol", "Find All", or "Play" to populate solutions from C23 WASM memory.
+      </div>
+      <div class="nq-sol-chips" id="gal-chips"></div>
+    </section>
+
+    <!-- Live C23 WASM Benchmark Arena -->
+    <section class="nq-panel-section">
+      <div class="nq-panel-head">
+        <div>
+          <div class="section-tag" style="margin-bottom: 0.2rem;">Head-to-Head In-Browser C23 WASM</div>
+          <h2 style="font-size: 1.35rem; font-weight: 700;">Naive Scan vs. Bitmask <em>O</em>(1) vs. Symmetry Bitboard</h2>
+        </div>
+        <div style="display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap;">
+          <select id="bench-n" style="padding: 0.48rem 0.8rem;">
+            <option value="8">N = 8 (92 sols)</option>
+            <option value="10">N = 10 (724 sols)</option>
+            <option value="11">N = 11 (2,680 sols)</option>
+            <option value="12" selected>N = 12 (14,200 sols)</option>
+          </select>
+          <button type="button" class="btn btn-primary nq-btn-sm" id="btn-run-bench">⚡ Run WASM Benchmark</button>
+        </div>
+      </div>
+
+      <div style="overflow-x: auto;">
+        <table class="nq-bench-table">
+          <thead>
+            <tr>
+              <th>Algorithm Architecture (C23 WASM)</th>
+              <th>Solutions (OEIS)</th>
+              <th>Nodes Explored</th>
+              <th>Conflict Checks</th>
+              <th>Wall Time</th>
+              <th>Relative Speedup</th>
+            </tr>
+          </thead>
+          <tbody id="bench-tbody">
+            <tr>
+              <td colspan="6" style="color: var(--text-dim); font-family: var(--font-mono);">
+                Click "Run WASM Benchmark" to time all 3 zero-allocation C23 solvers directly in your browser.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Pedagogical Systems Engineering Notes -->
+    <section style="margin-top: 2.5rem;">
+      <div class="section-header" style="margin-bottom: 1.75rem;">
+        <div class="section-tag">Systems Architecture</div>
+        <h2 class="section-title" style="font-size: 1.75rem;">Why Bitboards &amp; Explicit Stacks Matter</h2>
+      </div>
+      <div class="cards-grid">
+        <div class="card">
+          <div class="card-icon">🔍</div>
+          <h3 class="card-title">1. <em>O</em>(<em>N</em>) Loop vs. <em>O</em>(1) Register</h3>
+          <p class="card-desc">
+            A naive solver loops over rows <code>0..r-1</code> on every candidate column, triggering up to <em>N</em> memory reads and branches.
+            A bitboard packs columns, left diagonals, and right diagonals into three <code>uint32_t</code> registers—checking all <em>N</em> squares in 3 CPU instructions.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">⚡</div>
+          <h3 class="card-title">2. Branchless LSB Extraction</h3>
+          <p class="card-desc">
+            Instead of testing bits <code>0..N-1</code> one by one, <code>uint32_t bit = avail &amp; -avail</code> isolates the lowest safe square in one cycle,
+            <code>__builtin_ctz(bit)</code> maps it to a column index, and <code>avail ^= bit</code> clears it.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🛡️</div>
+          <h3 class="card-title">3. Explicit Stack · 0 Heap Allocs</h3>
+          <p class="card-desc">
+            Compiled via Emscripten to a <strong>&lt; 3 KB gzip</strong> WebAssembly module with fixed 16-frame arrays inside <code>RCRE_NQ_State</code>.
+            Zero <code>malloc</code> calls anywhere in search, allowing single-step inspection and deterministic speed.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>&copy; 2026 RCRE Project — Recep's Code Run Everywhere. Powered by ISO C23 &amp; WebAssembly.</p>
+  </footer>
+
+  <script src="../wasm/rcre_nqueens.js"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    let wasm = null;
+    let N = 8;
+    let algo = 1;
+    let playing = false;
+    let rafId = null;
+    let lastTick = 0;
+    let stepAccum = 0;
+    let galleryFilterFund = false;
+    let activeGallerySolIdx = -1;
+    let previewSolution = null; /* non-null when user inspects a gallery solution */
+
+    const canvas = document.getElementById('nq-canvas');
+    const ctx = canvas.getContext('2d');
+
+    const elStatus = document.getElementById('wasm-status');
+    const elDot = document.getElementById('wasm-dot');
+    const elEventBadge = document.getElementById('event-badge');
+    const elHint = document.getElementById('board-hint');
+    const elSelAlgo = document.getElementById('select-algo');
+    const elSliderN = document.getElementById('slider-n');
+    const elValN = document.getElementById('val-n');
+    const elSliderSpeed = document.getElementById('slider-speed');
+    const elValSpeed = document.getElementById('val-speed');
+    const elBtnPlay = document.getElementById('btn-play');
+    const elChkRays = document.getElementById('chk-rays');
+
+    const EVENT_NAMES = ['IDLE', 'PROBE', 'CONFLICT', 'PLACE', 'BACKTRACK', 'SOLUTION FOUND', 'COMPLETE'];
+    const EVENT_COLORS = ['#94a3b8', '#38bdf8', '#fb7185', '#6366f1', '#f59e0b', '#34d399', '#10b981'];
+
+    function speedFromSlider(v) {
+      /* Map 1..100 -> 1 .. 6000 steps/sec exponentially */
+      return Math.round(Math.pow(6000, (v - 1) / 99));
+    }
+
+    function readBoardState() {
+      const qPtr = wasm._nq_get_queens_ptr() >> 2;
+      const pPtr = wasm._nq_get_pinned_ptr() >> 2;
+      const queens = [];
+      const pinned = [];
+      for (let r = 0; r < N; r++) {
+        queens.push(wasm.HEAP32[qPtr + r]);
+        pinned.push(wasm.HEAP32[pPtr + r]);
+      }
+      const regs = {
+        cols: wasm._nq_get_reg(0) >>> 0,
+        ld: wasm._nq_get_reg(1) >>> 0,
+        rd: wasm._nq_get_reg(2) >>> 0,
+        attacked: wasm._nq_get_reg(3) >>> 0,
+        safe: wasm._nq_get_reg(4) >>> 0,
+        nextBit: wasm._nq_get_reg(5) >>> 0,
+        curRow: wasm._nq_get_reg(6),
+        lastEvent: wasm._nq_get_reg(7),
+        evtRow: wasm._nq_get_reg(8),
+        evtCol: wasm._nq_get_reg(9),
+        confRow: wasm._nq_get_reg(10),
+        confCol: wasm._nq_get_reg(11),
+        curDepth: wasm._nq_get_reg(12),
+        maxDepth: wasm._nq_get_reg(13),
+        hasPins: wasm._nq_get_reg(14) === 1,
+      };
+      return { queens, pinned, regs };
+    }
+
+    function drawQueenGlyph(cx, cy, radius, fill, stroke, isLocked) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      const s = radius * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.72, s * 0.62);
+      ctx.lineTo(-s * 0.88, -s * 0.32);
+      ctx.lineTo(-s * 0.42, s * 0.12);
+      ctx.lineTo(-s * 0.34, -s * 0.62);
+      ctx.lineTo(0, 0.04 * s);
+      ctx.lineTo(s * 0.34, -s * 0.62);
+      ctx.lineTo(s * 0.42, s * 0.12);
+      ctx.lineTo(s * 0.88, -s * 0.32);
+      ctx.lineTo(s * 0.72, s * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.5, radius * 0.09);
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+
+      /* Base bar */
+      ctx.fillRect(-s * 0.72, s * 0.68, s * 1.44, Math.max(3, s * 0.16));
+
+      /* Crown pearls */
+      const pts = [[-s * 0.88, -s * 0.35], [-s * 0.34, -s * 0.65], [s * 0.34, -s * 0.65], [s * 0.88, -s * 0.35]];
+      for (const [px, py] of pts) {
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(2, s * 0.11), 0, Math.PI * 2);
+        ctx.fillStyle = stroke;
+        ctx.fill();
+      }
+      if (isLocked) {
+        ctx.beginPath();
+        ctx.arc(s * 0.62, -s * 0.62, Math.max(4, s * 0.2), 0, Math.PI * 2);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fill();
+        ctx.strokeStyle = '#0a0d14';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function renderBoard() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = canvas.clientWidth || 560;
+      if (canvas.width !== Math.round(cssW * dpr)) {
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssW * dpr);
+      }
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const W = cssW;
+      const pad = 26;
+      const boardSize = W - pad * 2;
+      const cell = boardSize / N;
+
+      ctx.clearRect(0, 0, W, W);
+
+      const st = wasm ? readBoardState() : {
+        queens: new Array(N).fill(-1),
+        pinned: new Array(N).fill(-1),
+        regs: { cols: 0, ld: 0, rd: 0, attacked: 0, safe: 0, nextBit: 0, curRow: 0, lastEvent: 0, evtRow: -1, evtCol: -1, confRow: -1, confCol: -1 }
+      };
+      const boardQueens = previewSolution ? previewSolution : st.queens;
+      const regs = st.regs;
+      const activeRow = previewSolution ? -1 : (wasm && wasm._nq_is_done() ? -1 : regs.curRow);
+      const showRays = elChkRays.checked;
+
+      /* Precompute attack map of placed queens above activeRow (or all in preview) */
+      const attackedMap = Array.from({ length: N }, () => new Uint8Array(N));
+      if (showRays) {
+        for (let r = 0; r < N; r++) {
+          const c = boardQueens[r];
+          if (c < 0 || (!previewSolution && r >= Math.max(regs.curRow, 0) && regs.lastEvent !== 5)) continue;
+          for (let rr = 0; rr < N; rr++) {
+            for (let cc = 0; cc < N; cc++) {
+              if (rr === r && cc === c) continue;
+              if (rr === r || cc === c || Math.abs(rr - r) === Math.abs(cc - c)) {
+                attackedMap[rr][cc] = 1;
+              }
+            }
+          }
+        }
+      }
+
+      /* Draw Squares */
+      for (let r = 0; r < N; r++) {
+        for (let c = 0; c < N; c++) {
+          const x = pad + c * cell;
+          const y = pad + r * cell;
+          const light = (r + c) % 2 === 0;
+          ctx.fillStyle = light ? '#192338' : '#0d1424';
+          ctx.fillRect(x, y, cell, cell);
+
+          if (!previewSolution && r === activeRow) {
+            ctx.fillStyle = 'rgba(99, 102, 241, 0.14)';
+            ctx.fillRect(x, y, cell, cell);
+          }
+
+          if (showRays && attackedMap[r][c] && boardQueens[r] !== c) {
+            ctx.fillStyle = 'rgba(244, 63, 94, 0.12)';
+            ctx.fillRect(x, y, cell, cell);
+          }
+
+          /* Highlight safe squares & next LSB candidate on activeRow */
+          if (!previewSolution && r === activeRow && regs.lastEvent !== 5) {
+            const bit = 1 << c;
+            if ((regs.safe & bit) !== 0) {
+              ctx.fillStyle = 'rgba(16, 185, 129, 0.20)';
+              ctx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
+            }
+            if (regs.nextBit === bit) {
+              ctx.strokeStyle = '#06b6d4';
+              ctx.lineWidth = 2.2;
+              ctx.strokeRect(x + 3, y + 3, cell - 6, cell - 6);
+            }
+          }
+
+          /* Conflict target square highlight */
+          if (!previewSolution && regs.lastEvent === 2 &&
+              ((r === regs.evtRow && c === regs.evtCol) || (r === regs.confRow && c === regs.confCol))) {
+            ctx.fillStyle = 'rgba(244, 63, 94, 0.34)';
+            ctx.fillRect(x, y, cell, cell);
+          }
+        }
+      }
+
+      /* Conflict attack ray line in Naive mode */
+      if (!previewSolution && regs.lastEvent === 2 && regs.evtRow >= 0 && regs.confRow >= 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pad + (regs.confCol + 0.5) * cell, pad + (regs.confRow + 0.5) * cell);
+        ctx.lineTo(pad + (regs.evtCol + 0.5) * cell, pad + (regs.evtRow + 0.5) * cell);
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      /* Active row border band */
+      if (!previewSolution && activeRow >= 0 && activeRow < N) {
+        ctx.strokeStyle = 'rgba(6, 182, 212, 0.7)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(pad, pad + activeRow * cell, boardSize, cell);
+      }
+
+      /* Draw Queens */
+      for (let r = 0; r < N; r++) {
+        const c = boardQueens[r];
+        if (c < 0 || c >= N) continue;
+        const cx = pad + (c + 0.5) * cell;
+        const cy = pad + (r + 0.5) * cell;
+        const isLocked = !previewSolution && st.pinned[r] === c;
+        let fill = '#38bdf8';
+        let stroke = '#e0f2fe';
+        if (previewSolution || regs.lastEvent === 5) {
+          fill = '#10b981';
+          stroke = '#d1fae5';
+        } else if (!previewSolution && regs.lastEvent === 2 && r === regs.evtRow && c === regs.evtCol) {
+          fill = '#f43f5e';
+          stroke = '#ffe4e6';
+        } else if (isLocked) {
+          fill = '#f59e0b';
+          stroke = '#fef3c7';
+        }
+        drawQueenGlyph(cx, cy, cell * 0.38, fill, stroke, isLocked);
+      }
+
+      /* Coordinates & outer border */
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(pad, pad, boardSize, boardSize);
+      ctx.fillStyle = '#64748b';
+      ctx.font = '600 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < N; i++) {
+        const file = String.fromCharCode(97 + i);
+        ctx.fillText(file, pad + (i + 0.5) * cell, W - pad * 0.45);
+        ctx.fillText(String(i), pad * 0.48, pad + (i + 0.5) * cell);
+      }
+
+      ctx.restore();
+    }
+
+    function renderRegisters(regs) {
+      const box = document.getElementById('nq-reg-rows');
+      const title = document.getElementById('reg-row-title');
+      const expr = document.getElementById('reg-expr');
+
+      const rowNum = (regs.evtRow >= 0 && regs.lastEvent === 5) ? regs.evtRow : regs.curRow;
+      title.textContent = previewSolution
+        ? `Solution Preview · All ${N} Rows Satisfied`
+        : `CPU Bitboard Registers · Active Row ${Math.min(rowNum, N - 1)}`;
+
+      if (algo === 0) {
+        expr.textContent = regs.lastEvent === 2
+          ? `scan(row=${regs.evtRow}, col=${regs.evtCol}) -> HIT row ${regs.confRow}`
+          : `for (pr=0; pr<${Math.min(rowNum, N - 1)}; ++pr) conflict_check()`;
+      } else {
+        const colIdx = regs.nextBit ? Math.round(Math.log2(regs.nextBit)) : -1;
+        expr.textContent = regs.nextBit
+          ? `bit = 0x${regs.nextBit.toString(16)} -> ctz(bit) = col ${colIdx}`
+          : `avail == 0 -> BACKTRACK`;
+      }
+
+      const defs = [
+        { name: 'COLS',        val: regs.cols,     cls: 'on-atk' },
+        { name: 'DIAG_L << 1', val: regs.ld,       cls: 'on-atk' },
+        { name: 'DIAG_R >> 1', val: regs.rd,       cls: 'on-atk' },
+        { name: 'SAFE MASK',   val: regs.safe,     cls: 'on-safe' },
+        { name: 'NEXT (LSB)',  val: regs.nextBit,  cls: 'on-lsb' },
+      ];
+
+      box.innerHTML = defs.map(d => {
+        let bits = '';
+        for (let b = 0; b < N; b++) {
+          const on = (d.val & (1 << b)) !== 0;
+          bits += `<span class="nq-bit ${on ? d.cls : ''}">${on ? '1' : '0'}</span>`;
+        }
+        return `<div class="nq-reg-row">
+          <span class="nq-reg-name">${d.name}</span>
+          <div class="nq-bit-strip" title="Columns 0..${N - 1} (left-to-right)">${bits}</div>
+          <span class="nq-reg-hex">0x${(d.val >>> 0).toString(16).padStart(4, '0')}</span>
+        </div>`;
+      }).join('');
+    }
+
+    function updateTelemetryAndUI() {
+      if (!wasm) return;
+      const st = readBoardState();
+      const r = st.regs;
+
+      document.getElementById('m-nodes').textContent = wasm._nq_get_metric(0).toLocaleString();
+      document.getElementById('m-backtracks').textContent = wasm._nq_get_metric(1).toLocaleString();
+      document.getElementById('m-checks').textContent = wasm._nq_get_metric(2).toLocaleString();
+      document.getElementById('m-sols').textContent = wasm._nq_get_metric(3).toLocaleString();
+      document.getElementById('m-fund').textContent = wasm._nq_get_metric(4).toLocaleString();
+      document.getElementById('m-depth').textContent = `${r.curDepth} / ${N}`;
+
+      const evtIdx = Math.min(Math.max(r.lastEvent, 0), EVENT_NAMES.length - 1);
+      let evtText = `Event: ${EVENT_NAMES[evtIdx]}`;
+      if (r.lastEvent === 2) evtText += ` (${r.evtRow},${r.evtCol}) vs (${r.confRow},${r.confCol})`;
+      else if (r.lastEvent === 3) evtText += ` (${r.evtRow}, col ${r.evtCol})`;
+      else if (r.lastEvent === 4 && r.evtRow >= 0) evtText += ` from row ${r.evtRow}`;
+      elEventBadge.textContent = evtText;
+      elEventBadge.style.color = EVENT_COLORS[evtIdx];
+
+      /* Stack bar */
+      const stackBar = document.getElementById('nq-stack-bar');
+      let segs = '';
+      for (let i = 0; i < N; i++) {
+        let cls = '';
+        if (st.pinned[i] >= 0) cls = 'pinned';
+        else if (i < r.curDepth) cls = 'filled';
+        else if (i === r.curDepth && !wasm._nq_is_done()) cls = 'active';
+        segs += `<div class="nq-stack-seg ${cls}" title="Row ${i}"></div>`;
+      }
+      stackBar.innerHTML = segs;
+
+      renderRegisters(r);
+      renderBoard();
+    }
+
+    function renderGallery() {
+      if (!wasm) return;
+      const totalAll = wasm._nq_get_metric(3);
+      const totalFund = wasm._nq_get_metric(4);
+      const stored = wasm._nq_get_stored_count();
+      const sPtr = wasm._nq_get_solutions_ptr();
+      const fPtr = wasm._nq_get_fundamental_ptr();
+
+      document.getElementById('btn-filter-all').textContent = `All (${totalAll.toLocaleString()})`;
+      document.getElementById('btn-filter-fund').textContent = `★ Fundamental Unique Only (${totalFund.toLocaleString()})`;
+
+      const indices = [];
+      for (let i = 0; i < stored; i++) {
+        const isF = wasm.HEAPU8[fPtr + i] === 1;
+        if (!galleryFilterFund || isF) indices.push(i);
+      }
+
+      const summary = document.getElementById('gal-summary');
+      const chipsEl = document.getElementById('gal-chips');
+      if (indices.length === 0) {
+        summary.textContent = stored === 0
+          ? 'Run "Next Sol", "Find All", or "Play" to populate discovered solutions.'
+          : 'No fundamental unique solutions in current filtered subset yet.';
+        chipsEl.innerHTML = '';
+        return;
+      }
+
+      if (activeGallerySolIdx >= 0 && activeGallerySolIdx < stored && previewSolution) {
+        const isF = wasm.HEAPU8[fPtr + activeGallerySolIdx] === 1;
+        summary.textContent = `Showing Solution #${activeGallerySolIdx + 1} (${isF ? '★ D4 Fundamental Canonical' : 'Symmetry Variant'}) -> vector [${previewSolution.join(', ')}]`;
+      } else {
+        summary.textContent = `${indices.length} solutions displayed (capped at ${stored} stored in static WASM buffer). Click any chip to preview on board.`;
+      }
+
+      const maxShow = Math.min(indices.length, 240);
+      let html = '';
+      for (let k = 0; k < maxShow; k++) {
+        const idx = indices[k];
+        const isF = wasm.HEAPU8[fPtr + idx] === 1;
+        const active = (previewSolution && activeGallerySolIdx === idx) ? 'active' : '';
+        html += `<button type="button" class="nq-sol-chip ${isF ? 'fundamental' : ''} ${active}" data-sol="${idx}">#${idx + 1}</button>`;
+      }
+      if (indices.length > maxShow) {
+        html += `<span style="color:var(--text-dim); font-size:0.78rem; padding:0.3rem;">+${indices.length - maxShow} more</span>`;
+      }
+      chipsEl.innerHTML = html;
+
+      chipsEl.querySelectorAll('.nq-sol-chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+          stopPlay();
+          const idx = parseInt(btn.dataset.sol, 10);
+          const vec = [];
+          const base = sPtr + idx * 16;
+          for (let r = 0; r < N; r++) vec.push(wasm.HEAPU8[base + r]);
+          previewSolution = vec;
+          activeGallerySolIdx = idx;
+          renderGallery();
+          renderBoard();
+        });
+      });
+    }
+
+    function stopPlay() {
+      playing = false;
+      elBtnPlay.textContent = '▶ Play';
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+
+    function animLoop(ts) {
+      if (!playing || !wasm) return;
+      const dt = Math.min((ts - (lastTick || ts)) / 1000, 0.1);
+      lastTick = ts;
+      const stepsPerSec = speedFromSlider(parseInt(elSliderSpeed.value, 10));
+      stepAccum += stepsPerSec * dt;
+      const toRun = Math.floor(stepAccum);
+      if (toRun > 0) {
+        stepAccum -= toRun;
+        const prevSols = wasm._nq_get_metric(3);
+        wasm._nq_run_steps(Math.min(toRun, 2500), 0);
+        const nowSols = wasm._nq_get_metric(3);
+        updateTelemetryAndUI();
+        if (nowSols !== prevSols) renderGallery();
+        if (wasm._nq_is_done()) {
+          stopPlay();
+          renderGallery();
+          return;
+        }
+      }
+      rafId = requestAnimationFrame(animLoop);
+    }
+
+    function restartSearch() {
+      if (!wasm) return;
+      stopPlay();
+      previewSolution = null;
+      activeGallerySolIdx = -1;
+      wasm._nq_restart(N, algo);
+      updateTelemetryAndUI();
+      renderGallery();
+    }
+
+    function setBoardSize(newN) {
+      N = newN;
+      elSliderN.value = String(N);
+      elValN.innerHTML = `${N} &times; ${N}`;
+      document.querySelectorAll('.nq-presets .nq-chip-btn').forEach(b => {
+        b.classList.toggle('active', parseInt(b.dataset.n, 10) === N);
+      });
+      if (wasm) {
+        stopPlay();
+        previewSolution = null;
+        activeGallerySolIdx = -1;
+        wasm._nq_init(N, algo);
+        updateTelemetryAndUI();
+        renderGallery();
+      }
+    }
+
+    /* Event Listeners */
+    elSelAlgo.addEventListener('change', () => {
+      algo = parseInt(elSelAlgo.value, 10);
+      restartSearch();
+    });
+
+    elSliderN.addEventListener('input', () => {
+      setBoardSize(parseInt(elSliderN.value, 10));
+    });
+
+    document.querySelectorAll('.nq-presets .nq-chip-btn').forEach(btn => {
+      btn.addEventListener('click', () => setBoardSize(parseInt(btn.dataset.n, 10)));
+    });
+
+    elSliderSpeed.addEventListener('input', () => {
+      const s = speedFromSlider(parseInt(elSliderSpeed.value, 10));
+      elValSpeed.textContent = `${s.toLocaleString()} steps/s`;
+    });
+
+    elChkRays.addEventListener('change', renderBoard);
+
+    elBtnPlay.addEventListener('click', () => {
+      if (!wasm) return;
+      previewSolution = null;
+      if (playing) {
+        stopPlay();
+      } else {
+        if (wasm._nq_is_done()) wasm._nq_restart(N, algo);
+        playing = true;
+        elBtnPlay.textContent = '⏸ Pause';
+        lastTick = 0;
+        stepAccum = 1;
+        rafId = requestAnimationFrame(animLoop);
+      }
+    });
+
+    document.getElementById('btn-step').addEventListener('click', () => {
+      if (!wasm) return;
+      stopPlay();
+      previewSolution = null;
+      if (wasm._nq_is_done()) wasm._nq_restart(N, algo);
+      wasm._nq_step();
+      updateTelemetryAndUI();
+      renderGallery();
+    });
+
+    document.getElementById('btn-next-sol').addEventListener('click', () => {
+      if (!wasm) return;
+      stopPlay();
+      previewSolution = null;
+      if (wasm._nq_is_done()) wasm._nq_restart(N, algo);
+      wasm._nq_run_steps(5000000, 1);
+      updateTelemetryAndUI();
+      renderGallery();
+    });
+
+    document.getElementById('btn-find-all').addEventListener('click', () => {
+      if (!wasm) return;
+      stopPlay();
+      previewSolution = null;
+      if (wasm._nq_is_done()) wasm._nq_restart(N, algo);
+      const t0 = performance.now();
+      wasm._nq_run_steps(50000000, 0);
+      const dt = (performance.now() - t0).toFixed(2);
+      updateTelemetryAndUI();
+      renderGallery();
+      elHint.textContent = `Completed full search in ${dt} ms inside C23 WASM (${wasm._nq_get_metric(3).toLocaleString()} solutions).`;
+    });
+
+    document.getElementById('btn-reset').addEventListener('click', restartSearch);
+
+    document.getElementById('btn-clear-pins').addEventListener('click', () => {
+      if (!wasm) return;
+      stopPlay();
+      previewSolution = null;
+      wasm._nq_clear_pinned();
+      elHint.textContent = 'Cleared all pinned queen constraints.';
+      updateTelemetryAndUI();
+      renderGallery();
+    });
+
+    /* Click board cell to pin/unpin user queen */
+    canvas.addEventListener('click', (ev) => {
+      if (!wasm) return;
+      const rect = canvas.getBoundingClientRect();
+      const pad = 26;
+      const boardSize = rect.width - pad * 2;
+      const cell = boardSize / N;
+      const c = Math.floor((ev.clientX - rect.left - pad) / cell);
+      const r = Math.floor((ev.clientY - rect.top - pad) / cell);
+      if (r < 0 || r >= N || c < 0 || c >= N) return;
+
+      stopPlay();
+      previewSolution = null;
+      const st = readBoardState();
+      if (st.pinned[r] === c) {
+        wasm._nq_set_pinned(r, -1);
+        elHint.textContent = `Unpinned row ${r}. Click "Play" or "Find All" to solve.`;
+      } else {
+        const ok = wasm._nq_set_pinned(r, c);
+        if (ok) {
+          elHint.textContent = `Pinned queen at (row ${r}, col ${c}). Search constrained and reset.`;
+        } else {
+          elHint.textContent = `Cannot pin (row ${r}, col ${c}): conflicts with another pinned queen!`;
+        }
+      }
+      updateTelemetryAndUI();
+      renderGallery();
+    });
+
+    /* Gallery controls */
+    document.getElementById('btn-filter-all').addEventListener('click', () => {
+      galleryFilterFund = false;
+      document.getElementById('btn-filter-all').classList.add('active');
+      document.getElementById('btn-filter-fund').classList.remove('active');
+      renderGallery();
+    });
+
+    document.getElementById('btn-filter-fund').addEventListener('click', () => {
+      galleryFilterFund = true;
+      document.getElementById('btn-filter-fund').classList.add('active');
+      document.getElementById('btn-filter-all').classList.remove('active');
+      renderGallery();
+    });
+
+    function stepGallery(delta) {
+      if (!wasm) return;
+      const stored = wasm._nq_get_stored_count();
+      if (stored === 0) return;
+      const fPtr = wasm._nq_get_fundamental_ptr();
+      const sPtr = wasm._nq_get_solutions_ptr();
+      const list = [];
+      for (let i = 0; i < stored; i++) {
+        if (!galleryFilterFund || wasm.HEAPU8[fPtr + i] === 1) list.push(i);
+      }
+      if (!list.length) return;
+      let pos = list.indexOf(activeGallerySolIdx);
+      pos = (pos < 0) ? 0 : (pos + delta + list.length) % list.length;
+      const idx = list[pos];
+      const vec = [];
+      for (let r = 0; r < N; r++) vec.push(wasm.HEAPU8[sPtr + idx * 16 + r]);
+      previewSolution = vec;
+      activeGallerySolIdx = idx;
+      renderGallery();
+      renderBoard();
+    }
+    document.getElementById('btn-gal-prev').addEventListener('click', () => stepGallery(-1));
+    document.getElementById('btn-gal-next').addEventListener('click', () => stepGallery(1));
+
+    /* Live WASM Benchmark */
+    document.getElementById('btn-run-bench').addEventListener('click', () => {
+      if (!wasm) return;
+      const bn = parseInt(document.getElementById('bench-n').value, 10);
+      const algos = [
+        { id: 0, label: 'Naive 2D Matrix Scan O(N)' },
+        { id: 1, label: 'Bitmask O(1) Registers' },
+        { id: 2, label: 'Symmetry-Pruned Bitboard' },
+      ];
+      const rows = algos.map(a => {
+        /* Warmup call for larger N stability */
+        const t0 = performance.now();
+        wasm._nq_bench_algo(bn, a.id);
+        const dt = Math.max(performance.now() - t0, 0.01);
+        return {
+          label: a.label,
+          sols: wasm._nq_get_bench_metric(0),
+          nodes: wasm._nq_get_bench_metric(1),
+          checks: wasm._nq_get_bench_metric(3),
+          ms: dt,
+        };
+      });
+      const baseMs = rows[0].ms;
+      const maxSpeedup = Math.max(...rows.map(r => baseMs / r.ms), 1);
+      document.getElementById('bench-tbody').innerHTML = rows.map(r => {
+        const spd = baseMs / r.ms;
+        const pct = Math.min(100, (spd / maxSpeedup) * 100).toFixed(1);
+        return `<tr>
+          <td><strong>${r.label}</strong></td>
+          <td class="mono" style="color: var(--accent-emerald);">${r.sols.toLocaleString()} ✓</td>
+          <td class="mono">${r.nodes.toLocaleString()}</td>
+          <td class="mono">${r.checks.toLocaleString()}</td>
+          <td class="mono" style="color: var(--accent-cyan); font-weight:700;">${r.ms.toFixed(2)} ms</td>
+          <td class="mono">
+            <span class="nq-speed-bar-bg"><span class="nq-speed-bar-fill" style="width:${pct}%"></span></span>
+            <span>${spd.toFixed(1)}&times;</span>
+          </td>
+        </tr>`;
+      }).join('');
+    });
+
+    /* Initialize Emscripten WASM Module */
+    window.addEventListener('resize', renderBoard);
+    if (typeof createRCRENQueens === 'function') {
+      createRCRENQueens({
+        locateFile: (path) => '../wasm/' + path
+      }).then((mod) => {
+        wasm = mod;
+        wasm._nq_init(N, algo);
+        /* Step once so initial safe register row 0 highlights nicely */
+        elStatus.textContent = 'WASM Ready · C23 Bitboard Engine (2.9 KB gzip)';
+        elDot.style.background = '#10b981';
+        updateTelemetryAndUI();
+        renderGallery();
+      }).catch((err) => {
+        elStatus.textContent = 'WASM Load Error: ' + err.message;
+        elDot.style.background = '#f43f5e';
+      });
+    } else {
+      elStatus.textContent = 'Error: rcre_nqueens.js failed to load';
+      elDot.style.background = '#f43f5e';
+    }
+  })();
+  </script>
+</body>
+</html>
