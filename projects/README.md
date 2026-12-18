@@ -25,7 +25,7 @@ Unlike the unit benchmarks in `examples/`, each project here is a fully function
 | **`rcre-gen-studio`** | [`rcre_gen_studio/`](rcre_gen_studio/) | End-to-end generative & vision AI studio (ConvAE, ConvVAE, Diffusion Tiny U-Net, ViT, DiT) | Tensor Tape Autograd, Reparameterization, DDPM/DDIM, Batched MHSA, AdaLN-Zero, PNG/SafeTensors |
 | **`rcre-server-bench`** | [`rcre_server_vs_go_benchmark/`](rcre_server_vs_go_benchmark/) | High-performance C23 HTTP/1.1 kqueue reactor vs Go 1.27 web server benchmark | Zero-malloc SPSC kqueue reactor, BM25 Index, GBDT Inference, Arena Allocator |
 | **`rcre-cam-stream`** | [`rcre_cam_stream/`](rcre_cam_stream/) | Zero-copy camera stream & live studio with GPU shaders & lock-free SPSC ring buffer | SPSC Atomic Ring, AVFoundation/V4L2 HAL, OpenGL 3.3 Fragment Filters, Snapshot Codec |
-| **`rcre-cv-ops`** | [`rcre_cv_ops/`](rcre_cv_ops/) | **[TODO / Planned]** Turnkey Image & Computer Vision CLI (absorbing retired `rcvc` ops) | Continuous GM Resizing (16 Filters), Convolutions, Colorimetry, e-Means Palette, Sixel/Kitty Display |
+| **`rcre-magick`** | [`rcre-magick/`](rcre-magick/) | Zero-dependency C23 GraphicsMagick-class image engine, CLI, strip-streaming DAG & 55.3 KB WASM SIMD128 studio | RGBA-in-Register NEON/WASM SIMD, 16 GM Filters, Separable Blur, Strip Streaming, e-Means Palette, EXIF, QR, Sixel/Kitty |
 
 ---
 
@@ -474,19 +474,21 @@ For full documentation and control shortcuts, see [`projects/rcre_cam_stream/REA
 
 ---
 
-## 16. `rcre-cv-ops` (Turnkey Image & Computer Vision CLI) — [TODO / Planned]
+## 16. `rcre-magick` (Zero-Dependency C23 Image Engine, CLI & WASM Studio)
 
-A dedicated, lightweight, zero-dependency C23 command-line utility designed to provide turnkey CLI access to the full computer vision operation suite originally developed and validated in the retired `rcvc` project.
+A full, production-grade GraphicsMagick-class image engine built natively on **RCRE v2.7.0** — replacing the archived `rcvc` codebase with a 64-byte-aligned RGBA `float32` internal pipeline, hardware-specialized SIMD128 kernels, true separable Gaussian blur (zero `RotateImage` transpositions), fused strip-streaming DAG execution, opt-in native codecs (`libpng`/`libjpeg`/`libtiff`/`libwebp`), and a **55.3 KB gzipped WebAssembly SIMD128 browser studio**.
 
-### Key Objectives & Roadmap
-* **Turnkey Image Processing CLI**: Intuitive command-line interface for common image operations:
-  ```bash
-  rcre-cv-ops input.png -resize 800x600 -filter lanczos -blur 2.0 -modulate 110,120,0 -o output.png
-  ```
-* **Continuous Subpixel Resampling**: Full exposure of `rcre_cv_resize_gm` with its 16 GraphicsMagick-exact windowed filter kernels (`Point`, `Box`, `Triangle`, `Hermite`, `Hanning`, `Hamming`, `Blackman`, `Gaussian`, `Quadratic`, `Cubic`, `Catrom`, `Mitchell`, `Lanczos`, `Bessel`, `Sinc`).
-* **Palette Quantization**: Mini-batch e-means clustering quantization (`rcre-cv-ops -palette 256`) generating optimal discrete color palettes.
-* **In-Terminal Previews**: Native terminal display protocols (Sixel and Kitty graphics protocols) for instant visual feedback over SSH and terminal emulators.
-* **Zero-Heap Arena Execution**: All image pipelines execute strictly within caller-allocated scratchpad memory arenas (`RCRE_Arena`).
+### Quick Start
+```bash
+make project_magick_build     # Zero-dependency native CLI (bin/rcre-magick)
+make project_magick_delegates # With +libpng +libjpeg +libtiff +libwebp (bin/rcre-magick-full)
+make project_magick_test      # 11/11 unit tests + 8/8 GM 1.3.x conformance PSNR gates
+make project_magick_san       # ASan + UBSan clean (0 leaks, 0 UB)
+make project_magick_bench     # 4K in-process kernel + streaming vs eager benchmark
+make project_magick_wasm      # Build web/rcre_magick.wasm (55.3 KB gzip)
+```
+
+For full architecture diagrams, copy-pasteable recipes, measured benchmarks, and the interactive browser studio guide, see [**`rcre-magick-guideline.md`**](../rcre-magick-guideline.md) and [`projects/rcre-magick/README.md`](rcre-magick/README.md).
 
 
 

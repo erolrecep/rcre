@@ -50,6 +50,7 @@
 * **Drop-in Single-Header Release**: Amalgamated into a single portable header file [`dist/rcre.h`](dist/rcre.h) (**1,964.9 KB**, **52,666 lines**).
 * **Native Hardware Profiling & Telemetry (`rcre_prof`)**: Microsecond-accurate cycle tracing (< 7 ns overhead per scope) on ARM64 (`cntvct_el0`) and x86 (`rdtsc`), tracking dual-layer RAM (Arena watermarks vs OS RSS), CPU time, engine storage I/O, and zero-dependency Chrome Tracing/Perfetto JSON and standalone HTML exports. See [**rcre_profiling.md**](rcre_profiling.md).
 * **Interactive Educational Visualizers**: Three.js 3D tensor stride visualizers, cache hierarchy simulators, and live in-browser webcam playgrounds in [`web/`](web/).
+* **RCRE-Magick Image Engine, CLI & Browser Studio ([`rcre-magick-guideline.md`](rcre-magick-guideline.md))**: Zero-dependency ISO C23 GraphicsMagick-class image processor (`projects/rcre-magick/`) featuring RGBA-in-register NEON/AVX2/WASM SIMD128 kernels, all 16 GM-exact continuous resamplers (51.5–99.99 dB PSNR), true separable H→V Gaussian blur, fused strip-streaming DAG execution (**6.33 MB** per-worker scratch vs **253.12 MB** eager peak on 4K), `e-means` palette quantization, EXIF, ISO QR codes, Sixel/Kitty terminal preview, opt-in `libpng`/`libjpeg`/`libtiff`/`libwebp` delegates, and a **55.3 KB gzip** WebAssembly SIMD128 studio.
 
 ---
 

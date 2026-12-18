@@ -48,7 +48,7 @@
 #define EM_MIN_SLAB_ROWS     64               /* don't split chunks below this     */
 #define EM_MAX_EPOCHS        16               /* fixed recipe array                 */
 #define EM_MAX_T             16.0f            /* nepochs cap (16 whole passes)      */
-#define EM_MAX_N             ((size_t)1 << 32)/* uint32 permutation cap             */
+#define EM_MAX_N             ((uint64_t)1ULL << 32)/* uint32 permutation cap          */
 
 /* ========================================================================= */
 /* State                                                                     */

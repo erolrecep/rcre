@@ -1197,3 +1197,29 @@ nqueens-test:
 
 nqueens-wasm:
 	bash scripts/build_wasm_nqueens.sh
+
+# ==============================================================================
+# RCRE-Magick: Zero-Dependency C23 Image Engine, CLI & WASM Studio
+# ==============================================================================
+.PHONY: project_magick_build project_magick_delegates project_magick_test project_magick_san project_magick_bench project_magick_wasm project_magick_clean
+
+project_magick_build: $(LIB)
+	$(MAKE) -C projects/rcre-magick all
+
+project_magick_delegates: $(LIB)
+	$(MAKE) -C projects/rcre-magick delegates
+
+project_magick_test: $(LIB)
+	$(MAKE) -C projects/rcre-magick test
+
+project_magick_san: $(LIB)
+	$(MAKE) -C projects/rcre-magick san
+
+project_magick_bench: $(LIB)
+	$(MAKE) -C projects/rcre-magick bench
+
+project_magick_wasm:
+	$(MAKE) -C projects/rcre-magick wasm
+
+project_magick_clean:
+	$(MAKE) -C projects/rcre-magick clean

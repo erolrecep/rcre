@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RCRE-Magick Studio — C23 + WASM SIMD128 Image Engine</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #121722; --panel2: #171e2c; --border: #253046;
+    --text: #e6edf7; --muted: #8b9bb4; --accent: #38bdf8; --accent2: #818cf8;
+    --ok: #34d399; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px 24px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; background: linear-gradient(90deg, #0f1522, #12192b); }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+  .badge { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
+  .badge.ok { background: rgba(52,211,153,0.14); color: var(--ok); border-color: rgba(52,211,153,0.35); }
+  .layout { display: grid; grid-template-columns: 330px 1fr; flex: 1; min-height: 0; }
+  aside { background: var(--panel); border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+  .card h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }
+  label { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); }
+  label span.val { color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  select, input[type="text"], input[type="number"] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .btn-row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  button { background: #1e293b; color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-size: 12px; font-weight: 500; cursor: pointer; transition: 0.12s; }
+  button:hover { border-color: var(--accent); background: #24334a; }
+  button.primary { background: linear-gradient(135deg, #0284c7, #4f46e5); border-color: transparent; color: #fff; }
+  button.primary:hover { filter: brightness(1.1); }
+  main { display: flex; flex-direction: column; min-width: 0; }
+  .toolbar { padding: 10px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); background: #0e131d; }
+  .metrics { display: flex; gap: 16px; font-variant-numeric: tabular-nums; }
+  .metrics strong { color: var(--text); }
+  .stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px; position: relative; overflow: hidden; background: radial-gradient(circle at center, #141b29 0%, #0a0d13 100%); }
+  .compare-wrap { position: relative; max-width: 100%; max-height: 74vh; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.55); background: #080a0f; }
+  .compare-wrap canvas { display: block; max-width: 100%; max-height: 74vh; width: auto; height: auto; }
+  #origCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; clip-path: inset(0 50% 0 0); }
+  .drop-hint { font-size: 11px; color: var(--muted); text-align: center; }
+  .split-ctrl { display: flex; align-items: center; gap: 8px; min-width: 190px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } aside { max-height: 46vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>RCRE-Magick Studio <span class="badge">C23 + WASM SIMD128</span> <span id="simdBadge" class="badge ok">Loading…</span></h1>
+  <div style="display:flex; gap:8px; align-items:center;">
+    <button id="btnSample">Load Zone-Plate Sample</button>
+    <label style="cursor:pointer; margin:0;"><button type="button" id="btnUpload">Upload Image</button><input id="fileInput" type="file" accept="image/*" hidden></label>
+    <button id="btnReset">Reset</button>
+    <button class="primary" id="btnDownload">Download PNG</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="card">
+      <h3>Fused Strip-Stream Pipeline</h3>
+      <label>Brightness % <span class="val" id="vB">100</span></label>
+      <input type="range" id="sB" min="20" max="200" value="100">
+      <label>Saturation % <span class="val" id="vS">100</span></label>
+      <input type="range" id="sS" min="0" max="200" value="100">
+      <label>Hue % <span class="val" id="vH">100</span></label>
+      <input type="range" id="sH" min="0" max="200" value="100">
+      <label>Gamma <span class="val" id="vG">1.00</span></label>
+      <input type="range" id="sG" min="0.4" max="2.4" step="0.05" value="1.0">
+      <label>Gaussian Blur σ <span class="val" id="vBlur">0.0</span></label>
+      <input type="range" id="sBlur" min="0" max="6" step="0.5" value="0">
+      <label><span style="color:var(--text);">Include 3×3 SIMD Sharpen</span><input type="checkbox" id="cSharp"></label>
+      <button class="primary" id="btnRunPipe">Run Fused Pipeline</button>
+    </div>
+
+    <div class="card">
+      <h3>GM-Exact 16-Filter Resize</h3>
+      <select id="selFilter">
+        <option value="22">Lanczos (3.0)</option>
+        <option value="21">Mitchell-Netravali</option>
+        <option value="20">Catmull-Rom</option>
+        <option value="19">Cubic B-Spline</option>
+        <option value="12">Triangle / Bilinear</option>
+        <option value="11">Box / Area</option>
+        <option value="10">Point / Nearest</option>
+        <option value="13">Hermite</option>
+        <option value="14">Hanning</option>
+        <option value="15">Hamming</option>
+        <option value="16">Blackman</option>
+        <option value="17">Gaussian</option>
+        <option value="18">Quadratic</option>
+        <option value="23">Bessel (J1 Windowed)</option>
+        <option value="24">Sinc (Blackman Windowed)</option>
+      </select>
+      <div class="btn-row3">
+        <button data-scale="0.5">50%</button>
+        <button data-scale="0.25">25%</button>
+        <button data-scale="1.5">150%</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>SIMD 3×3 Convolution &amp; Tone</h3>
+      <div class="btn-row">
+        <button data-conv="0">Sharpen</button>
+        <button data-conv="1">Emboss</button>
+        <button data-conv="2">Edge Detect</button>
+        <button data-conv="3">Box Blur</button>
+        <button id="btnGray">Grayscale</button>
+        <button id="btnNegate">Negate</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Morphology &amp; Quantization</h3>
+      <div class="btn-row">
+        <button data-morph="0">Erode (r=2)</button>
+        <button data-morph="1">Dilate (r=2)</button>
+        <button data-morph="2">Open (r=2)</button>
+        <button data-morph="3">Close (r=2)</button>
+      </div>
+      <div class="btn-row">
+        <button id="btnDither">FS Dither (4)</button>
+        <button id="btnPalette">e-Means (16 col)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Geometry</h3>
+      <div class="btn-row3">
+        <button id="btnFlip">Flip</button>
+        <button id="btnFlop">Flop</button>
+        <button id="btnRot">Rotate 90°</button>
+      </div>
+      <button id="btnCommit">Apply Result as New Input</button>
+    </div>
+
+    <div class="card">
+      <h3>ISO/IEC 18004 QR Generator</h3>
+      <input type="text" id="qrText" value="https://github.com/erolrecep/rcre">
+      <button id="btnQR">Generate QR Code</button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="toolbar">
+      <div class="metrics">
+        <span>Dims: <strong id="mDims">—</strong></span>
+        <span>Last Op: <strong id="mMs">—</strong></span>
+        <span>Throughput: <strong id="mMps">—</strong></span>
+      </div>
+      <div class="split-ctrl">
+        <span>Before/After</span>
+        <input type="range" id="splitSlider" min="0" max="100" value="0">
+      </div>
+    </div>
+    <div class="stage" id="dropZone">
+      <div class="compare-wrap">
+        <canvas id="outCanvas"></canvas>
+        <canvas id="origCanvas"></canvas>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="rcre_magick.js"></script>
+<script>
+(async () => {
+  const Mod = await createRCREMagick();
+  Mod._rm_wasm_init();
+  const simd = Mod._rm_wasm_is_simd();
+  const badge = document.getElementById('simdBadge');
+  badge.textContent = simd ? 'WASM SIMD128 Active' : 'Scalar WASM';
+
+  const outCanvas = document.getElementById('outCanvas');
+  const origCanvas = document.getElementById('origCanvas');
+  const outCtx = outCanvas.getContext('2d');
+  const origCtx = origCanvas.getContext('2d');
+
+  function updateMetrics(w, h, ms) {
+    document.getElementById('mDims').textContent = `${w}×${h}`;
+    document.getElementById('mMs').textContent = `${ms.toFixed(2)} ms`;
+    const mp = (w * h) / 1e6;
+    document.getElementById('mMps').textContent = ms > 0.001 ? `${(mp / (ms * 1e-3)).toFixed(1)} MP/s` : '—';
+  }
+
+  function renderDst() {
+    const w = Mod._rm_wasm_get_width();
+    const h = Mod._rm_wasm_get_height();
+    const ptr = Mod._rm_wasm_get_rgba_ptr();
+    const ms = Mod._rm_wasm_get_last_ms();
+    if (!w || !h || !ptr) return;
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const view = new Uint8ClampedArray(Mod.HEAPU8.buffer, ptr, w * h * 4);
+    outCtx.putImageData(new ImageData(view.slice(), w, h), 0, 0);
+    updateMetrics(w, h, ms);
+  }
+
+  function loadRGBAIntoWasm(rgba, w, h) {
+    origCanvas.width = w;
+    origCanvas.height = h;
+    origCtx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    const ptr = Mod._rm_wasm_alloc(rgba.length);
+    Mod.HEAPU8.set(rgba, ptr);
+    Mod._rm_wasm_load_rgba8(ptr, w, h);
+    Mod._rm_wasm_free(ptr);
+    renderDst();
+  }
+
+  function generateSample() {
+    const w = 720, h = 480;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(w, h);
+    const d = img.data;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const u = x / w, v = y / h;
+        const dx = (x - w * 0.5) / 160, dy = (y - h * 0.5) / 160;
+        const r = Math.hypot(dx, dy);
+        const zp = 0.5 + 0.5 * Math.cos(r * r * 14.0);
+        const checker = (((x >> 4) + (y >> 4)) & 1) ? 0.85 : 0.15;
+        let R = u * 255, G = v * 255, B = (1 - u * 0.7) * 255;
+        if (r < 0.88) {
+          R = R * 0.35 + zp * 165; G = G * 0.35 + zp * 165; B = B * 0.35 + zp * 165;
+        } else if (x < 110 && y > h - 120) {
+          R = checker * 255; G = checker * 255; B = checker * 255;
+        }
+        d[i] = R; d[i+1] = G; d[i+2] = B; d[i+3] = 255;
+      }
+    }
+    loadRGBAIntoWasm(d, w, h);
+  }
+
+  generateSample();
+
+  const splitSlider = document.getElementById('splitSlider');
+  splitSlider.addEventListener('input', () => {
+    origCanvas.style.clipPath = `inset(0 ${100 - splitSlider.value}% 0 0)`;
+  });
+  origCanvas.style.clipPath = 'inset(0 100% 0 0)';
+
+  const bindRange = (id, vid, fmt) => {
+    const el = document.getElementById(id);
+    const out = document.getElementById(vid);
+    el.addEventListener('input', () => { out.textContent = fmt ? fmt(el.value) : el.value; });
+  };
+  bindRange('sB', 'vB'); bindRange('sS', 'vS'); bindRange('sH', 'vH');
+  bindRange('sG', 'vG', v => Number(v).toFixed(2));
+  bindRange('sBlur', 'vBlur', v => Number(v).toFixed(1));
+
+  document.getElementById('btnSample').onclick = generateSample;
+  document.getElementById('btnReset').onclick = () => { Mod._rm_wasm_reset(); renderDst(); };
+  document.getElementById('btnCommit').onclick = () => {
+    Mod._rm_wasm_commit_dst_as_src();
+    const w = Mod._rm_wasm_get_width(), h = Mod._rm_wasm_get_height();
+    origCanvas.width = w; origCanvas.height = h;
+    origCtx.drawImage(outCanvas, 0, 0);
+  };
+  document.getElementById('btnUpload').onclick = () => document.getElementById('fileInput').click();
+  document.getElementById('fileInput').onchange = (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, c.width, c.height);
+      loadRGBAIntoWasm(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+    };
+    img.src = URL.createObjectURL(f);
+  };
+  document.getElementById('btnDownload').onclick = () => {
+    const a = document.createElement('a');
+    a.download = 'rcre-magick-output.png';
+    a.href = outCanvas.toDataURL('image/png');
+    a.click();
+  };
+
+  document.getElementById('btnRunPipe').onclick = () => {
+    Mod._rm_wasm_run_pipeline(
+      +document.getElementById('sB').value,
+      +document.getElementById('sS').value,
+      +document.getElementById('sH').value,
+      +document.getElementById('sG').value,
+      +document.getElementById('sBlur').value,
+      document.getElementById('cSharp').checked ? 1 : 0
+    );
+    renderDst();
+  };
+
+  document.querySelectorAll('[data-scale]').forEach(btn => {
+    btn.onclick = () => {
+      const s = +btn.dataset.scale;
+      const w = Math.max(16, Math.round(origCanvas.width * s));
+      const h = Math.max(16, Math.round(origCanvas.height * s));
+      const fid = +document.getElementById('selFilter').value;
+      Mod._rm_wasm_resize(w, h, fid);
+      renderDst();
+    };
+  });
+
+  document.querySelectorAll('[data-conv]').forEach(btn => {
+    btn.onclick = () => { Mod._rm_wasm_convolve3x3(+btn.dataset.conv); renderDst(); };
+  });
+  document.getElementById('btnGray').onclick = () => { Mod._rm_wasm_grayscale(); renderDst(); };
+  document.getElementById('btnNegate').onclick = () => { Mod._rm_wasm_negate(); renderDst(); };
+  document.querySelectorAll('[data-morph]').forEach(btn => {
+    btn.onclick = () => { Mod._rm_wasm_morphology(+btn.dataset.morph, 2); renderDst(); };
+  });
+  document.getElementById('btnDither').onclick = () => { Mod._rm_wasm_dither(4); renderDst(); };
+  document.getElementById('btnPalette').onclick = () => { Mod._rm_wasm_palette(16, 1); renderDst(); };
+  document.getElementById('btnFlip').onclick = () => { Mod._rm_wasm_flip(); renderDst(); };
+  document.getElementById('btnFlop').onclick = () => { Mod._rm_wasm_flop(); renderDst(); };
+  document.getElementById('btnRot').onclick = () => { Mod._rm_wasm_rotate(90); renderDst(); };
+  document.getElementById('btnQR').onclick = () => {
+    const txt = document.getElementById('qrText').value || 'RCRE';
+    const len = Mod.lengthBytesUTF8(txt) + 1;
+    const ptr = Mod._rm_wasm_alloc(len);
+    Mod.stringToUTF8(txt, ptr, len);
+    Mod._rm_wasm_qr(ptr, 1, 8);
+    Mod._rm_wasm_free(ptr);
+    renderDst();
+  };
+})();
+</script>
+</body>
+</html>
