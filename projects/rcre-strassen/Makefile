@@ -1,6 +1,10 @@
 CC       ?= clang
 CFLAGS   := -std=c2x -Wall -Wextra -Wpedantic -O3 -ffp-contract=off -Iinclude -I../../include
 SAN_FL   := -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -ffp-contract=off -Iinclude -I../../include
+ifeq ($(shell uname -s),Linux)
+    CFLAGS += -D_GNU_SOURCE
+    SAN_FL += -D_GNU_SOURCE
+endif
 RCRE_LIB := ../../lib/librcre.a
 LDFLAGS  := $(RCRE_LIB) -lm -lpthread
 

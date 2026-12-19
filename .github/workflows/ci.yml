@@ -6,10 +6,18 @@ on:
   pull_request:
     branches: ["main"]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
-    name: Build & Sanitize (${{ matrix.os }} - ${{ matrix.compiler }})
+    name: Build & Test (${{ matrix.os }} - ${{ matrix.compiler }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -21,7 +29,7 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Locate RCRE Project Root
         # Works in both layouts: the monorepo (project under apps/rcre) and
@@ -55,31 +63,6 @@ jobs:
           NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
           make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test
 
-      - name: Run AddressSanitizer & UBSan (Clang only)
-        if: matrix.compiler == 'clang'
-        run: |
-          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
-          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-sanitizers
-
-      - name: Run Hardware Acceleration & Roofline Benchmarks
-        run: |
-          make -C "${{ steps.locate.outputs.rcre_dir }}" bench
-          make -C "${{ steps.locate.outputs.rcre_dir }}" bench_roofline
-          RCRE_IO_MIN_CSV_MBPS=100 make -C "${{ steps.locate.outputs.rcre_dir }}" bench_io
-
-      - name: Run Deterministic Fuzz Regression Suite
-        if: matrix.compiler == 'clang'
-        run: |
-          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
-          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-fuzz
-
-      - name: Run Extras HTTP Reactor & ThreadSanitizer (TSan) Suite
-        if: matrix.compiler == 'clang'
-        run: |
-          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
-          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-http
-          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-tsan
-
       - name: Run Profiler Workload (make profile)
         run: |
           make -C "${{ steps.locate.outputs.rcre_dir }}" profile
@@ -89,8 +72,157 @@ jobs:
           make -C "${{ steps.locate.outputs.rcre_dir }}" test-portable
 
       - name: Setup uv for Python Parity Tests
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
 
       - name: Run Python OpenCV & Scikit-Learn Parity Verification
         run: |
           make -C "${{ steps.locate.outputs.rcre_dir }}" test-parity
+
+  sanitizers-and-fuzz:
+    name: Sanitizers & Fuzz (${{ matrix.os }} - ${{ matrix.compiler }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        compiler: [clang]
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Locate RCRE Project Root
+        id: locate
+        run: |
+          if [ -d "apps/rcre" ]; then
+            echo "rcre_dir=apps/rcre" >> "$GITHUB_OUTPUT"
+          else
+            echo "rcre_dir=." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libasound2-dev libv4l-dev python3 python3-pip python3-numpy
+
+      - name: Set Compiler
+        run: |
+          echo "CC=${{ matrix.compiler }}" >> $GITHUB_ENV
+
+      - name: Run AddressSanitizer & UBSan
+        run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-sanitizers
+
+      - name: Run Deterministic Fuzz Regression Suite
+        run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-fuzz
+
+      - name: Run Extras HTTP Reactor & ThreadSanitizer (TSan) Suite
+        run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-http
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-tsan
+
+  benchmarks:
+    name: Benchmarks (${{ matrix.os }} - ${{ matrix.compiler }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            compiler: gcc
+          - os: macos-latest
+            compiler: clang
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Locate RCRE Project Root
+        id: locate
+        run: |
+          if [ -d "apps/rcre" ]; then
+            echo "rcre_dir=apps/rcre" >> "$GITHUB_OUTPUT"
+          else
+            echo "rcre_dir=." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libasound2-dev libv4l-dev
+
+      - name: Set Compiler
+        run: |
+          echo "CC=${{ matrix.compiler }}" >> $GITHUB_ENV
+
+      - name: Build Core Archive
+        run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" lib/librcre.a
+
+      - name: Run Hardware Acceleration & Roofline Benchmarks
+        run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" bench
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" bench_roofline
+          RCRE_IO_MIN_CSV_MBPS=100 make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" bench_io
+
+  subprojects:
+    name: Subprojects (${{ matrix.os }} - ${{ matrix.compiler }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        compiler: [clang]
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Locate RCRE Project Root
+        id: locate
+        run: |
+          if [ -d "apps/rcre" ]; then
+            echo "rcre_dir=apps/rcre" >> "$GITHUB_OUTPUT"
+          else
+            echo "rcre_dir=." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libasound2-dev libv4l-dev
+
+      - name: Set Compiler
+        run: |
+          echo "CC=${{ matrix.compiler }}" >> $GITHUB_ENV
+
+      - name: Build Core Archive
+        run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" lib/librcre.a
+
+      - name: Verify rcre-magick (CLI, Unit Tests & Sanitizers)
+        run: |
+          make -C "${{ steps.locate.outputs.rcre_dir }}/projects/rcre-magick" clean all test san
+
+      - name: Verify rcre-magick Photo Pack Studio
+        run: |
+          make -C "${{ steps.locate.outputs.rcre_dir }}/projects/rcre-magick/tutorial_app" clean all san
+
+      - name: Verify rcre-strassen (Tests & Sanitizers)
+        run: |
+          make -C "${{ steps.locate.outputs.rcre_dir }}/projects/rcre-strassen" clean all test san
