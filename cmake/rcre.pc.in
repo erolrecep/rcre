@@ -1,0 +1,10 @@
+prefix=@RCRE_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@RCRE_PC_LIBDIR@
+includedir=@RCRE_PC_INCLUDEDIR@
+
+Name: rcre
+Description: RCRE (Recep's Code Run Everywhere) — Unified C23 CV, ML, HPC & AI Engine
+Version: @RCRE_PC_VERSION@
+Libs: -L${libdir} -lrcre -lm -lpthread
+Cflags: -I${includedir}

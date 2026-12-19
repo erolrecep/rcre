@@ -238,11 +238,34 @@ endif
 src/core/zarr_zstd.o: src/core/zarr_zstd.c include/rcre.h
 	$(CC) $(CFLAGS) $(ZSTD_CFLAGS) -DRCRE_WITH_ZSTD -c $< -o $@
 
+CORE_SRCS = src/core/arena.c \
+            src/core/slice.c \
+            src/core/tensor.c \
+            src/core/adapt.c \
+            src/core/threadpool.c \
+            src/core/prof.c \
+            src/core/str.c \
+            src/hal/cpu_probe.c \
+            src/hal/hal_dispatch.c \
+            src/hal/kernels_scalar.c \
+            src/hal/kernels_neon.c \
+            src/hal/kernels_avx2.c \
+            src/hal/kernels_avx512.c \
+            src/hal/kernels_wasm.c
+CORE_OBJS = $(CORE_SRCS:.c=.o)
+CORE_LIB = lib/librcre_core.a
+
 OBJS = $(SRCS:.c=.o)
 ALL_OBJS = $(OBJS) $(CAM_OBJS)
+SHARED_FLAGS = $(CFLAGS) -fvisibility=hidden -DRCRE_BUILD_SHARED
+SHARED_BASE_OBJS = $(patsubst %.c,build/shared/%.o,$(filter-out src/core/zarr_zstd.c,$(SRCS)))
+SHARED_ZSTD_OBJ = $(if $(filter 1,$(HAVE_ZSTD)),build/shared/src/core/zarr_zstd.o,)
+SHARED_CAM_OBJS = $(patsubst %.c,build/shared/%.o,$(filter %.c,$(CAM_SRCS))) $(patsubst %.m,build/shared/%.o,$(filter %.m,$(CAM_SRCS)))
+SHARED_ALL_OBJS = $(SHARED_BASE_OBJS) $(SHARED_ZSTD_OBJ) $(SHARED_CAM_OBJS)
 LIB = lib/librcre.a
 DYLIB = lib/librcre.dylib
 AMALGAMATED_HEADER = dist/rcre.h
+PUBLIC_HEADERS = $(wildcard include/*.h include/extras/*.h)
 
 # ---------------------------------------------------------------------------
 # Test discovery (single source of truth)
@@ -264,7 +287,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests audit-deps audit-ffi-headers audit-symbols dist-modules pkgconfig api-manifest bench bench_h5 bench_io conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
 
 default: help
 
@@ -272,25 +295,61 @@ prep:
 	@chmod +x scripts/prep.sh 2>/dev/null || true
 	@bash scripts/prep.sh
 
-all: $(LIB) $(DYLIB) $(AMALGAMATED_HEADER) $(EXAMPLE_BINS)
+all: $(CORE_LIB) $(LIB) $(DYLIB) $(AMALGAMATED_HEADER) $(EXAMPLE_BINS)
 
 dist: $(AMALGAMATED_HEADER)
 
-$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h scripts/amalgamate.py
+dist-modules: scripts/amalgamate.py $(PUBLIC_HEADERS)
+	@python3 scripts/amalgamate.py --composable
+
+pkgconfig: cmake/rcre.pc.in cmake/rcre-core.pc.in include/rcre_core.h
+	@mkdir -p lib
+	@ver=$$(awk '/^#define RCRE_VERSION_MAJOR/{maj=$$3} /^#define RCRE_VERSION_MINOR/{min=$$3} /^#define RCRE_VERSION_PATCH/{pat=$$3} END{print maj"."min"."pat}' include/rcre_core.h); \
+	 pref="$$(pwd)"; \
+	 sed -e "s|@RCRE_PC_PREFIX@|$$pref|g" -e "s|@RCRE_PC_LIBDIR@|$$pref/lib|g" -e "s|@RCRE_PC_INCLUDEDIR@|$$pref/include|g" -e "s|@RCRE_PC_VERSION@|$$ver|g" cmake/rcre.pc.in > lib/rcre.pc; \
+	 sed -e "s|@RCRE_PC_PREFIX@|$$pref|g" -e "s|@RCRE_PC_LIBDIR@|$$pref/lib|g" -e "s|@RCRE_PC_INCLUDEDIR@|$$pref/include|g" -e "s|@RCRE_PC_VERSION@|$$ver|g" cmake/rcre-core.pc.in > lib/rcre-core.pc; \
+	 echo "✅ Generated lib/rcre.pc and lib/rcre-core.pc (v$$ver)"
+
+api-manifest: scripts/export_api_manifest.py $(PUBLIC_HEADERS)
+	@mkdir -p api
+	@python3 scripts/export_api_manifest.py
+
+$(AMALGAMATED_HEADER): $(SRCS) $(PUBLIC_HEADERS) scripts/amalgamate.py
 	@mkdir -p dist
 	python3 scripts/amalgamate.py
+
+$(CORE_LIB): $(CORE_OBJS)
+	@mkdir -p lib
+	$(AR) rcs $@ $^
+	@echo "✅ Built $@"
 
 $(LIB): $(ALL_OBJS)
 	@mkdir -p lib
 	$(AR) rcs $@ $^
 	@echo "✅ Built $@"
 
-$(DYLIB): $(ALL_OBJS)
-	@mkdir -p lib
-	$(CC) -shared $(CFLAGS) $^ $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
-	@echo "✅ Built $@"
+build/shared/src/core/zarr_zstd.o: src/core/zarr_zstd.c include/rcre_core.h
+	@mkdir -p $(dir $@)
+	$(CC) $(SHARED_FLAGS) $(ZSTD_CFLAGS) -DRCRE_WITH_ZSTD -c $< -o $@
 
-$(OBJS): include/rcre.h include/rcre_str.h include/rcre_nlp.h
+build/shared/src/extras/%.o: src/extras/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(SHARED_FLAGS) -Isrc/extras -c $< -o $@
+
+build/shared/src/extras/%.o: src/extras/%.m
+	@mkdir -p $(dir $@)
+	$(CC) $(SHARED_FLAGS) -Isrc/extras -fobjc-arc -c $< -o $@
+
+build/shared/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(SHARED_FLAGS) -c $< -o $@
+
+$(DYLIB): $(SHARED_ALL_OBJS)
+	@mkdir -p lib
+	$(CC) -shared $(SHARED_FLAGS) $^ $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
+	@echo "✅ Built $@ (hidden visibility, RCRE_API exports only)"
+
+$(OBJS): $(PUBLIC_HEADERS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -754,13 +813,22 @@ profile:
 
 # P4: verify the amalgamated header compiles STANDALONE (no src/ tree).
 # Catches relative includes that leak into dist/rcre.h (e.g. ../core/rcre_rng.h).
-test-portable: $(AMALGAMATED_HEADER)
+test-portable: $(AMALGAMATED_HEADER) dist-modules
 	@echo "🔒 Verifying dist/rcre.h compiles in a clean directory (no src/ tree)..."
 	@tmpdir=$$(mktemp -d); \
 	 cp $(AMALGAMATED_HEADER) $$tmpdir/rcre.h; \
 	 printf '#define RCRE_IMPLEMENTATION\n#include "rcre.h"\nint main(void){RCRE_ProfContext*p=rcre_prof_init(64);rcre_hal_init();RCRE_Arena*a=rcre_arena_create(4096);RCRE_PROFILE_SCOPE(p,"boot",z);void*buf=rcre_arena_alloc(a,16,64);if(!buf)return 1;RCRE_PROFILE_END(z);rcre_prof_sample_arena(p,a);rcre_prof_free(p);rcre_arena_destroy(a);return 0;}\n' > $$tmpdir/probe.c; \
 	 $(CC) -std=c2x -O1 -I$$tmpdir $$tmpdir/probe.c -lm -lpthread -o $$tmpdir/probe && \
 	 $$tmpdir/probe && echo "✅ dist/rcre.h is portable (compiles + runs standalone)"; \
+	 rc=$$?; rm -rf $$tmpdir; [ $$rc -eq 0 ] || exit $$rc
+	@echo "🔒 Verifying composable dist/modules/{rcre_core,rcre_cv,rcre_ml}.h (C23 + C++17)..."
+	@tmpdir=$$(mktemp -d); \
+	 cp dist/modules/rcre_core.h dist/modules/rcre_cv.h dist/modules/rcre_ml.h $$tmpdir/; \
+	 printf '#define RCRE_CORE_IMPLEMENTATION\n#define RCRE_CV_IMPLEMENTATION\n#define RCRE_ML_IMPLEMENTATION\n#include "rcre_core.h"\n#include "rcre_cv.h"\n#include "rcre_ml.h"\nint main(void){rcre_hal_init();RCRE_Arena*a=rcre_arena_create(65536);size_t s[3]={4,4,3};size_t g[2]={4,4};RCRE_Tensor rgb=rcre_tensor_create(s,3,RCRE_DTYPE_U8,RCRE_LAYOUT_HWC,a);RCRE_Tensor gray=rcre_tensor_create(g,2,RCRE_DTYPE_U8,RCRE_LAYOUT_HWC,a);int rc=rcre_cv_rgb_to_gray(&rgb,&gray);rcre_arena_destroy(a);return rc==RCRE_OK?0:1;}\n' > $$tmpdir/probe.c; \
+	 printf '#include "rcre_core.h"\n#include "rcre_cv.h"\n#include "rcre_ml.h"\nint main(){return rcre_abi_version()==RCRE_ABI_VERSION?0:1;}\n' > $$tmpdir/probe.cpp; \
+	 $(CC) -std=c2x -O1 -I$$tmpdir $$tmpdir/probe.c -lm -lpthread -o $$tmpdir/probe_c && $$tmpdir/probe_c && \
+	 $(CXX) -std=c++17 -O1 -I$$tmpdir $$tmpdir/probe.cpp -c -o $$tmpdir/probe_cpp.o && \
+	 echo "✅ Composable modules verified (core + cv + ml, zero duplicate symbols)"; \
 	 rc=$$?; rm -rf $$tmpdir; exit $$rc
 
 # =============================================================================
@@ -840,7 +908,21 @@ test-parity: $(DYLIB)
 	@echo "🐍 Running Python FFI Bindings Test..."
 	uv run --with numpy python tests/test_python_bindings.py
 
-test-all: audit-tests test test-sanitizers test-parity
+audit-deps: scripts/audit_deps.py $(PUBLIC_HEADERS)
+	@python3 scripts/audit_deps.py
+
+audit-ffi-headers: $(PUBLIC_HEADERS)
+	@set -e; \
+	for h in include/*.h include/extras/*.h; do \
+	  $(CC) -std=c99 -Wall -Wextra -Wpedantic -Wno-unused-function -Werror -Iinclude -x c -fsyntax-only "$$h"; \
+	  $(CXX) -std=c++17 -Wall -Wextra -Wno-unused-function -Werror -Iinclude -x c++ -fsyntax-only "$$h"; \
+	done; \
+	echo "✅ FFI header audit passed: $$(ls include/*.h include/extras/*.h | wc -l | tr -d ' ') headers clean in C99 & C++17"
+
+audit-symbols: $(DYLIB) scripts/audit_symbols.py
+	@python3 scripts/audit_symbols.py $(DYLIB)
+
+test-all: audit-tests audit-deps audit-ffi-headers audit-symbols test test-sanitizers test-parity
 	@echo ""
 	@echo "=================================================================="
 	@echo "🎉 ALL VERIFICATION LAYERS (Wiring, Units, Sanitizers, Parity) PASSED!"
