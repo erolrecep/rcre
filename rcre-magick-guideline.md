@@ -266,7 +266,19 @@ At `T=1`, streaming cuts peak scratch by **40.0×** (`6.33 MB` vs `253.12 MB`). 
 
 ---
 
-## 6. Roadmap Ideas to Explore Next
+## 6. Tutorial & Mini 6-Output GUI Project
+
+For step-by-step, problem-driven examples (web thumbnails, low-RAM 4K strip streaming, ML tensor preprocessing, OCR morphology cleanup, `e-means` palettes, EXIF/contact sheets, QR packaging, and privacy-first browser WASM apps), see:
+- **Problem-Solving Tutorial:** [`projects/rcre-magick/TUTORIAL.md`](projects/rcre-magick/TUTORIAL.md)
+- **Mini Complete App (1 Photo → 6 Outputs, Browser WASM GUI + Native C23):** [`projects/rcre-magick/tutorial_app/`](projects/rcre-magick/tutorial_app/)
+  ```bash
+  make -C projects/rcre-magick/tutorial_app gui          # Browser GUI at http://localhost:8090/tutorial_app/gui/
+  make -C projects/rcre-magick/tutorial_app run-native   # Native C23 app -> out_demo/00_contact_sheet.png + 01..06_*.png
+  ```
+
+---
+
+## 7. Roadmap Ideas to Explore Next
 
 - **NEON/WASM vectorization for `rm_row_modulate` & `rm_row_gamma`:** Replace scalar `powf`/HSL branches with fast polynomial approximations gated to `≤ 1 LSB`.
 - **16-bit PNG & TIFF direct SIMD packing:** Fast SIMD byte-swap/widen paths inside `rm_codec.c`.

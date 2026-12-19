@@ -513,6 +513,7 @@ RCRE_NODISCARD int rcre_mcmc_integrate_f64(int d,
         } else { /* method 4 */
             if (d > RCRE_QRNG_HALTON_DIM) {
                 free(pt);
+                free(uvec);
                 return -1;
             }
             rcre_qrng_halton_at((uint64_t)i, d, pt);

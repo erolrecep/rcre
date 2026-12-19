@@ -3,6 +3,8 @@
 Zero-dependency ISO C23 image processing engine, GraphicsMagick-flavored CLI, strip-streaming DAG executor, and **55.3 KB gzipped** WebAssembly SIMD128 browser studio built natively on **RCRE v2.7.0**.
 
 > **Full Guide, Architecture, Benchmarks & Recipes:** See [**`../../rcre-magick-guideline.md`**](../../rcre-magick-guideline.md).
+> **Problem-Solving Tutorial (8 Domains):** See [**`TUTORIAL.md`**](TUTORIAL.md).
+> **Mini 6-Output GUI + C23 Tutorial App:** See [**`tutorial_app/`**](tutorial_app/).
 
 ## Quick Commands
 

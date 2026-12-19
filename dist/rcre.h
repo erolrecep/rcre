@@ -8418,7 +8418,7 @@ static inline float rcre_rand_f32(uint64_t* state) {
 #define EM_MIN_SLAB_ROWS     64               /* don't split chunks below this     */
 #define EM_MAX_EPOCHS        16               /* fixed recipe array                 */
 #define EM_MAX_T             16.0f            /* nepochs cap (16 whole passes)      */
-#define EM_MAX_N             ((size_t)1 << 32)/* uint32 permutation cap             */
+#define EM_MAX_N             ((uint64_t)1ULL << 32)/* uint32 permutation cap          */
 
 /* ========================================================================= */
 /* State                                                                     */
@@ -21087,6 +21087,7 @@ RCRE_NODISCARD int rcre_mcmc_integrate_f64(int d,
         } else { /* method 4 */
             if (d > RCRE_QRNG_HALTON_DIM) {
                 free(pt);
+                free(uvec);
                 return -1;
             }
             rcre_qrng_halton_at((uint64_t)i, d, pt);
@@ -22645,8 +22646,6 @@ RCRE_NODISCARD int rcre_dist_stencil5_f64(RCRE_MpiCtx* ctx, size_t nx,
         free(halo_dn);
         return -2;
     }
-    free(halo_up);
-    free(halo_dn);
 
     /* compute the owned rows with the CORE expression (same operation
      * order; the halo values are the true neighbor rows, so the
@@ -22670,6 +22669,8 @@ RCRE_NODISCARD int rcre_dist_stencil5_f64(RCRE_MpiCtx* ctx, size_t nx,
             vrow[i] = acc;
         }
     }
+    free(halo_up);
+    free(halo_dn);
     return 0;
 }
 

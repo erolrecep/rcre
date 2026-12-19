@@ -240,8 +240,6 @@ RCRE_NODISCARD int rcre_dist_stencil5_f64(RCRE_MpiCtx* ctx, size_t nx,
         free(halo_dn);
         return -2;
     }
-    free(halo_up);
-    free(halo_dn);
 
     /* compute the owned rows with the CORE expression (same operation
      * order; the halo values are the true neighbor rows, so the
@@ -265,5 +263,7 @@ RCRE_NODISCARD int rcre_dist_stencil5_f64(RCRE_MpiCtx* ctx, size_t nx,
             vrow[i] = acc;
         }
     }
+    free(halo_up);
+    free(halo_dn);
     return 0;
 }

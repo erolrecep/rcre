@@ -46,17 +46,20 @@ jobs:
 
       - name: Build Core Library & Binaries
         run: |
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
           make -C "${{ steps.locate.outputs.rcre_dir }}" clean
-          make -C "${{ steps.locate.outputs.rcre_dir }}" 
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" all
 
       - name: Run Unit Tests
         run: |
-          make -C "${{ steps.locate.outputs.rcre_dir }}" test
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test
 
       - name: Run AddressSanitizer & UBSan (Clang only)
         if: matrix.compiler == 'clang'
         run: |
-          make -C "${{ steps.locate.outputs.rcre_dir }}" test-sanitizers
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-sanitizers
 
       - name: Run Hardware Acceleration & Roofline Benchmarks
         run: |
@@ -67,13 +70,15 @@ jobs:
       - name: Run Deterministic Fuzz Regression Suite
         if: matrix.compiler == 'clang'
         run: |
-          make -C "${{ steps.locate.outputs.rcre_dir }}" test-fuzz
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-fuzz
 
       - name: Run Extras HTTP Reactor & ThreadSanitizer (TSan) Suite
         if: matrix.compiler == 'clang'
         run: |
-          make -C "${{ steps.locate.outputs.rcre_dir }}" test-http
-          make -C "${{ steps.locate.outputs.rcre_dir }}" test-tsan
+          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-http
+          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" test-tsan
 
       - name: Run Profiler Workload (make profile)
         run: |

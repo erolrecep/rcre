@@ -189,15 +189,28 @@ SRCS += $(ZSTD_SRC)
 # linked; the cuda backend objects are opt-in via HAVE_CUDA above).
 SRCS += src/extras/gpu_ctx.c
 
+GPU_STUB_SRC = src/extras/gpu_stub.c
+ASAN_BASE_SRCS = $(filter-out src/core/zarr_zstd.c,$(SRCS))
+ASAN_BASE_OBJS = $(patsubst %.c,build/asan/%.o,$(ASAN_BASE_SRCS))
+ASAN_GPU_OBJ = build/asan/src/extras/gpu_stub.o
+ASAN_LIB = lib/librcre_asan.a
+
+TSAN_FLAGS ?= -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=thread -Iinclude -Isrc/hal -Isrc/core -Isrc/ml -ffp-contract=off
+ifeq ($(UNAME_S),Linux)
+    TSAN_FLAGS += -D_GNU_SOURCE
+endif
+TSAN_BASE_SRCS = $(filter-out src/core/zarr_zstd.c,$(SRCS))
+TSAN_BASE_OBJS = $(patsubst %.c,build/tsan/%.o,$(TSAN_BASE_SRCS))
+TSAN_GPU_OBJ = build/tsan/src/extras/gpu_stub.o
+TSAN_LIB = lib/librcre_tsan.a
+
 # ASan build of the Zarr suite (test-sanitizers target): the zstd bridge
 # TU is only compiled with RCRE_WITH_ZSTD here — the plain SRCS build
 # leaves it an empty shell (still exercised by the other sanitizer
 # targets, which validate the no-zstd no-op hook path).
 ifeq ($(HAVE_ZSTD),1)
-ZARR_ASAN := $(ZSTD_CFLAGS) $(filter-out src/core/zarr_zstd.c,$(SRCS)) src/core/zarr_zstd.c -DRCRE_WITH_ZSTD
 ZARR_ASAN_LD := -L/opt/homebrew/lib -L/usr/local/lib -lzstd
 else
-ZARR_ASAN := $(SRCS)
 ZARR_ASAN_LD :=
 endif
 
@@ -251,6 +264,22 @@ $(OBJS): include/rcre.h include/rcre_str.h include/rcre_nlp.h
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
+
+build/asan/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(SANITIZER_FLAGS) -c $< -o $@
+
+$(ASAN_LIB): $(ASAN_BASE_OBJS)
+	@mkdir -p lib
+	$(AR) rcs $@ $^
+
+build/tsan/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(TSAN_FLAGS) -c $< -o $@
+
+$(TSAN_LIB): $(TSAN_BASE_OBJS)
+	@mkdir -p lib
+	$(AR) rcs $@ $^
 
 # H6 CUDA backend: host side compiles with the C compiler (+ CUDA includes),
 # kernels with nvcc. Only exist when HAVE_CUDA=1.
@@ -648,47 +677,38 @@ bench_nlp: bin/bench_nlp
 bench_roofline: bin/bench_roofline
 	@bin/bench_roofline
 
-test-fuzz: $(LIB)
+test-fuzz: $(ASAN_LIB) $(ASAN_GPU_OBJ)
 	@mkdir -p bin
 	@echo "🧪 Running Deterministic Fuzz Regression Harness (ASan+UBSan)..."
-	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE $(SRCS) tests/fuzz/fuzz_io.c -lm -lpthread -o bin/fuzz_io_standalone
+	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE tests/fuzz/fuzz_io.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/fuzz_io_standalone
 	@bin/fuzz_io_standalone
-	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE $(SRCS) tests/fuzz/fuzz_str.c -lm -lpthread -o bin/fuzz_str_standalone
+	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE tests/fuzz/fuzz_str.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/fuzz_str_standalone
 	@bin/fuzz_str_standalone
-
-bin/test_cam_asan: $(SRCS) $(CAM_SRCS) tests/test_cam.c
-	@mkdir -p bin
-ifeq ($(UNAME_S),Darwin)
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) $(CAM_SRCS) tests/test_cam.c -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o $@
-else
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) $(CAM_SRCS) tests/test_cam.c -Isrc/extras $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o $@
-endif
-	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE $(SRCS) tests/fuzz/fuzz_nlp.c -lm -lpthread -o bin/fuzz_nlp_standalone
+	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE tests/fuzz/fuzz_nlp.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/fuzz_nlp_standalone
 	@bin/fuzz_nlp_standalone
-	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE $(SRCS) tests/fuzz/fuzz_codec.c -lm -lpthread -o bin/fuzz_codec_standalone
+	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE tests/fuzz/fuzz_codec.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/fuzz_codec_standalone
 	@bin/fuzz_codec_standalone
-	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE $(SRCS) tests/fuzz/fuzz_gguf.c -lm -lpthread -o bin/fuzz_gguf_standalone
+	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE tests/fuzz/fuzz_gguf.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/fuzz_gguf_standalone
 	@bin/fuzz_gguf_standalone
-	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE $(SRCS) tests/fuzz/fuzz_onnx.c -lm -lpthread -o bin/fuzz_onnx_standalone
+	$(CC) $(SANITIZER_FLAGS) -DFUZZ_STANDALONE tests/fuzz/fuzz_onnx.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/fuzz_onnx_standalone
 	@bin/fuzz_onnx_standalone
 
-test-http: $(LIB)
+test-http: $(LIB) $(ASAN_LIB) $(ASAN_GPU_OBJ)
 	@mkdir -p bin
 	@echo "🌐 Running RCRE Extras HTTP/1.1 Reactor Tests (Release + ASan/UBSan)..."
-	$(CC) $(CFLAGS) tests/test_http.c src/extras/http_server.c $(LIB) -lm -lpthread -o bin/test_http
+	$(CC) $(CFLAGS) tests/test_http.c src/extras/http_server.c $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(if $(CAM_LDFLAGS)$(ZSTD_LDFLAGS),$(LIB),) -lm -lpthread -o bin/test_http
 	@bin/test_http
-	$(CC) $(SANITIZER_FLAGS) tests/test_http.c src/extras/http_server.c $(SRCS) -lm -lpthread -o bin/test_http_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_http.c src/extras/http_server.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_http_asan
 	@bin/test_http_asan
 
-TSAN_FLAGS ?= -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=thread -Iinclude -Isrc/hal -Isrc/core -Isrc/ml
-test-tsan:
+test-tsan: $(TSAN_LIB) $(TSAN_GPU_OBJ)
 	@mkdir -p bin
 	@echo "🧵 Running ThreadSanitizer (TSan) Concurrency Verification..."
-	$(CC) $(TSAN_FLAGS) tests/test_hal.c $(SRCS) -lm -lpthread -o bin/test_hal_tsan
+	$(CC) $(TSAN_FLAGS) tests/test_hal.c $(TSAN_GPU_OBJ) $(TSAN_LIB) -lm -lpthread -o bin/test_hal_tsan
 	@bin/test_hal_tsan
-	$(CC) $(TSAN_FLAGS) tests/test_threadpool.c $(SRCS) -lm -lpthread -o bin/test_threadpool_tsan
+	$(CC) $(TSAN_FLAGS) tests/test_threadpool.c $(TSAN_GPU_OBJ) $(TSAN_LIB) -lm -lpthread -o bin/test_threadpool_tsan
 	@bin/test_threadpool_tsan
-	$(CC) $(TSAN_FLAGS) tests/test_http.c src/extras/http_server.c $(SRCS) -lm -lpthread -o bin/test_http_tsan
+	$(CC) $(TSAN_FLAGS) tests/test_http.c src/extras/http_server.c $(TSAN_GPU_OBJ) $(TSAN_LIB) -lm -lpthread -o bin/test_http_tsan
 	@bin/test_http_tsan
 
 # =============================================================================
@@ -698,7 +718,7 @@ PROF_DIR := prof
 profile:
 	@mkdir -p $(PROF_DIR) bin
 	@echo "🔬 Building profiling workload with engine instrumentation (-DRCRE_ENABLE_PROFILING)..."
-	$(CC) $(CFLAGS) -DRCRE_ENABLE_PROFILING $(SRCS) benchmarks/bench_prof.c $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o bin/bench_prof
+	$(CC) $(CFLAGS) -DRCRE_ENABLE_PROFILING $(filter-out src/core/zarr_zstd.c,$(SRCS)) $(GPU_STUB_SRC) benchmarks/bench_prof.c -lm -lpthread -o bin/bench_prof
 	@echo "🔬 Running RCRE profiling workload..."
 	@bin/bench_prof $(PROF_DIR)/rcre_profile.json $(PROF_DIR)/rcre_profile.html
 
@@ -772,124 +792,126 @@ test: $(LIB) $(AMALGAMATED_HEADER) $(TEST_BINS)
 	@echo "🎉 All RCRE Unit Tests Passed!"
 
 
-test-sanitizers: $(AMALGAMATED_HEADER)
+test-sanitizers: $(AMALGAMATED_HEADER) $(ASAN_LIB) $(ASAN_GPU_OBJ)
 	@mkdir -p bin
 	@echo "🛡️ Compiling and running tests with AddressSanitizer & UBSan..."
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_arena.c -lm -lpthread -o bin/test_arena_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_arena.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_arena_asan
 	@bin/test_arena_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_slice.c -lm -lpthread -o bin/test_slice_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_slice.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_slice_asan
 	@bin/test_slice_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_str.c -lm -lpthread -o bin/test_str_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_str.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_str_asan
 	@bin/test_str_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_nlp.c -lm -lpthread -o bin/test_nlp_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_nlp.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nlp_asan
 	@bin/test_nlp_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_tensor_strides.c -lm -lpthread -o bin/test_tensor_strides_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_tensor_strides.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_tensor_strides_asan
 	@bin/test_tensor_strides_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_adapt_spec.c -lm -lpthread -o bin/test_adapt_spec_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_adapt_spec.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_adapt_spec_asan
 	@bin/test_adapt_spec_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_threadpool.c -lm -lpthread -o bin/test_threadpool_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_threadpool.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_threadpool_asan
 	@bin/test_threadpool_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_cv_filters.c -lm -lpthread -o bin/test_cv_filters_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cv_filters.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_filters_asan
 	@bin/test_cv_filters_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_fft.c -lm -lpthread -o bin/test_fft_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_fft.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_fft_asan
 	@bin/test_fft_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_nn.c -lm -lpthread -o bin/test_nn_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_nn.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nn_asan
 	@bin/test_nn_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_ml_linear.c -lm -lpthread -o bin/test_ml_linear_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_ml_linear.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_ml_linear_asan
 	@bin/test_ml_linear_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_hal.c -lm -lpthread -o bin/test_hal_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_hal.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_hal_asan
 	@bin/test_hal_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_cluster.c -lm -lpthread -o bin/test_cluster_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cluster.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cluster_asan
 	@bin/test_cluster_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_emeans.c -lm -lpthread -o bin/test_emeans_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_emeans.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_emeans_asan
 	@bin/test_emeans_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_gbdt.c -lm -lpthread -o bin/test_gbdt_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_gbdt.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_gbdt_asan
 	@bin/test_gbdt_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_hnsw.c -lm -lpthread -o bin/test_hnsw_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_hnsw.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_hnsw_asan
 	@bin/test_hnsw_asan
 ifeq ($(UNAME_S),Darwin)
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) $(CAM_SRCS) tests/test_cam.c -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o bin/test_cam_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cam.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) -lm -lpthread -o bin/test_cam_asan
 else
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) $(CAM_SRCS) tests/test_cam.c -Isrc/extras $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o bin/test_cam_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cam.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras $(CAM_LDFLAGS) -lm -lpthread -o bin/test_cam_asan
 endif
 	@bin/test_cam_asan
 	# H6: bridge registry + cpu backend under ASan (cuda backend absent on
 	# this platform; the cpu path exercises alloc/free/h2d/d2h/op dispatch)
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_gpu.c -lm -lpthread -o bin/test_gpu_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_gpu.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_gpu_asan
 	@bin/test_gpu_asan
 	$(CC) $(SANITIZER_FLAGS) tests/test_amalgamated.c -lm -lpthread -o bin/test_amalgamated_asan
 	@bin/test_amalgamated_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_autograd_scalar.c -lm -lpthread -o bin/test_autograd_scalar_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_autograd_scalar.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_autograd_scalar_asan
 	@bin/test_autograd_scalar_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_autograd_tensor.c -lm -lpthread -o bin/test_autograd_tensor_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_autograd_tensor.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_autograd_tensor_asan
 	@bin/test_autograd_tensor_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_gen.c -lm -lpthread -o bin/test_gen_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_gen.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_gen_asan
 	@bin/test_gen_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_nn_train.c -lm -lpthread -o bin/test_nn_train_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_nn_train.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nn_train_asan
 	@bin/test_nn_train_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_merger_report.c -lm -lpthread -o bin/test_merger_report_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_merger_report.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_merger_report_asan
 	@bin/test_merger_report_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_transformer_nn.c -lm -lpthread -o bin/test_transformer_nn_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_nn.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_nn_asan
 	@bin/test_transformer_nn_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_transformer_kv_cache.c -lm -lpthread -o bin/test_transformer_kv_cache_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_kv_cache.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_kv_cache_asan
 	@bin/test_transformer_kv_cache_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_transformer_bpe.c -lm -lpthread -o bin/test_transformer_bpe_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_bpe.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_bpe_asan
 	@bin/test_transformer_bpe_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_transformer_merge.c -lm -lpthread -o bin/test_transformer_merge_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_merge.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_merge_asan
 	@bin/test_transformer_merge_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_cv_geom.c -lm -lpthread -o bin/test_cv_geom_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cv_geom.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_geom_asan
 	@bin/test_cv_geom_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_cv_features.c -lm -lpthread -o bin/test_cv_features_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cv_features.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_features_asan
 	@bin/test_cv_features_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_cv_homography.c -lm -lpthread -o bin/test_cv_homography_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cv_homography.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_homography_asan
 	@bin/test_cv_homography_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_cv_optical_flow.c -lm -lpthread -o bin/test_cv_optical_flow_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_cv_optical_flow.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_optical_flow_asan
 	@bin/test_cv_optical_flow_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_profiler.c -lm -lpthread -o bin/test_profiler_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_profiler.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_profiler_asan
 	@bin/test_profiler_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_sparse.c -lm -lpthread -o bin/test_sparse_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_sparse.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_sparse_asan
 	@bin/test_sparse_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_io.c -lm -lpthread -o bin/test_io_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_io.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_io_asan
 	@bin/test_io_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_df.c -lm -lpthread -o bin/test_df_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_df.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_df_asan
 	@bin/test_df_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_stat.c -lm -lpthread -o bin/test_stat_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_stat.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_stat_asan
 	@bin/test_stat_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_metric.c -lm -lpthread -o bin/test_metric_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_metric.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_metric_asan
 	@bin/test_metric_asan
 ifeq ($(UNAME_S),Darwin)
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) $(CAM_SRCS) tests/test_sota.c -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o bin/test_sota_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_sota.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) -lm -lpthread -o bin/test_sota_asan
 else
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) $(CAM_SRCS) tests/test_sota.c -Isrc/extras $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o bin/test_sota_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_sota.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras $(CAM_LDFLAGS) -lm -lpthread -o bin/test_sota_asan
 endif
 	@bin/test_sota_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_linalg.c -lm -lpthread -o bin/test_linalg_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_linalg.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_linalg_asan
 	@bin/test_linalg_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_rng.c -lm -lpthread -o bin/test_rng_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_rng.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_rng_asan
 	@bin/test_rng_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_fft_f64.c -lm -lpthread -o bin/test_fft_f64_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_fft_f64.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_fft_f64_asan
 	@bin/test_fft_f64_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_direct.c -lm -lpthread -o bin/test_direct_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_direct.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_direct_asan
 	@bin/test_direct_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_h4.c -lm -lpthread -o bin/test_h4_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_h4.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_h4_asan
 	@bin/test_h4_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_pde.c -lm -lpthread -o bin/test_pde_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_pde.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_pde_asan
 	@bin/test_pde_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_nbody.c -lm -lpthread -o bin/test_nbody_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_nbody.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nbody_asan
 	@bin/test_nbody_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_mcmc.c -lm -lpthread -o bin/test_mcmc_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_mcmc.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_mcmc_asan
 	@bin/test_mcmc_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_stream.c -lm -lpthread -o bin/test_stream_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_stream.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_stream_asan
 	@bin/test_stream_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_h8.c -lm -lpthread -o bin/test_h8_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_h8.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_h8_asan
 	@bin/test_h8_asan
-	$(CC) $(SANITIZER_FLAGS) $(SRCS) tests/test_h9.c -lm -lpthread -o bin/test_h9_asan
+	$(CC) $(SANITIZER_FLAGS) tests/test_h9.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_h9_asan
 	@bin/test_h9_asan
-	# zstd codec under ASan: see ZARR_ASAN (top-level conditional) — the
-	# bridge TU is compiled with RCRE_WITH_ZSTD when libzstd is present
-	# (an empty shell in the plain SRCS build, which the other sanitizer
-	# targets already exercise) and libzstd is linked explicitly.
-	$(CC) $(SANITIZER_FLAGS) $(ZARR_ASAN) tests/test_zarr.c -lm -lpthread $(ZARR_ASAN_LD) -o bin/test_zarr_asan
+	# zstd codec under ASan: bridge TU is compiled with RCRE_WITH_ZSTD when
+	# libzstd is present and libzstd is linked explicitly.
+ifeq ($(HAVE_ZSTD),1)
+	$(CC) $(SANITIZER_FLAGS) $(ZSTD_CFLAGS) -DRCRE_WITH_ZSTD tests/test_zarr.c src/core/zarr_zstd.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread $(ZARR_ASAN_LD) -o bin/test_zarr_asan
+else
+	$(CC) $(SANITIZER_FLAGS) tests/test_zarr.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_zarr_asan
+endif
 	@bin/test_zarr_asan
 	@echo "🎉 Zero Memory Leaks & Zero Undefined Behavior Detected!"
 
@@ -906,7 +928,7 @@ test-all: test test-sanitizers test-parity
 	@echo "=================================================================="
 
 clean:
-	rm -rf lib bin dist src/core/*.o src/cv/*.o src/ml/*.o src/hal/*.o src/extras/*.o src/autograd/*.o src/nn/*.o src/transformer/*.o
+	rm -rf lib bin dist build src/core/*.o src/cv/*.o src/ml/*.o src/hal/*.o src/extras/*.o src/autograd/*.o src/nn/*.o src/transformer/*.o src/gen/*.o
 	@echo "🧹 Cleaned all build artifacts"
 
 docs:
@@ -998,7 +1020,7 @@ check-mpi:
 test-mpi2: check-mpi
 ifeq ($(HAVE_MPI),1)
 	@echo "🌐 Building + running the 2-process distributed gates (mpirun -np 2)..."
-	$(MPICC) $(CFLAGS) $(SRCS) tests/test_mpi2.c -lm -lpthread -o bin/test_mpi2
+	$(MPICC) $(CFLAGS) $(filter-out src/core/zarr_zstd.c,$(SRCS)) $(GPU_STUB_SRC) tests/test_mpi2.c -lm -lpthread -o bin/test_mpi2
 	$(MPIRUN) -np 2 bin/test_mpi2
 else
 	@echo "🌐 Skipping 2-process gates (no MPI) — loopback oracle covers the data paths."
