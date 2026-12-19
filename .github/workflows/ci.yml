@@ -172,10 +172,9 @@ jobs:
 
       - name: Run Hardware Acceleration & Roofline Benchmarks
         run: |
-          NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)
-          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" bench
-          make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" bench_roofline
-          RCRE_IO_MIN_CSV_MBPS=100 make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" bench_io
+          make -C "${{ steps.locate.outputs.rcre_dir }}" bench
+          make -C "${{ steps.locate.outputs.rcre_dir }}" bench_roofline
+          RCRE_IO_MIN_CSV_MBPS=100 make -C "${{ steps.locate.outputs.rcre_dir }}" bench_io
 
   subprojects:
     name: Subprojects (${{ matrix.os }} - ${{ matrix.compiler }})
