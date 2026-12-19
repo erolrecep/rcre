@@ -1,10 +1,9 @@
 package rcre
 
 /*
-#cgo CFLAGS: -std=c2x -I${SRCDIR}/../../include
-#cgo darwin LDFLAGS: ${SRCDIR}/../../lib/librcre.a -framework AVFoundation -framework CoreVideo -framework CoreMedia -framework Foundation -framework Cocoa -framework Metal -lm -lpthread
-#cgo linux LDFLAGS: ${SRCDIR}/../../lib/librcre.a -lm -lpthread
-#include "rcre.h"
+#cgo CFLAGS: -std=c99 -I${SRCDIR}/../../include
+#cgo LDFLAGS: ${SRCDIR}/../../lib/librcre_core.a -lm -lpthread
+#include "rcre_core.h"
 static inline float rcre_go_dot_f32(const float* a, const float* b, size_t n) {
     return rcre_hal.dot_f32(a, b, n);
 }

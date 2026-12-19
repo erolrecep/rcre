@@ -58,9 +58,13 @@ jobs:
           make -C "${{ steps.locate.outputs.rcre_dir }}" clean
           make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" all
 
-      - name: Run Test-Wiring Audit
+      - name: Run Structural & FFI Audits
         run: |
           make -C "${{ steps.locate.outputs.rcre_dir }}" audit-tests
+          make -C "${{ steps.locate.outputs.rcre_dir }}" audit-deps
+          make -C "${{ steps.locate.outputs.rcre_dir }}" audit-ffi-headers
+          make -C "${{ steps.locate.outputs.rcre_dir }}" audit-symbols
+          make -C "${{ steps.locate.outputs.rcre_dir }}" pkgconfig
 
       - name: Run Unit Tests
         run: |

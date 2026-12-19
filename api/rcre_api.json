@@ -1,0 +1,4247 @@
+{
+  "name": "rcre",
+  "version": "2.7.0",
+  "abi_version": "0x020000",
+  "c_header_standard": "C99 / C11 / C23 / C++17",
+  "module_count": 30,
+  "exported_function_count": 923,
+  "modules": {
+    "rcre_core.h": {
+      "layer": 0,
+      "depends_on": [],
+      "types": [
+        "RCRE_Arena",
+        "RCRE_ArenaTemp",
+        "RCRE_ArrowArray",
+        "RCRE_ArrowSchema",
+        "RCRE_CpuFeatures",
+        "RCRE_CpuTopology",
+        "RCRE_DType",
+        "RCRE_GraphCtx",
+        "RCRE_HalDispatch",
+        "RCRE_Layout",
+        "RCRE_PreprocessSpec",
+        "RCRE_QoSClass",
+        "RCRE_Slice",
+        "RCRE_SlicePair",
+        "RCRE_Status",
+        "RCRE_StrBuilder",
+        "RCRE_Tensor",
+        "RCRE_ThreadPool"
+      ],
+      "variables": [
+        {
+          "name": "rcre_hal",
+          "declaration": "extern RCRE_HalDispatch rcre_hal"
+        }
+      ],
+      "functions": [
+        {
+          "name": "rcre_abi_version",
+          "signature": "uint32_t rcre_abi_version(void)"
+        },
+        {
+          "name": "rcre_strerror",
+          "signature": "const char* rcre_strerror(int status)"
+        },
+        {
+          "name": "rcre_arena_create",
+          "signature": "RCRE_Arena* rcre_arena_create(size_t capacity)"
+        },
+        {
+          "name": "rcre_arena_from_buffer",
+          "signature": "int rcre_arena_from_buffer(RCRE_Arena* arena, void* backing_buffer, size_t capacity)"
+        },
+        {
+          "name": "rcre_arena_alloc",
+          "signature": "void* rcre_arena_alloc(RCRE_Arena* arena, size_t size, size_t align)"
+        },
+        {
+          "name": "rcre_arena_reset",
+          "signature": "void rcre_arena_reset(RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_arena_destroy",
+          "signature": "void rcre_arena_destroy(RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_arena_temp_begin",
+          "signature": "RCRE_ArenaTemp rcre_arena_temp_begin(RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_arena_temp_end",
+          "signature": "void rcre_arena_temp_end(RCRE_ArenaTemp temp)"
+        },
+        {
+          "name": "rcre_graph_ctx_create",
+          "signature": "RCRE_GraphCtx* rcre_graph_ctx_create(size_t persistent_cap, size_t tape_cap)"
+        },
+        {
+          "name": "rcre_graph_ctx_reset_tape",
+          "signature": "void rcre_graph_ctx_reset_tape(RCRE_GraphCtx* ctx)"
+        },
+        {
+          "name": "rcre_graph_ctx_destroy",
+          "signature": "void rcre_graph_ctx_destroy(RCRE_GraphCtx* ctx)"
+        },
+        {
+          "name": "rcre_slice_empty",
+          "signature": "RCRE_Slice rcre_slice_empty(void)"
+        },
+        {
+          "name": "rcre_slice_from_parts",
+          "signature": "RCRE_Slice rcre_slice_from_parts(const void* data, size_t len)"
+        },
+        {
+          "name": "rcre_slice_from_cstr",
+          "signature": "RCRE_Slice rcre_slice_from_cstr(const char* cstr)"
+        },
+        {
+          "name": "rcre_slice_sub",
+          "signature": "RCRE_Slice rcre_slice_sub(RCRE_Slice s, size_t start, size_t end)"
+        },
+        {
+          "name": "rcre_slice_eq",
+          "signature": "bool rcre_slice_eq(RCRE_Slice a, RCRE_Slice b)"
+        },
+        {
+          "name": "rcre_slice_eq_cstr",
+          "signature": "bool rcre_slice_eq_cstr(RCRE_Slice a, const char* cstr)"
+        },
+        {
+          "name": "rcre_slice_starts_with",
+          "signature": "bool rcre_slice_starts_with(RCRE_Slice s, RCRE_Slice prefix)"
+        },
+        {
+          "name": "rcre_slice_ends_with",
+          "signature": "bool rcre_slice_ends_with(RCRE_Slice s, RCRE_Slice suffix)"
+        },
+        {
+          "name": "rcre_slice_trim_ascii",
+          "signature": "RCRE_Slice rcre_slice_trim_ascii(RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_slice_find_byte",
+          "signature": "size_t rcre_slice_find_byte(RCRE_Slice s, uint8_t needle)"
+        },
+        {
+          "name": "rcre_slice_rfind_byte",
+          "signature": "size_t rcre_slice_rfind_byte(RCRE_Slice s, uint8_t needle)"
+        },
+        {
+          "name": "rcre_slice_count_byte",
+          "signature": "size_t rcre_slice_count_byte(RCRE_Slice s, uint8_t needle)"
+        },
+        {
+          "name": "rcre_slice_split_once_byte",
+          "signature": "RCRE_SlicePair rcre_slice_split_once_byte(RCRE_Slice s, uint8_t delim)"
+        },
+        {
+          "name": "rcre_slice_split_once",
+          "signature": "RCRE_SlicePair rcre_slice_split_once(RCRE_Slice s, RCRE_Slice delim)"
+        },
+        {
+          "name": "rcre_slice_parse_i64",
+          "signature": "bool rcre_slice_parse_i64(RCRE_Slice s, int64_t* out_val)"
+        },
+        {
+          "name": "rcre_slice_parse_u64",
+          "signature": "bool rcre_slice_parse_u64(RCRE_Slice s, uint64_t* out_val)"
+        },
+        {
+          "name": "rcre_arena_cstr_dup",
+          "signature": "char* rcre_arena_cstr_dup(RCRE_Arena* arena, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_sb_init",
+          "signature": "RCRE_StrBuilder rcre_sb_init(RCRE_Arena* arena, size_t initial_cap)"
+        },
+        {
+          "name": "rcre_sb_append_slice",
+          "signature": "bool rcre_sb_append_slice(RCRE_StrBuilder* sb, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_sb_append_cstr",
+          "signature": "bool rcre_sb_append_cstr(RCRE_StrBuilder* sb, const char* cstr)"
+        },
+        {
+          "name": "rcre_sb_append_byte",
+          "signature": "bool rcre_sb_append_byte(RCRE_StrBuilder* sb, uint8_t b)"
+        },
+        {
+          "name": "rcre_sb_append_u64",
+          "signature": "bool rcre_sb_append_u64(RCRE_StrBuilder* sb, uint64_t val)"
+        },
+        {
+          "name": "rcre_sb_append_i64",
+          "signature": "bool rcre_sb_append_i64(RCRE_StrBuilder* sb, int64_t val)"
+        },
+        {
+          "name": "rcre_sb_to_slice",
+          "signature": "RCRE_Slice rcre_sb_to_slice(const RCRE_StrBuilder* sb)"
+        },
+        {
+          "name": "rcre_sb_to_cstr",
+          "signature": "char* rcre_sb_to_cstr(RCRE_StrBuilder* sb)"
+        },
+        {
+          "name": "rcre_tensor_create",
+          "signature": "RCRE_Tensor rcre_tensor_create(const size_t* shape, uint8_t ndim, RCRE_DType dtype, RCRE_Layout layout, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_tensor_from_buffer",
+          "signature": "RCRE_Tensor rcre_tensor_from_buffer(void* data, const size_t* shape, uint8_t ndim, RCRE_DType dtype, RCRE_Layout layout)"
+        },
+        {
+          "name": "rcre_tensor_slice",
+          "signature": "RCRE_Tensor rcre_tensor_slice(const RCRE_Tensor* src, const size_t* starts, const size_t* ends)"
+        },
+        {
+          "name": "rcre_tensor_reshape",
+          "signature": "RCRE_Tensor rcre_tensor_reshape(const RCRE_Tensor* src, const size_t* new_shape, uint8_t new_ndim)"
+        },
+        {
+          "name": "rcre_tensor_permute",
+          "signature": "RCRE_Tensor rcre_tensor_permute(const RCRE_Tensor* src, const uint8_t* order)"
+        },
+        {
+          "name": "rcre_tensor_transpose",
+          "signature": "RCRE_Tensor rcre_tensor_transpose(const RCRE_Tensor* src, uint8_t dim0, uint8_t dim1)"
+        },
+        {
+          "name": "rcre_tensor_is_contiguous",
+          "signature": "bool rcre_tensor_is_contiguous(const RCRE_Tensor* t)"
+        },
+        {
+          "name": "rcre_tensor_numel",
+          "signature": "size_t rcre_tensor_numel(const RCRE_Tensor* t)"
+        },
+        {
+          "name": "rcre_tensor_nbytes",
+          "signature": "size_t rcre_tensor_nbytes(const RCRE_Tensor* t)"
+        },
+        {
+          "name": "rcre_dtype_size",
+          "signature": "size_t rcre_dtype_size(RCRE_DType dtype)"
+        },
+        {
+          "name": "rcre_tensor_broadcast_shape",
+          "signature": "int rcre_tensor_broadcast_shape( const size_t* shape_a, uint8_t ndim_a, const size_t* shape_b, uint8_t ndim_b, size_t out_shape[RCRE_MAX_DIMS], uint8_t* out_ndim )"
+        },
+        {
+          "name": "rcre_tensor_broadcast_to",
+          "signature": "RCRE_Tensor rcre_tensor_broadcast_to( const RCRE_Tensor* src, const size_t* target_shape, uint8_t target_ndim )"
+        },
+        {
+          "name": "rcre_tensor_add_broadcast",
+          "signature": "int rcre_tensor_add_broadcast( const RCRE_Tensor* a, const RCRE_Tensor* b, RCRE_Arena* arena, RCRE_Tensor* dst )"
+        },
+        {
+          "name": "rcre_tensor_mul_broadcast",
+          "signature": "int rcre_tensor_mul_broadcast( const RCRE_Tensor* a, const RCRE_Tensor* b, RCRE_Arena* arena, RCRE_Tensor* dst )"
+        },
+        {
+          "name": "rcre_tensor_adapt",
+          "signature": "int rcre_tensor_adapt(const RCRE_Tensor* src, const RCRE_PreprocessSpec* spec, RCRE_Arena* arena, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_threadpool_create",
+          "signature": "RCRE_ThreadPool* rcre_threadpool_create(size_t num_threads)"
+        },
+        {
+          "name": "rcre_threadpool_create_ex",
+          "signature": "RCRE_ThreadPool* rcre_threadpool_create_ex(size_t num_threads, RCRE_QoSClass qos)"
+        },
+        {
+          "name": "rcre_threadpool_worker_count",
+          "signature": "size_t rcre_threadpool_worker_count(const RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_threadpool_parallel_for",
+          "signature": "void rcre_threadpool_parallel_for(RCRE_ThreadPool* pool, size_t count, rcre_task_fn task, void* arg)"
+        },
+        {
+          "name": "rcre_threadpool_parallel_for_indexed",
+          "signature": "void rcre_threadpool_parallel_for_indexed(RCRE_ThreadPool* pool, size_t count, rcre_task_indexed_fn task, void* arg)"
+        },
+        {
+          "name": "rcre_threadpool_parallel_for_2d",
+          "signature": "void rcre_threadpool_parallel_for_2d(RCRE_ThreadPool* pool, size_t height, size_t width, size_t tile_h, size_t tile_w, rcre_tile_fn tile_fn, void* arg)"
+        },
+        {
+          "name": "rcre_threadpool_destroy",
+          "signature": "void rcre_threadpool_destroy(RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_hal_gemm_f32_mt",
+          "signature": "void rcre_hal_gemm_f32_mt(RCRE_ThreadPool* pool, size_t M, size_t N, size_t K, float alpha, const float* A, size_t lda, const float* B, size_t ldb, float beta, float* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_hal_init",
+          "signature": "void rcre_hal_init(void)"
+        },
+        {
+          "name": "rcre_cpu_get_features",
+          "signature": "uint32_t rcre_cpu_get_features(void)"
+        },
+        {
+          "name": "rcre_cpu_get_brand",
+          "signature": "const char* rcre_cpu_get_brand(void)"
+        },
+        {
+          "name": "rcre_cpu_get_topology",
+          "signature": "RCRE_CpuTopology rcre_cpu_get_topology(void)"
+        },
+        {
+          "name": "rcre_cpu_get_memory_pressure",
+          "signature": "int rcre_cpu_get_memory_pressure(void)"
+        }
+      ]
+    },
+    "rcre_io.h": {
+      "layer": 1,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_CSVOptions",
+        "RCRE_DLDataTypeCode",
+        "RCRE_DLDeviceType",
+        "RCRE_DLTensor",
+        "RCRE_IOHint",
+        "RCRE_MappedFile",
+        "RCRE_SafeTensorEntry",
+        "RCRE_SafeTensorsArchive",
+        "RCRE_TensorStream"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_io_mmap_open",
+          "signature": "int rcre_io_mmap_open( const char* filepath, RCRE_IOHint hint, RCRE_MappedFile* out_map )"
+        },
+        {
+          "name": "rcre_io_mmap_from_buffer",
+          "signature": "int rcre_io_mmap_from_buffer( const void* buf, size_t size, RCRE_MappedFile* out_map )"
+        },
+        {
+          "name": "rcre_io_mmap_close",
+          "signature": "void rcre_io_mmap_close(RCRE_MappedFile* map)"
+        },
+        {
+          "name": "rcre_io_mmap_slice",
+          "signature": "RCRE_Slice rcre_io_mmap_slice(const RCRE_MappedFile* map)"
+        },
+        {
+          "name": "rcre_io_madvise_range",
+          "signature": "int rcre_io_madvise_range( const RCRE_MappedFile* map, size_t offset, size_t length, RCRE_IOHint hint )"
+        },
+        {
+          "name": "rcre_io_write_atomic",
+          "signature": "int rcre_io_write_atomic( const char* filepath, const void* data, size_t size )"
+        },
+        {
+          "name": "rcre_slice_parse_f32",
+          "signature": "bool rcre_slice_parse_f32(RCRE_Slice s, float* out_val)"
+        },
+        {
+          "name": "rcre_io_load_csv_ex",
+          "signature": "int rcre_io_load_csv_ex( const char* filepath, const RCRE_CSVOptions* opts, RCRE_Arena* arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_io_parse_csv_slice",
+          "signature": "int rcre_io_parse_csv_slice( RCRE_Slice csv_slice, const RCRE_CSVOptions* opts, RCRE_Arena* arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_io_save_npy",
+          "signature": "int rcre_io_save_npy( const RCRE_Tensor* tensor, const char* filepath )"
+        },
+        {
+          "name": "rcre_io_load_npy",
+          "signature": "int rcre_io_load_npy( const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_io_view_npy",
+          "signature": "int rcre_io_view_npy( const RCRE_MappedFile* map, RCRE_Tensor* out_view )"
+        },
+        {
+          "name": "rcre_io_safetensors_open",
+          "signature": "int rcre_io_safetensors_open( const char* filepath, RCRE_SafeTensorsArchive* out_archive )"
+        },
+        {
+          "name": "rcre_io_safetensors_open_from_buffer",
+          "signature": "int rcre_io_safetensors_open_from_buffer( const void* buf, size_t size, RCRE_SafeTensorsArchive* out_archive )"
+        },
+        {
+          "name": "rcre_io_safetensors_close",
+          "signature": "void rcre_io_safetensors_close(RCRE_SafeTensorsArchive* archive)"
+        },
+        {
+          "name": "rcre_io_safetensors_get_tensor",
+          "signature": "int rcre_io_safetensors_get_tensor( const RCRE_SafeTensorsArchive* archive, const char* name, RCRE_Arena* fallback_arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_io_safetensors_get_tensor_f32",
+          "signature": "int rcre_io_safetensors_get_tensor_f32( const RCRE_SafeTensorsArchive* archive, const char* name, RCRE_Arena* arena, RCRE_Tensor* out_f32_tensor )"
+        },
+        {
+          "name": "rcre_io_safetensors_get_tensor_slice_f32",
+          "signature": "int rcre_io_safetensors_get_tensor_slice_f32( const RCRE_SafeTensorsArchive* archive, const char* name, size_t start_row, size_t num_rows, RCRE_Arena* arena, RCRE_Tensor* out_slice )"
+        },
+        {
+          "name": "rcre_io_safetensors_save",
+          "signature": "int rcre_io_safetensors_save( const char* filepath, const char* const* names, const RCRE_Tensor* tensors, size_t num_tensors, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_io_byte_shuffle_32",
+          "signature": "void rcre_io_byte_shuffle_32(const void* src, void* dst, size_t num_elements)"
+        },
+        {
+          "name": "rcre_io_byte_unshuffle_32",
+          "signature": "void rcre_io_byte_unshuffle_32(const void* src, void* dst, size_t num_elements)"
+        },
+        {
+          "name": "rcre_io_byte_shuffle_16",
+          "signature": "void rcre_io_byte_shuffle_16(const void* src, void* dst, size_t num_elements)"
+        },
+        {
+          "name": "rcre_io_byte_unshuffle_16",
+          "signature": "void rcre_io_byte_unshuffle_16(const void* src, void* dst, size_t num_elements)"
+        },
+        {
+          "name": "rcre_f16_to_f32",
+          "signature": "void rcre_f16_to_f32(const void* src, float* dst, size_t numel)"
+        },
+        {
+          "name": "rcre_bf16_to_f32",
+          "signature": "void rcre_bf16_to_f32(const void* src, float* dst, size_t numel)"
+        },
+        {
+          "name": "rcre_f32_to_f16",
+          "signature": "void rcre_f32_to_f16(const float* src, void* dst, size_t numel)"
+        },
+        {
+          "name": "rcre_f32_to_bf16",
+          "signature": "void rcre_f32_to_bf16(const float* src, void* dst, size_t numel)"
+        },
+        {
+          "name": "rcre_tensor_to_f32",
+          "signature": "int rcre_tensor_to_f32( const RCRE_Tensor* src, RCRE_Arena* arena, RCRE_Tensor* dst_f32 )"
+        },
+        {
+          "name": "rcre_io_compress_tensor",
+          "signature": "int rcre_io_compress_tensor( const RCRE_Tensor* tensor, RCRE_Arena* arena, RCRE_Slice* out_slice )"
+        },
+        {
+          "name": "rcre_io_decompress_tensor",
+          "signature": "int rcre_io_decompress_tensor( RCRE_Slice compressed_frame, RCRE_Arena* arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_io_is_io_uring_available",
+          "signature": "bool rcre_io_is_io_uring_available(void)"
+        },
+        {
+          "name": "rcre_io_stream_enable_async",
+          "signature": "int rcre_io_stream_enable_async(RCRE_TensorStream* stream)"
+        },
+        {
+          "name": "rcre_io_stream_open_npy",
+          "signature": "int rcre_io_stream_open_npy( const char* filepath, size_t batch_rows, RCRE_Arena* arena, RCRE_TensorStream* out_stream )"
+        },
+        {
+          "name": "rcre_io_stream_next",
+          "signature": "bool rcre_io_stream_next( RCRE_TensorStream* stream, RCRE_Tensor* out_batch )"
+        },
+        {
+          "name": "rcre_io_stream_reset",
+          "signature": "void rcre_io_stream_reset(RCRE_TensorStream* stream)"
+        },
+        {
+          "name": "rcre_io_stream_close",
+          "signature": "void rcre_io_stream_close(RCRE_TensorStream* stream)"
+        },
+        {
+          "name": "rcre_io_to_dlpack",
+          "signature": "int rcre_io_to_dlpack( const RCRE_Tensor* src, RCRE_Arena* meta_arena, RCRE_DLTensor* out_dl )"
+        },
+        {
+          "name": "rcre_io_from_dlpack",
+          "signature": "int rcre_io_from_dlpack( const RCRE_DLTensor* dl, RCRE_Tensor* out_view )"
+        },
+        {
+          "name": "rcre_io_to_arrow",
+          "signature": "int rcre_io_to_arrow( const RCRE_Tensor* src, RCRE_Arena* meta_arena, RCRE_ArrowSchema* out_schema, RCRE_ArrowArray* out_array )"
+        },
+        {
+          "name": "rcre_io_from_arrow",
+          "signature": "int rcre_io_from_arrow( const RCRE_ArrowSchema* schema, const RCRE_ArrowArray* array, RCRE_Tensor* out_view )"
+        }
+      ]
+    },
+    "rcre_math.h": {
+      "layer": 1,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_Complex"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_fft_1d",
+          "signature": "int rcre_fft_1d(RCRE_Complex* data, size_t n, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ifft_1d",
+          "signature": "int rcre_ifft_1d(RCRE_Complex* data, size_t n, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_fft_2d",
+          "signature": "int rcre_fft_2d(const RCRE_Tensor* input, RCRE_Tensor* output_re, RCRE_Tensor* output_im, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ifft_2d",
+          "signature": "int rcre_ifft_2d(const RCRE_Tensor* input_re, const RCRE_Tensor* input_im, RCRE_Tensor* output, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_fftshift_2d",
+          "signature": "int rcre_fftshift_2d(RCRE_Tensor* tensor_re, RCRE_Tensor* tensor_im)"
+        },
+        {
+          "name": "rcre_ifftshift_2d",
+          "signature": "int rcre_ifftshift_2d(RCRE_Tensor* tensor_re, RCRE_Tensor* tensor_im)"
+        },
+        {
+          "name": "rcre_fft_filter_2d",
+          "signature": "int rcre_fft_filter_2d(RCRE_Tensor* spectrum_re, RCRE_Tensor* spectrum_im, float cutoff_radius, bool is_highpass, bool is_gaussian)"
+        },
+        {
+          "name": "rcre_linalg_gemm_f32",
+          "signature": "void rcre_linalg_gemm_f32(size_t M, size_t N, size_t K, float alpha, const float* A, size_t lda, const float* B, size_t ldb, float beta, float* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_linalg_gemm_f64",
+          "signature": "void rcre_linalg_gemm_f64(size_t M, size_t N, size_t K, double alpha, const double* A, size_t lda, const double* B, size_t ldb, double beta, double* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_linalg_gemm_blocked_f64",
+          "signature": "void rcre_linalg_gemm_blocked_f64(size_t M, size_t N, size_t K, double alpha, const double* A, size_t lda, const double* B, size_t ldb, double beta, double* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_linalg_gemv_f32",
+          "signature": "void rcre_linalg_gemv_f32(size_t M, size_t N, float alpha, const float* A, size_t lda, const float* x, float beta, float* y)"
+        },
+        {
+          "name": "rcre_linalg_gemv_f64",
+          "signature": "void rcre_linalg_gemv_f64(size_t M, size_t N, double alpha, const double* A, size_t lda, const double* x, double beta, double* y)"
+        },
+        {
+          "name": "rcre_linalg_axpy_f32",
+          "signature": "void rcre_linalg_axpy_f32(size_t n, float alpha, const float* x, float* y)"
+        },
+        {
+          "name": "rcre_linalg_axpy_f64",
+          "signature": "void rcre_linalg_axpy_f64(size_t n, double alpha, const double* x, double* y)"
+        },
+        {
+          "name": "rcre_linalg_scale_f32",
+          "signature": "void rcre_linalg_scale_f32(size_t n, float alpha, float* x)"
+        },
+        {
+          "name": "rcre_linalg_scale_f64",
+          "signature": "void rcre_linalg_scale_f64(size_t n, double alpha, double* x)"
+        },
+        {
+          "name": "rcre_linalg_dot_f32",
+          "signature": "float rcre_linalg_dot_f32(const float* x, const float* y, size_t n)"
+        },
+        {
+          "name": "rcre_linalg_dot_f64",
+          "signature": "double rcre_linalg_dot_f64(const double* x, const double* y, size_t n)"
+        },
+        {
+          "name": "rcre_linalg_sum_f32",
+          "signature": "float rcre_linalg_sum_f32(const float* x, size_t n)"
+        },
+        {
+          "name": "rcre_linalg_sum_f64",
+          "signature": "double rcre_linalg_sum_f64(const double* x, size_t n)"
+        },
+        {
+          "name": "rcre_linalg_trsm_f64",
+          "signature": "int rcre_linalg_trsm_f64(int uplo, int trans, int diag, double alpha, const double* A, size_t lda, double* X, size_t ldx, size_t n, size_t nrhs)"
+        },
+        {
+          "name": "rcre_linalg_trsv_f64",
+          "signature": "int rcre_linalg_trsv_f64(int uplo, int trans, int diag, double alpha, const double* A, size_t lda, double* x, size_t n)"
+        },
+        {
+          "name": "rcre_fft_1d_f64",
+          "signature": "int rcre_fft_1d_f64(const double* in_re, const double* in_im, double* out_re, double* out_im, size_t n, int invert)"
+        },
+        {
+          "name": "rcre_fft_pow2_f64",
+          "signature": "int rcre_fft_pow2_f64(double* re, double* im, size_t n, int invert)"
+        },
+        {
+          "name": "rcre_sum_neumaier_f64",
+          "signature": "double rcre_sum_neumaier_f64(const double* x, size_t n)"
+        },
+        {
+          "name": "rcre_sum_neumaier_f32",
+          "signature": "float rcre_sum_neumaier_f32(const float* x, size_t n)"
+        },
+        {
+          "name": "rcre_dot_neumaier_f64",
+          "signature": "double rcre_dot_neumaier_f64(const double* x, const double* y, size_t n)"
+        },
+        {
+          "name": "rcre_dot_neumaier_f32",
+          "signature": "float rcre_dot_neumaier_f32(const float* x, const float* y, size_t n)"
+        },
+        {
+          "name": "rcre_sum_pairwise_f64",
+          "signature": "double rcre_sum_pairwise_f64(const double* x, size_t n)"
+        },
+        {
+          "name": "rcre_sf_erf_f64",
+          "signature": "double rcre_sf_erf_f64(double x)"
+        },
+        {
+          "name": "rcre_sf_erf_f32",
+          "signature": "float rcre_sf_erf_f32(float x)"
+        },
+        {
+          "name": "rcre_sf_erfc_f64",
+          "signature": "double rcre_sf_erfc_f64(double x)"
+        },
+        {
+          "name": "rcre_sf_lgamma_f64",
+          "signature": "double rcre_sf_lgamma_f64(double x)"
+        },
+        {
+          "name": "rcre_sf_digamma_f64",
+          "signature": "double rcre_sf_digamma_f64(double x)"
+        },
+        {
+          "name": "rcre_sf_logsumexp_f64",
+          "signature": "double rcre_sf_logsumexp_f64(const double* x, size_t n)"
+        },
+        {
+          "name": "rcre_sf_logsumexp_f32",
+          "signature": "float rcre_sf_logsumexp_f32(const float* x, size_t n)"
+        },
+        {
+          "name": "rcre_sf_expit_f64",
+          "signature": "double rcre_sf_expit_f64(double x)"
+        },
+        {
+          "name": "rcre_sf_expit_f32",
+          "signature": "float rcre_sf_expit_f32(float x)"
+        },
+        {
+          "name": "rcre_sf_norm_cdf_f64",
+          "signature": "double rcre_sf_norm_cdf_f64(double x)"
+        }
+      ]
+    },
+    "rcre_prof.h": {
+      "layer": 1,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_ProfContext",
+        "RCRE_ProfEvent",
+        "RCRE_ProfScope"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_prof_now_ns",
+          "signature": "uint64_t rcre_prof_now_ns(void)"
+        },
+        {
+          "name": "rcre_prof_cycles",
+          "signature": "uint64_t rcre_prof_cycles(void)"
+        },
+        {
+          "name": "rcre_prof_cycles_freq",
+          "signature": "uint64_t rcre_prof_cycles_freq(void)"
+        },
+        {
+          "name": "rcre_prof_cpu_time_ns",
+          "signature": "void rcre_prof_cpu_time_ns(uint64_t* user_ns, uint64_t* sys_ns)"
+        },
+        {
+          "name": "rcre_prof_disk_io_bytes",
+          "signature": "int rcre_prof_disk_io_bytes(uint64_t* read_bytes, uint64_t* write_bytes)"
+        },
+        {
+          "name": "rcre_prof_rss_bytes",
+          "signature": "uint64_t rcre_prof_rss_bytes(void)"
+        },
+        {
+          "name": "rcre_prof_scope_begin",
+          "signature": "RCRE_ProfScope rcre_prof_scope_begin(struct RCRE_ProfContext* ctx, const char* name)"
+        },
+        {
+          "name": "rcre_prof_scope_end",
+          "signature": "uint64_t rcre_prof_scope_end(RCRE_ProfScope* scope)"
+        },
+        {
+          "name": "rcre_prof_to_ns",
+          "signature": "double rcre_prof_to_ns(uint64_t duration)"
+        },
+        {
+          "name": "rcre_prof_init",
+          "signature": "RCRE_ProfContext* rcre_prof_init(size_t capacity)"
+        },
+        {
+          "name": "rcre_prof_free",
+          "signature": "void rcre_prof_free(RCRE_ProfContext* ctx)"
+        },
+        {
+          "name": "rcre_prof_global",
+          "signature": "RCRE_ProfContext* rcre_prof_global(void)"
+        },
+        {
+          "name": "rcre_prof_set_global",
+          "signature": "void rcre_prof_set_global(RCRE_ProfContext* ctx)"
+        },
+        {
+          "name": "rcre_prof_mark",
+          "signature": "void rcre_prof_mark(RCRE_ProfContext* ctx, const char* name, double value)"
+        },
+        {
+          "name": "rcre_prof_sample_rss",
+          "signature": "void rcre_prof_sample_rss(RCRE_ProfContext* ctx)"
+        },
+        {
+          "name": "rcre_prof_sample_arena",
+          "signature": "void rcre_prof_sample_arena(RCRE_ProfContext* ctx, struct RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_prof_io_record",
+          "signature": "void rcre_prof_io_record(RCRE_ProfContext* ctx, bool is_write, uint64_t bytes)"
+        },
+        {
+          "name": "rcre_prof_sample_io",
+          "signature": "void rcre_prof_sample_io(RCRE_ProfContext* ctx)"
+        },
+        {
+          "name": "rcre_prof_print_summary",
+          "signature": "void rcre_prof_print_summary(RCRE_ProfContext* ctx, FILE* out)"
+        },
+        {
+          "name": "rcre_prof_export_perfetto_json",
+          "signature": "bool rcre_prof_export_perfetto_json(RCRE_ProfContext* ctx, const char* filepath)"
+        },
+        {
+          "name": "rcre_prof_export_html",
+          "signature": "bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath)"
+        }
+      ]
+    },
+    "rcre_rng.h": {
+      "layer": 1,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_QRNG",
+        "RCRE_RNG"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_rng_pcg_init_parts",
+          "signature": "void rcre_rng_pcg_init_parts(RCRE_RNG* r, uint64_t s0, uint64_t s1, uint64_t s2, uint64_t s3)"
+        },
+        {
+          "name": "rcre_rng_pcg_init",
+          "signature": "void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed)"
+        },
+        {
+          "name": "rcre_rng_pcg_next_u64",
+          "signature": "uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r)"
+        },
+        {
+          "name": "rcre_rng_pcg_next_u32",
+          "signature": "uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r)"
+        },
+        {
+          "name": "rcre_rng_pcg_next_f64",
+          "signature": "double rcre_rng_pcg_next_f64(RCRE_RNG* r)"
+        },
+        {
+          "name": "rcre_rng_pcg_next_f32",
+          "signature": "float rcre_rng_pcg_next_f32(RCRE_RNG* r)"
+        },
+        {
+          "name": "rcre_rng_pcg_substream",
+          "signature": "void rcre_rng_pcg_substream(const RCRE_RNG* base, uint64_t id, RCRE_RNG* out)"
+        },
+        {
+          "name": "rcre_rng_pcg_skip",
+          "signature": "void rcre_rng_pcg_skip(RCRE_RNG* r, uint64_t n)"
+        },
+        {
+          "name": "rcre_qrng_sobol_at",
+          "signature": "void rcre_qrng_sobol_at(uint64_t n, int d, double* out)"
+        },
+        {
+          "name": "rcre_qrng_sobol_init",
+          "signature": "void rcre_qrng_sobol_init(RCRE_QRNG* q, int d)"
+        },
+        {
+          "name": "rcre_qrng_sobol_point",
+          "signature": "void rcre_qrng_sobol_point(RCRE_QRNG* q, double* out)"
+        },
+        {
+          "name": "rcre_qrng_halton_at",
+          "signature": "void rcre_qrng_halton_at(uint64_t n, int k, double* out)"
+        },
+        {
+          "name": "rcre_qrng_halton_init",
+          "signature": "void rcre_qrng_halton_init(RCRE_QRNG* q, int k)"
+        },
+        {
+          "name": "rcre_qrng_halton_point",
+          "signature": "void rcre_qrng_halton_point(RCRE_QRNG* q, double* out)"
+        },
+        {
+          "name": "rcre_rng_philox4x32",
+          "signature": "void rcre_rng_philox4x32(uint64_t counter, uint64_t key, uint32_t out[4])"
+        },
+        {
+          "name": "rcre_rng_philox4x32_fill",
+          "signature": "int rcre_rng_philox4x32_fill(uint32_t* out, size_t n, uint64_t counter0, uint64_t key)"
+        }
+      ]
+    },
+    "rcre_str.h": {
+      "layer": 1,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_SplitIter",
+        "RCRE_StrBuf",
+        "RCRE_StrPool",
+        "RCRE_StrPoolEntry"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_strbuf_init",
+          "signature": "RCRE_StrBuf rcre_strbuf_init(void* backing, size_t cap)"
+        },
+        {
+          "name": "rcre_strbuf_reset",
+          "signature": "void rcre_strbuf_reset(RCRE_StrBuf* sb)"
+        },
+        {
+          "name": "rcre_strbuf_copy",
+          "signature": "bool rcre_strbuf_copy(RCRE_StrBuf* sb, RCRE_Slice src)"
+        },
+        {
+          "name": "rcre_strbuf_copy_cstr",
+          "signature": "bool rcre_strbuf_copy_cstr(RCRE_StrBuf* sb, const char* cstr)"
+        },
+        {
+          "name": "rcre_strbuf_copy_utf8",
+          "signature": "bool rcre_strbuf_copy_utf8(RCRE_StrBuf* sb, RCRE_Slice src)"
+        },
+        {
+          "name": "rcre_strbuf_append",
+          "signature": "bool rcre_strbuf_append(RCRE_StrBuf* sb, RCRE_Slice src)"
+        },
+        {
+          "name": "rcre_strbuf_append_cstr",
+          "signature": "bool rcre_strbuf_append_cstr(RCRE_StrBuf* sb, const char* cstr)"
+        },
+        {
+          "name": "rcre_strbuf_append_utf8",
+          "signature": "bool rcre_strbuf_append_utf8(RCRE_StrBuf* sb, RCRE_Slice src)"
+        },
+        {
+          "name": "rcre_strbuf_append_byte",
+          "signature": "bool rcre_strbuf_append_byte(RCRE_StrBuf* sb, uint8_t b)"
+        },
+        {
+          "name": "rcre_strbuf_append_cp",
+          "signature": "bool rcre_strbuf_append_cp(RCRE_StrBuf* sb, uint32_t cp)"
+        },
+        {
+          "name": "rcre_strbuf_append_u64",
+          "signature": "bool rcre_strbuf_append_u64(RCRE_StrBuf* sb, uint64_t val)"
+        },
+        {
+          "name": "rcre_strbuf_append_i64",
+          "signature": "bool rcre_strbuf_append_i64(RCRE_StrBuf* sb, int64_t val)"
+        },
+        {
+          "name": "rcre_strbuf_append_hex",
+          "signature": "bool rcre_strbuf_append_hex(RCRE_StrBuf* sb, uint64_t val, bool uppercase)"
+        },
+        {
+          "name": "rcre_strbuf_append_f64",
+          "signature": "bool rcre_strbuf_append_f64(RCRE_StrBuf* sb, double val, int precision)"
+        },
+        {
+          "name": "rcre_strbuf_vfmt",
+          "signature": "bool rcre_strbuf_vfmt(RCRE_StrBuf* sb, const char* fmt, va_list ap)"
+        },
+        {
+          "name": "rcre_strbuf_fmt",
+          "signature": "bool rcre_strbuf_fmt(RCRE_StrBuf* sb, const char* fmt, ...)"
+        },
+        {
+          "name": "rcre_strbuf_as_slice",
+          "signature": "RCRE_Slice rcre_strbuf_as_slice(const RCRE_StrBuf* sb)"
+        },
+        {
+          "name": "rcre_strbuf_cstr",
+          "signature": "const char* rcre_strbuf_cstr(const RCRE_StrBuf* sb)"
+        },
+        {
+          "name": "rcre_cstr_copy_bounded",
+          "signature": "bool rcre_cstr_copy_bounded(char* dst, size_t dst_cap, RCRE_Slice src)"
+        },
+        {
+          "name": "rcre_slice_cmp",
+          "signature": "int rcre_slice_cmp(RCRE_Slice a, RCRE_Slice b)"
+        },
+        {
+          "name": "rcre_slice_eq_ascii_ci",
+          "signature": "bool rcre_slice_eq_ascii_ci(RCRE_Slice a, RCRE_Slice b)"
+        },
+        {
+          "name": "rcre_slice_cmp_ascii_ci",
+          "signature": "int rcre_slice_cmp_ascii_ci(RCRE_Slice a, RCRE_Slice b)"
+        },
+        {
+          "name": "rcre_slice_hash64",
+          "signature": "uint64_t rcre_slice_hash64(RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_slice_hash64_seeded",
+          "signature": "uint64_t rcre_slice_hash64_seeded(RCRE_Slice s, uint64_t seed)"
+        },
+        {
+          "name": "rcre_slice_find",
+          "signature": "size_t rcre_slice_find(RCRE_Slice hay, RCRE_Slice needle)"
+        },
+        {
+          "name": "rcre_slice_rfind",
+          "signature": "size_t rcre_slice_rfind(RCRE_Slice hay, RCRE_Slice needle)"
+        },
+        {
+          "name": "rcre_slice_contains",
+          "signature": "bool rcre_slice_contains(RCRE_Slice hay, RCRE_Slice needle)"
+        },
+        {
+          "name": "rcre_slice_find_any_byte",
+          "signature": "size_t rcre_slice_find_any_byte(RCRE_Slice s, RCRE_Slice charset)"
+        },
+        {
+          "name": "rcre_slice_span_bytes",
+          "signature": "size_t rcre_slice_span_bytes(RCRE_Slice s, RCRE_Slice charset)"
+        },
+        {
+          "name": "rcre_slice_trim_left_ascii",
+          "signature": "RCRE_Slice rcre_slice_trim_left_ascii(RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_slice_trim_right_ascii",
+          "signature": "RCRE_Slice rcre_slice_trim_right_ascii(RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_slice_trim_chars",
+          "signature": "RCRE_Slice rcre_slice_trim_chars(RCRE_Slice s, RCRE_Slice charset)"
+        },
+        {
+          "name": "rcre_slice_strip_prefix",
+          "signature": "RCRE_Slice rcre_slice_strip_prefix(RCRE_Slice s, RCRE_Slice prefix, bool* stripped)"
+        },
+        {
+          "name": "rcre_slice_strip_suffix",
+          "signature": "RCRE_Slice rcre_slice_strip_suffix(RCRE_Slice s, RCRE_Slice suffix, bool* stripped)"
+        },
+        {
+          "name": "rcre_split_byte_init",
+          "signature": "RCRE_SplitIter rcre_split_byte_init(RCRE_Slice s, uint8_t delim)"
+        },
+        {
+          "name": "rcre_split_slice_init",
+          "signature": "RCRE_SplitIter rcre_split_slice_init(RCRE_Slice s, RCRE_Slice delim)"
+        },
+        {
+          "name": "rcre_split_next",
+          "signature": "bool rcre_split_next(RCRE_SplitIter* it, RCRE_Slice* out_token)"
+        },
+        {
+          "name": "rcre_split_line_next",
+          "signature": "bool rcre_split_line_next(RCRE_Slice* cursor, RCRE_Slice* out_line)"
+        },
+        {
+          "name": "rcre_slice_parse_hex_u64",
+          "signature": "bool rcre_slice_parse_hex_u64(RCRE_Slice s, uint64_t* out_val)"
+        },
+        {
+          "name": "rcre_slice_parse_bool",
+          "signature": "bool rcre_slice_parse_bool(RCRE_Slice s, bool* out_val)"
+        },
+        {
+          "name": "rcre_slice_parse_f64",
+          "signature": "bool rcre_slice_parse_f64(RCRE_Slice s, double* out_val)"
+        },
+        {
+          "name": "rcre_sb_reset",
+          "signature": "void rcre_sb_reset(RCRE_StrBuilder* sb)"
+        },
+        {
+          "name": "rcre_sb_append_hex",
+          "signature": "bool rcre_sb_append_hex(RCRE_StrBuilder* sb, uint64_t val, bool uppercase)"
+        },
+        {
+          "name": "rcre_sb_append_f64",
+          "signature": "bool rcre_sb_append_f64(RCRE_StrBuilder* sb, double val, int precision)"
+        },
+        {
+          "name": "rcre_sb_append_cp",
+          "signature": "bool rcre_sb_append_cp(RCRE_StrBuilder* sb, uint32_t cp)"
+        },
+        {
+          "name": "rcre_sb_append_repeat",
+          "signature": "bool rcre_sb_append_repeat(RCRE_StrBuilder* sb, RCRE_Slice unit, size_t count)"
+        },
+        {
+          "name": "rcre_sb_append_vfmt",
+          "signature": "bool rcre_sb_append_vfmt(RCRE_StrBuilder* sb, const char* fmt, va_list ap)"
+        },
+        {
+          "name": "rcre_sb_append_fmt",
+          "signature": "bool rcre_sb_append_fmt(RCRE_StrBuilder* sb, const char* fmt, ...)"
+        },
+        {
+          "name": "rcre_sb_append_escape_json",
+          "signature": "bool rcre_sb_append_escape_json(RCRE_StrBuilder* sb, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_sb_append_escape_csv",
+          "signature": "bool rcre_sb_append_escape_csv(RCRE_StrBuilder* sb, RCRE_Slice s, uint8_t delim)"
+        },
+        {
+          "name": "rcre_str_dup",
+          "signature": "RCRE_Slice rcre_str_dup(RCRE_Arena* arena, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_str_concat",
+          "signature": "RCRE_Slice rcre_str_concat(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b)"
+        },
+        {
+          "name": "rcre_str_join",
+          "signature": "RCRE_Slice rcre_str_join(RCRE_Arena* arena, const RCRE_Slice* parts, size_t count, RCRE_Slice sep)"
+        },
+        {
+          "name": "rcre_str_replace_all",
+          "signature": "RCRE_Slice rcre_str_replace_all(RCRE_Arena* arena, RCRE_Slice s, RCRE_Slice old_sub, RCRE_Slice new_sub)"
+        },
+        {
+          "name": "rcre_str_to_lower_ascii",
+          "signature": "RCRE_Slice rcre_str_to_lower_ascii(RCRE_Arena* arena, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_str_to_upper_ascii",
+          "signature": "RCRE_Slice rcre_str_to_upper_ascii(RCRE_Arena* arena, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_str_fmt",
+          "signature": "RCRE_Slice rcre_str_fmt(RCRE_Arena* arena, const char* fmt, ...)"
+        },
+        {
+          "name": "rcre_utf8_validate",
+          "signature": "bool rcre_utf8_validate(RCRE_Slice s, size_t* out_err_offset)"
+        },
+        {
+          "name": "rcre_utf8_is_ascii",
+          "signature": "bool rcre_utf8_is_ascii(RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_utf8_count",
+          "signature": "size_t rcre_utf8_count(RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_utf8_decode_next",
+          "signature": "int rcre_utf8_decode_next(RCRE_Slice* cursor, uint32_t* out_cp)"
+        },
+        {
+          "name": "rcre_utf8_decode_prev",
+          "signature": "int rcre_utf8_decode_prev(RCRE_Slice* cursor, uint32_t* out_cp)"
+        },
+        {
+          "name": "rcre_utf8_encode",
+          "signature": "size_t rcre_utf8_encode(uint32_t cp, uint8_t out[4])"
+        },
+        {
+          "name": "rcre_utf8_truncate_bytes",
+          "signature": "RCRE_Slice rcre_utf8_truncate_bytes(RCRE_Slice s, size_t max_bytes)"
+        },
+        {
+          "name": "rcre_utf8_sub_codepoints",
+          "signature": "RCRE_Slice rcre_utf8_sub_codepoints(RCRE_Slice s, size_t start_cp, size_t count_cp)"
+        },
+        {
+          "name": "rcre_strpool_init",
+          "signature": "int rcre_strpool_init(RCRE_StrPool* pool, RCRE_Arena* arena, size_t initial_cap)"
+        },
+        {
+          "name": "rcre_strpool_intern",
+          "signature": "RCRE_StrId rcre_strpool_intern(RCRE_StrPool* pool, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_strpool_find",
+          "signature": "RCRE_StrId rcre_strpool_find(const RCRE_StrPool* pool, RCRE_Slice s)"
+        },
+        {
+          "name": "rcre_strpool_get",
+          "signature": "RCRE_Slice rcre_strpool_get(const RCRE_StrPool* pool, RCRE_StrId id)"
+        },
+        {
+          "name": "rcre_strpool_cstr",
+          "signature": "const char* rcre_strpool_cstr(const RCRE_StrPool* pool, RCRE_StrId id)"
+        },
+        {
+          "name": "rcre_strpool_count",
+          "signature": "size_t rcre_strpool_count(const RCRE_StrPool* pool)"
+        },
+        {
+          "name": "rcre_path_basename",
+          "signature": "RCRE_Slice rcre_path_basename(RCRE_Slice path)"
+        },
+        {
+          "name": "rcre_path_dirname",
+          "signature": "RCRE_Slice rcre_path_dirname(RCRE_Slice path)"
+        },
+        {
+          "name": "rcre_path_ext",
+          "signature": "RCRE_Slice rcre_path_ext(RCRE_Slice path)"
+        },
+        {
+          "name": "rcre_path_stem",
+          "signature": "RCRE_Slice rcre_path_stem(RCRE_Slice path)"
+        },
+        {
+          "name": "rcre_path_join",
+          "signature": "RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b)"
+        }
+      ]
+    },
+    "rcre_zarr.h": {
+      "layer": 1,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_ZarrArray",
+        "RCRE_ZarrCreate",
+        "RCRE_ZarrDType"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_zarr_create_group_root",
+          "signature": "int rcre_zarr_create_group_root(const char* root_dir)"
+        },
+        {
+          "name": "rcre_zarr_create",
+          "signature": "RCRE_ZarrArray* rcre_zarr_create(const char* root_dir, const char* name, const RCRE_ZarrCreate* opt)"
+        },
+        {
+          "name": "rcre_zarr_open",
+          "signature": "RCRE_ZarrArray* rcre_zarr_open(const char* root_dir, const char* name)"
+        },
+        {
+          "name": "rcre_zarr_close",
+          "signature": "void rcre_zarr_close(RCRE_ZarrArray* arr)"
+        },
+        {
+          "name": "rcre_zarr_ndim",
+          "signature": "int rcre_zarr_ndim(const RCRE_ZarrArray* arr)"
+        },
+        {
+          "name": "rcre_zarr_shape",
+          "signature": "int rcre_zarr_shape(const RCRE_ZarrArray* arr, size_t* out)"
+        },
+        {
+          "name": "rcre_zarr_chunk_shape",
+          "signature": "int rcre_zarr_chunk_shape(const RCRE_ZarrArray* arr, size_t* out)"
+        },
+        {
+          "name": "rcre_zarr_dtype",
+          "signature": "RCRE_ZarrDType rcre_zarr_dtype(const RCRE_ZarrArray* arr)"
+        },
+        {
+          "name": "rcre_zarr_itemsize",
+          "signature": "size_t rcre_zarr_itemsize(const RCRE_ZarrArray* arr)"
+        },
+        {
+          "name": "rcre_zarr_nchunks",
+          "signature": "int rcre_zarr_nchunks(const RCRE_ZarrArray* arr, size_t* out)"
+        },
+        {
+          "name": "rcre_zarr_fill_value",
+          "signature": "int rcre_zarr_fill_value(const RCRE_ZarrArray* arr, void* out)"
+        },
+        {
+          "name": "rcre_zarr_codec_available",
+          "signature": "int rcre_zarr_codec_available(const char* name)"
+        },
+        {
+          "name": "rcre_zarr_register_codec",
+          "signature": "int rcre_zarr_register_codec( const char* name, int (*decode)(const uint8_t*, size_t, uint8_t*, size_t), int (*encode)(const uint8_t*, size_t, int, uint8_t**, size_t*))"
+        },
+        {
+          "name": "rcre_zarr_zstd_ensure_registered",
+          "signature": "void rcre_zarr_zstd_ensure_registered(void)"
+        },
+        {
+          "name": "rcre_zarr_zstd_set_ensure_hook",
+          "signature": "void rcre_zarr_zstd_set_ensure_hook(void (*fn)(void))"
+        },
+        {
+          "name": "rcre_zarr_read_chunk",
+          "signature": "int rcre_zarr_read_chunk(const RCRE_ZarrArray* arr, const size_t* cidx, void* out)"
+        },
+        {
+          "name": "rcre_zarr_write_chunk",
+          "signature": "int rcre_zarr_write_chunk(const RCRE_ZarrArray* arr, const size_t* cidx, const void* in)"
+        },
+        {
+          "name": "rcre_zarr_chunk_exists",
+          "signature": "int rcre_zarr_chunk_exists(const RCRE_ZarrArray* arr, const size_t* cidx)"
+        },
+        {
+          "name": "rcre_zarr_read_array",
+          "signature": "int rcre_zarr_read_array(const RCRE_ZarrArray* arr, void* out, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_zarr_write_array",
+          "signature": "int rcre_zarr_write_array(const RCRE_ZarrArray* arr, const void* in, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_zarr_write_block",
+          "signature": "int rcre_zarr_write_block(const RCRE_ZarrArray* arr, const size_t* lo, const size_t* hi, const void* in, size_t in_stride0, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_zarr_for_each_chunk",
+          "signature": "int rcre_zarr_for_each_chunk(const RCRE_ZarrArray* arr, RCRE_ZarrChunkFn fn, void* user, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_zarr_reduce_sum",
+          "signature": "int rcre_zarr_reduce_sum(const RCRE_ZarrArray* arr, void* out, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_f16_to_f64",
+          "signature": "double rcre_f16_to_f64(uint16_t bits)"
+        },
+        {
+          "name": "rcre_f16_from_f64",
+          "signature": "uint16_t rcre_f16_from_f64(double v)"
+        }
+      ]
+    },
+    "rcre_codec.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_io.h"
+      ],
+      "types": [
+        "RCRE_ONNXModel",
+        "RCRE_ONNXNode",
+        "RCRE_ONNXOpType",
+        "RCRE_ONNXTensor"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_codec_load_ppm",
+          "signature": "int rcre_codec_load_ppm(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img)"
+        },
+        {
+          "name": "rcre_codec_save_ppm",
+          "signature": "int rcre_codec_save_ppm(const RCRE_Tensor* img, const char* filepath)"
+        },
+        {
+          "name": "rcre_codec_load_bmp",
+          "signature": "int rcre_codec_load_bmp(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img)"
+        },
+        {
+          "name": "rcre_codec_save_bmp",
+          "signature": "int rcre_codec_save_bmp(const RCRE_Tensor* img, const char* filepath)"
+        },
+        {
+          "name": "rcre_codec_load_png_from_buffer",
+          "signature": "int rcre_codec_load_png_from_buffer(const void* buf, size_t size, RCRE_Arena* arena, RCRE_Tensor* out_img)"
+        },
+        {
+          "name": "rcre_codec_load_png",
+          "signature": "int rcre_codec_load_png(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img)"
+        },
+        {
+          "name": "rcre_codec_save_png",
+          "signature": "int rcre_codec_save_png(const RCRE_Tensor* img, const char* filepath)"
+        },
+        {
+          "name": "rcre_codec_load_jpeg_from_buffer",
+          "signature": "int rcre_codec_load_jpeg_from_buffer(const void* buf, size_t size, RCRE_Arena* arena, RCRE_Tensor* out_img)"
+        },
+        {
+          "name": "rcre_codec_load_jpeg",
+          "signature": "int rcre_codec_load_jpeg(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img)"
+        },
+        {
+          "name": "rcre_codec_save_jpeg",
+          "signature": "int rcre_codec_save_jpeg(const RCRE_Tensor* img, const char* filepath, int quality)"
+        },
+        {
+          "name": "rcre_onnx_load_buffer",
+          "signature": "int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNXModel* out_model)"
+        },
+        {
+          "name": "rcre_onnx_run",
+          "signature": "int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor* input, RCRE_Arena* arena, RCRE_Tensor* output)"
+        },
+        {
+          "name": "rcre_onnx_free",
+          "signature": "void rcre_onnx_free(RCRE_ONNXModel* model)"
+        },
+        {
+          "name": "rcre_onnx_build_mlp_protobuf",
+          "signature": "size_t rcre_onnx_build_mlp_protobuf( uint8_t* dst, size_t max_bytes, const float* w1, const float* b1, size_t in_dim, size_t hid_dim, const float* w2, const float* b2, size_t out_dim )"
+        }
+      ]
+    },
+    "rcre_cv.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_CV_Descriptor",
+        "RCRE_CV_Interp",
+        "RCRE_CV_Match",
+        "RCRE_CV_Point",
+        "RCRE_Conv2DParams",
+        "RCRE_ORBKeypoint"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_cv_rgb_to_gray",
+          "signature": "int rcre_cv_rgb_to_gray(const RCRE_Tensor* src, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_cv_bgr_to_rgb",
+          "signature": "int rcre_cv_bgr_to_rgb(const RCRE_Tensor* src, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_cv_rgb_to_hsv",
+          "signature": "int rcre_cv_rgb_to_hsv(const RCRE_Tensor* src, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_cv_hsv_to_rgb",
+          "signature": "int rcre_cv_hsv_to_rgb(const RCRE_Tensor* src, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_cv_scale_channel",
+          "signature": "int rcre_cv_scale_channel(RCRE_Tensor* tensor, size_t channel_idx, float scale)"
+        },
+        {
+          "name": "rcre_cv_shift_channel",
+          "signature": "int rcre_cv_shift_channel(RCRE_Tensor* tensor, size_t channel_idx, float shift)"
+        },
+        {
+          "name": "rcre_cv_clamp",
+          "signature": "int rcre_cv_clamp(RCRE_Tensor* tensor, float min_val, float max_val)"
+        },
+        {
+          "name": "rcre_cv_resize_nn",
+          "signature": "int rcre_cv_resize_nn(const RCRE_Tensor* src, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_cv_resize_bilinear",
+          "signature": "int rcre_cv_resize_bilinear(const RCRE_Tensor* src, RCRE_Tensor* dst)"
+        },
+        {
+          "name": "rcre_cv_resize_gm",
+          "signature": "int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst, RCRE_CV_Interp interp, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_gaussian_blur",
+          "signature": "int rcre_cv_gaussian_blur(const RCRE_Tensor* src, RCRE_Tensor* dst, float sigma, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_sobel",
+          "signature": "int rcre_cv_sobel(const RCRE_Tensor* src, RCRE_Tensor* dst_dx, RCRE_Tensor* dst_dy, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_convolve_2d",
+          "signature": "int rcre_cv_convolve_2d(const RCRE_Tensor* src, const RCRE_Tensor* kernel, RCRE_Tensor* dst, bool preserve_channels, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_filter_box",
+          "signature": "int rcre_cv_filter_box(RCRE_Tensor* kernel, int size, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_filter_sharpen",
+          "signature": "int rcre_cv_filter_sharpen(RCRE_Tensor* kernel, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_filter_emboss",
+          "signature": "int rcre_cv_filter_emboss(RCRE_Tensor* kernel, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_filter_highpass",
+          "signature": "int rcre_cv_filter_highpass(RCRE_Tensor* kernel, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_harris_response",
+          "signature": "int rcre_cv_harris_response(const RCRE_Tensor* src, RCRE_Tensor* dst_r, float sigma, float k, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_nms_2d",
+          "signature": "int rcre_cv_nms_2d(const RCRE_Tensor* src, RCRE_Tensor* dst, int window_radius, float threshold)"
+        },
+        {
+          "name": "rcre_cv_harris_detect",
+          "signature": "int rcre_cv_harris_detect(const RCRE_Tensor* src, float sigma, float threshold, int nms_radius, RCRE_CV_Descriptor** out_desc, int* out_count, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_match_descriptors",
+          "signature": "int rcre_cv_match_descriptors(const RCRE_CV_Descriptor* a, int na, const RCRE_CV_Descriptor* b, int nb, float ratio_thresh, RCRE_CV_Match** out_matches, int* out_count, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_fast_detect",
+          "signature": "int rcre_cv_fast_detect(const RCRE_Tensor* gray_f32, float threshold, int max_keypoints, RCRE_ORBKeypoint** out_kps, int* out_count, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_orb_extract",
+          "signature": "int rcre_cv_orb_extract(const RCRE_Tensor* gray_f32, RCRE_ORBKeypoint* kps, int count)"
+        },
+        {
+          "name": "rcre_cv_orb_match",
+          "signature": "int rcre_cv_orb_match(const RCRE_ORBKeypoint* a, int na, const RCRE_ORBKeypoint* b, int nb, int max_hamming, RCRE_CV_Match** out_matches, int* out_count, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_draw_markers",
+          "signature": "void rcre_cv_draw_markers(RCRE_Tensor* image, const RCRE_CV_Point* points, int count, float r, float g, float b)"
+        },
+        {
+          "name": "rcre_cv_compute_homography_dlt",
+          "signature": "int rcre_cv_compute_homography_dlt(const RCRE_CV_Match* matches, int n, float H[3][3], RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_find_homography_ransac",
+          "signature": "int rcre_cv_find_homography_ransac(RCRE_CV_Match* matches, int n, float inlier_thresh, int iters, int cutoff, float out_H[3][3], int* out_inliers, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_warp_perspective",
+          "signature": "int rcre_cv_warp_perspective(const RCRE_Tensor* src, const float H[3][3], RCRE_Tensor* dst, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_cylindrical_project",
+          "signature": "int rcre_cv_cylindrical_project(const RCRE_Tensor* src, float f, RCRE_Tensor* dst, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_stitch_panorama",
+          "signature": "int rcre_cv_stitch_panorama(const RCRE_Tensor* a, const RCRE_Tensor* b, float f_cylindrical, float sigma, float thresh, int nms, float inlier_thresh, int iters, RCRE_Tensor* dst, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_integral_image",
+          "signature": "int rcre_cv_integral_image(const RCRE_Tensor* src, RCRE_Tensor* dst_integral)"
+        },
+        {
+          "name": "rcre_cv_box_filter_integral",
+          "signature": "int rcre_cv_box_filter_integral(const RCRE_Tensor* integral, RCRE_Tensor* dst, int box_radius)"
+        },
+        {
+          "name": "rcre_cv_optical_flow_lk",
+          "signature": "int rcre_cv_optical_flow_lk(const RCRE_Tensor* curr, const RCRE_Tensor* prev, RCRE_Tensor* dst_velocity, int window_size, int stride, float max_v, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cv_draw_flow",
+          "signature": "void rcre_cv_draw_flow(RCRE_Tensor* canvas, const RCRE_Tensor* velocity, int stride, float scale)"
+        },
+        {
+          "name": "rcre_nn_conv2d",
+          "signature": "int rcre_nn_conv2d(const RCRE_Tensor* input, const RCRE_Tensor* weights, const RCRE_Tensor* bias, const RCRE_Conv2DParams* params, RCRE_Tensor* output, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_nn_depthwise_conv2d",
+          "signature": "int rcre_nn_depthwise_conv2d(const RCRE_Tensor* input, const RCRE_Tensor* weights, const RCRE_Tensor* bias, const RCRE_Conv2DParams* params, RCRE_Tensor* output, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_nn_pointwise_conv2d",
+          "signature": "int rcre_nn_pointwise_conv2d(const RCRE_Tensor* input, const RCRE_Tensor* weights, const RCRE_Tensor* bias, RCRE_Tensor* output, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_nn_batchnorm2d",
+          "signature": "int rcre_nn_batchnorm2d(const RCRE_Tensor* input, const RCRE_Tensor* gamma, const RCRE_Tensor* beta, const RCRE_Tensor* mean, const RCRE_Tensor* var, float eps, RCRE_Tensor* output)"
+        },
+        {
+          "name": "rcre_nn_fuse_conv_batchnorm",
+          "signature": "int rcre_nn_fuse_conv_batchnorm(RCRE_Tensor* conv_weight, RCRE_Tensor* conv_bias, const RCRE_Tensor* gamma, const RCRE_Tensor* beta, const RCRE_Tensor* mean, const RCRE_Tensor* var, float eps)"
+        },
+        {
+          "name": "rcre_nn_relu6",
+          "signature": "int rcre_nn_relu6(const RCRE_Tensor* input, RCRE_Tensor* output)"
+        },
+        {
+          "name": "rcre_nn_global_avgpool",
+          "signature": "int rcre_nn_global_avgpool(const RCRE_Tensor* input, RCRE_Tensor* output)"
+        },
+        {
+          "name": "rcre_nn_linear",
+          "signature": "int rcre_nn_linear(const RCRE_Tensor* input, const RCRE_Tensor* weights, const RCRE_Tensor* bias, RCRE_Tensor* output, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_nn_softmax",
+          "signature": "int rcre_nn_softmax(const RCRE_Tensor* input, RCRE_Tensor* output)"
+        }
+      ]
+    },
+    "rcre_df.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_str.h",
+        "rcre_io.h"
+      ],
+      "types": [
+        "RCRE_AggOp",
+        "RCRE_AggSpec",
+        "RCRE_Column",
+        "RCRE_DataFrame",
+        "RCRE_StreamGroupByOpts"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_col_get_str",
+          "signature": "RCRE_Slice rcre_col_get_str(const RCRE_Column* col, size_t row_idx)"
+        },
+        {
+          "name": "rcre_col_set_str",
+          "signature": "int rcre_col_set_str(RCRE_Column* col, size_t row_idx, RCRE_Slice val)"
+        },
+        {
+          "name": "rcre_df_create",
+          "signature": "int rcre_df_create( const char* const* col_names, const RCRE_DType* col_dtypes, size_t num_cols, size_t num_rows, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_from_tensor",
+          "signature": "int rcre_df_from_tensor( const RCRE_Tensor* tensor, const char* const* col_names, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_to_tensor",
+          "signature": "int rcre_df_to_tensor( const RCRE_DataFrame* df, const size_t* col_indices, size_t num_cols, RCRE_DType target_dtype, RCRE_Arena* arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_df_from_csv",
+          "signature": "int rcre_df_from_csv( const char* filepath, bool has_header, char delimiter, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_find_col",
+          "signature": "intptr_t rcre_df_find_col(const RCRE_DataFrame* df, const char* name)"
+        },
+        {
+          "name": "rcre_df_select",
+          "signature": "int rcre_df_select( const RCRE_DataFrame* df, const char* const* col_names, size_t num_selected_cols, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_slice",
+          "signature": "int rcre_df_slice( const RCRE_DataFrame* df, size_t start_row, size_t num_rows, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_filter",
+          "signature": "int rcre_df_filter( const RCRE_DataFrame* df, const uint8_t* bool_mask, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_sort",
+          "signature": "int rcre_df_sort( const RCRE_DataFrame* df, size_t sort_col_idx, bool ascending, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_groupby",
+          "signature": "int rcre_df_groupby( const RCRE_DataFrame* df, size_t group_col_idx, const RCRE_AggSpec* specs, size_t num_specs, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_df_stream_csv_groupby",
+          "signature": "int rcre_df_stream_csv_groupby( const char* filepath, const RCRE_StreamGroupByOpts* opts, RCRE_Arena* arena, RCRE_DataFrame* out_df )"
+        },
+        {
+          "name": "rcre_col_to_arrow",
+          "signature": "int rcre_col_to_arrow( const RCRE_Column* col, RCRE_Arena* arena, RCRE_ArrowSchema* out_schema, RCRE_ArrowArray* out_array )"
+        },
+        {
+          "name": "rcre_df_print",
+          "signature": "void rcre_df_print(const RCRE_DataFrame* df, size_t max_rows)"
+        }
+      ]
+    },
+    "rcre_hpc.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_math.h",
+        "rcre_rng.h"
+      ],
+      "types": [
+        "RCRE_LbfgsOptions",
+        "RCRE_MpiCtx",
+        "RCRE_NUTSReport",
+        "RCRE_OptReport",
+        "RCRE_P2Quantile",
+        "RCRE_StreamStats"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_nb_bh_force_f64",
+          "signature": "int rcre_nb_bh_force_f64(const double* x, const double* y, const double* m, int n, double G, double theta, double soft, RCRE_ThreadPool* pool, double* fx, double* fy)"
+        },
+        {
+          "name": "rcre_nb_verlet_step_f64",
+          "signature": "int rcre_nb_verlet_step_f64(double* x, double* y, double* vx, double* vy, const double* m, int n, double G, double theta, double soft, double h, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_nb_energy_f64",
+          "signature": "double rcre_nb_energy_f64(const double* x, const double* y, const double* vx, const double* vy, const double* m, int n, double G, double soft)"
+        },
+        {
+          "name": "rcre_mcmc_mh_sample_f64",
+          "signature": "int rcre_mcmc_mh_sample_f64(int d, const double* x0, double (*logpdf)(const double* x, int d, void* user), void* user, uint64_t seed, double proposal_sd, int n_samples, double* out, double* out_accept)"
+        },
+        {
+          "name": "rcre_mcmc_hmc_sample_f64",
+          "signature": "int rcre_mcmc_hmc_sample_f64(int d, const double* x0, double (*logpdf)(const double* x, int d, void* user), void (*grad)(const double* x, int d, double* g, void* user), void* user, uint64_t seed, double eps, int L, int n_samples, double* out, double* out_accept)"
+        },
+        {
+          "name": "rcre_mcmc_nuts_sample_f64",
+          "signature": "int rcre_mcmc_nuts_sample_f64(int d, const double* x0, double (*logpdf)(const double* x, int d, void* user), void (*grad)(const double* x, int d, double* g, void* user), void* user, uint64_t seed, int n_adapt, int n_samples, double eps0, int max_tree, double* out, double* out_accept, RCRE_NUTSReport* report)"
+        },
+        {
+          "name": "rcre_mcmc_ess_f64",
+          "signature": "double rcre_mcmc_ess_f64(const double* y, int n, int lag_max)"
+        },
+        {
+          "name": "rcre_mcmc_integrate_f64",
+          "signature": "int rcre_mcmc_integrate_f64(int d, double (*f)(const double* x, void* user), void* user, const double* lo, const double* hi, int method, int n, uint64_t seed, double* out_value, double* out_stderr, int* out_n_used)"
+        },
+        {
+          "name": "rcre_stream_stats_init",
+          "signature": "void rcre_stream_stats_init(RCRE_StreamStats* s)"
+        },
+        {
+          "name": "rcre_stream_stats_push",
+          "signature": "void rcre_stream_stats_push(RCRE_StreamStats* s, double x)"
+        },
+        {
+          "name": "rcre_stream_stats_mean",
+          "signature": "double rcre_stream_stats_mean(const RCRE_StreamStats* s)"
+        },
+        {
+          "name": "rcre_stream_stats_var",
+          "signature": "double rcre_stream_stats_var(const RCRE_StreamStats* s)"
+        },
+        {
+          "name": "rcre_stream_stats_std",
+          "signature": "double rcre_stream_stats_std(const RCRE_StreamStats* s)"
+        },
+        {
+          "name": "rcre_stream_stats_skew",
+          "signature": "double rcre_stream_stats_skew(const RCRE_StreamStats* s)"
+        },
+        {
+          "name": "rcre_stream_stats_kurtosis",
+          "signature": "double rcre_stream_stats_kurtosis(const RCRE_StreamStats* s)"
+        },
+        {
+          "name": "rcre_stream_stats_merge",
+          "signature": "void rcre_stream_stats_merge(RCRE_StreamStats* a, const RCRE_StreamStats* b)"
+        },
+        {
+          "name": "rcre_p2_create",
+          "signature": "RCRE_P2Quantile* rcre_p2_create(double p)"
+        },
+        {
+          "name": "rcre_p2_destroy",
+          "signature": "void rcre_p2_destroy(RCRE_P2Quantile* q)"
+        },
+        {
+          "name": "rcre_p2_count",
+          "signature": "int64_t rcre_p2_count(const RCRE_P2Quantile* q)"
+        },
+        {
+          "name": "rcre_p2_add",
+          "signature": "void rcre_p2_add(RCRE_P2Quantile* q, double x)"
+        },
+        {
+          "name": "rcre_p2_value",
+          "signature": "double rcre_p2_value(const RCRE_P2Quantile* q)"
+        },
+        {
+          "name": "rcre_bootstrap_f64",
+          "signature": "int rcre_bootstrap_f64(const double* x, int n, uint64_t seed, int resample_id, int n_boot, int block, double (*stat)(const double* y, int n, void* user), void* user, double* out_stats)"
+        },
+        {
+          "name": "rcre_pde_stencil5_f64",
+          "signature": "int rcre_pde_stencil5_f64(size_t nx, size_t ny, const double* u, double* v, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_pde_stencil5_f32",
+          "signature": "int rcre_pde_stencil5_f32(size_t nx, size_t ny, const float* u, float* v, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_pde_poisson2d_fft_f64",
+          "signature": "int rcre_pde_poisson2d_fft_f64(size_t nx, size_t ny, const double* b, double* u, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_pde_poisson2d_solve_f64",
+          "signature": "int rcre_pde_poisson2d_solve_f64(size_t nx, size_t ny, const double* b, double* u, RCRE_ThreadPool* pool, int auto_mode)"
+        },
+        {
+          "name": "rcre_pde_heat2d_step_f64",
+          "signature": "int rcre_pde_heat2d_step_f64(size_t nx, size_t ny, const double* u, double* u1, double dt, double h, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_pde_burgers1d_step_f64",
+          "signature": "int rcre_pde_burgers1d_step_f64(const double* u, double* u1, int n, double dt, double dx)"
+        },
+        {
+          "name": "rcre_pde_burgers_shu_oshers_init",
+          "signature": "int rcre_pde_burgers_shu_oshers_init(double* u, int n, double L)"
+        },
+        {
+          "name": "rcre_pde_burgers_hopf_lax_f64",
+          "signature": "int rcre_pde_burgers_hopf_lax_f64(const double* u0, int n, double L, double T, double* out)"
+        },
+        {
+          "name": "rcre_pde_wave1d_step_f64",
+          "signature": "int rcre_pde_wave1d_step_f64(const double* u, const double* v, double* u1, double* v1, int n, double c, double dt, double dx)"
+        },
+        {
+          "name": "rcre_pde_wave1d_start_f64",
+          "signature": "int rcre_pde_wave1d_start_f64(const double* u, double* v, int n, double c, double dt, double dx)"
+        },
+        {
+          "name": "rcre_pde_wave1d_energy_f64",
+          "signature": "double rcre_pde_wave1d_energy_f64(const double* u, const double* v, int n, double c, double dx)"
+        },
+        {
+          "name": "rcre_lbfgs_options_default",
+          "signature": "void rcre_lbfgs_options_default(RCRE_LbfgsOptions* o)"
+        },
+        {
+          "name": "rcre_lbfgs_f64",
+          "signature": "int rcre_lbfgs_f64(int n, double (*fun)(const double* x, void* user), void (*grad)(const double* x, double* g, void* user), void* user, const double* x0, double* x_out, const RCRE_LbfgsOptions* opt, double* out_f, RCRE_OptReport* report)"
+        },
+        {
+          "name": "rcre_fista_f64",
+          "signature": "int rcre_fista_f64(int n, double (*fun)(const double* x, void* user), void (*fgrad)(const double* x, double* g, void* user), void (*prox)(const double* z, double step, double* out, void* user), void* user, const double* x0, double* x_out, double L, int max_iter, double rtol, double* out_f, RCRE_OptReport* report)"
+        },
+        {
+          "name": "rcre_cd_lasso_f64",
+          "signature": "int rcre_cd_lasso_f64(const double* A, int n, int d, const double* b, double lambda, const double* x0, double* x_out, int max_iter, double tol, double* out_obj, RCRE_OptReport* report)"
+        },
+        {
+          "name": "rcre_spsa_f64",
+          "signature": "int rcre_spsa_f64(int n, double (*fun)(const double* x, void* user), void* user, const double* x0, double* x_out, uint64_t seed, double c0, double a0, double gamma, int max_iter, int four_point, double* out_f, RCRE_OptReport* report)"
+        },
+        {
+          "name": "rcre_dist_spmv_rows_f64",
+          "signature": "int rcre_dist_spmv_rows_f64(RCRE_MpiCtx* ctx, const size_t* row_ptr, const size_t* col_idx, const double* values, int rows, int r0, int r1, const double* x, double* y_local)"
+        },
+        {
+          "name": "rcre_dist_gather_rows_f64",
+          "signature": "int rcre_dist_gather_rows_f64(RCRE_MpiCtx* ctx, int n, int r0, int r1, const double* y_local, double* y_full)"
+        },
+        {
+          "name": "rcre_dist_stencil5_f64",
+          "signature": "int rcre_dist_stencil5_f64(RCRE_MpiCtx* ctx, size_t nx, size_t ny, const double* u_local, double* v_local)"
+        },
+        {
+          "name": "rcre_pde_stencil7_f64",
+          "signature": "int rcre_pde_stencil7_f64(size_t nx, size_t ny, size_t nz, const double* u, double* v, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_pde_poisson3d_fft_f64",
+          "signature": "int rcre_pde_poisson3d_fft_f64(size_t nx, size_t ny, size_t nz, const double* b, double* u, RCRE_ThreadPool* pool)"
+        }
+      ]
+    },
+    "rcre_linalg.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_math.h"
+      ],
+      "types": [
+        "RCRE_CSR_F32",
+        "RCRE_CSR_F64"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_linalg_lu_factor_f64",
+          "signature": "int rcre_linalg_lu_factor_f64(double* A, size_t lda, size_t n, size_t* piv)"
+        },
+        {
+          "name": "rcre_linalg_lu_solve_f64",
+          "signature": "int rcre_linalg_lu_solve_f64(const double* A, size_t lda, const size_t* piv, size_t n, double* B, size_t ldx, size_t nrhs)"
+        },
+        {
+          "name": "rcre_linalg_solve_f64",
+          "signature": "int rcre_linalg_solve_f64(const double* A, size_t lda, size_t n, double* B, size_t ldx, size_t nrhs)"
+        },
+        {
+          "name": "rcre_linalg_cholesky_f64",
+          "signature": "int rcre_linalg_cholesky_f64(double* A, size_t lda, size_t n, int lower)"
+        },
+        {
+          "name": "rcre_linalg_cholesky_solve_f64",
+          "signature": "int rcre_linalg_cholesky_solve_f64(const double* F, size_t lda, size_t n, double* B, size_t ldx, size_t nrhs, int lower)"
+        },
+        {
+          "name": "rcre_linalg_qr_factor_f64",
+          "signature": "int rcre_linalg_qr_factor_f64(double* A, size_t lda, size_t m, size_t n, double* tau)"
+        },
+        {
+          "name": "rcre_linalg_qr_q_f64",
+          "signature": "void rcre_linalg_qr_q_f64(const double* A, size_t lda, size_t m, size_t n, const double* tau, double* Q, size_t ldq)"
+        },
+        {
+          "name": "rcre_linalg_qr_lsolve_f64",
+          "signature": "int rcre_linalg_qr_lsolve_f64(const double* A, size_t lda, size_t m, size_t n, const double* tau, double* B, size_t ldx, size_t nrhs)"
+        },
+        {
+          "name": "rcre_linalg_syev_f64",
+          "signature": "int rcre_linalg_syev_f64(double* A, size_t lda, size_t n, int compute_vectors, double* w, double* V, size_t ldv)"
+        },
+        {
+          "name": "rcre_csr_f64_from_dense",
+          "signature": "int rcre_csr_f64_from_dense(const double* A, size_t rows, size_t cols, double threshold, size_t** row_ptr, size_t** col_idx, double** values, size_t* nnz)"
+        },
+        {
+          "name": "rcre_csr_f32_from_dense",
+          "signature": "int rcre_csr_f32_from_dense(const float* A, size_t rows, size_t cols, float threshold, size_t** row_ptr, size_t** col_idx, float** values, size_t* nnz)"
+        },
+        {
+          "name": "rcre_spmv_f64",
+          "signature": "void rcre_spmv_f64(const RCRE_CSR_F64* A, const double* x, double* y)"
+        },
+        {
+          "name": "rcre_spmv_f32",
+          "signature": "void rcre_spmv_f32(const RCRE_CSR_F32* A, const float* x, float* y)"
+        },
+        {
+          "name": "rcre_pc_jacobi_f64",
+          "signature": "int rcre_pc_jacobi_f64(const RCRE_CSR_F64* A, double* inv_diag)"
+        },
+        {
+          "name": "rcre_pc_jacobi_f32",
+          "signature": "int rcre_pc_jacobi_f32(const RCRE_CSR_F32* A, float* inv_diag)"
+        },
+        {
+          "name": "rcre_pc_ilu0_f64",
+          "signature": "int rcre_pc_ilu0_f64(const RCRE_CSR_F64* A, RCRE_CSR_F64* fac)"
+        },
+        {
+          "name": "rcre_pc_ilu0_f32",
+          "signature": "int rcre_pc_ilu0_f32(const RCRE_CSR_F32* A, RCRE_CSR_F32* fac)"
+        },
+        {
+          "name": "rcre_pc_ilu0_solve_f64",
+          "signature": "void rcre_pc_ilu0_solve_f64(const RCRE_CSR_F64* fac, const double* r, double* z)"
+        },
+        {
+          "name": "rcre_pc_ilu0_solve_f32",
+          "signature": "void rcre_pc_ilu0_solve_f32(const RCRE_CSR_F32* fac, const float* r, float* z)"
+        },
+        {
+          "name": "rcre_krylov_pcg_f64",
+          "signature": "int rcre_krylov_pcg_f64(const RCRE_CSR_F64* A, const double* b, double* x, double tol, size_t max_iter, int pc, const void* pc_data, int fcg, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_krylov_pcg_f32",
+          "signature": "int rcre_krylov_pcg_f32(const RCRE_CSR_F32* A, const float* b, float* x, double tol, size_t max_iter, int pc, const void* pc_data, int fcg, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_krylov_bicgstab_f64",
+          "signature": "int rcre_krylov_bicgstab_f64(const RCRE_CSR_F64* A, const double* b, double* x, double tol, size_t max_iter, int pc, const void* pc_data, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_krylov_bicgstab_f32",
+          "signature": "int rcre_krylov_bicgstab_f32(const RCRE_CSR_F32* A, const float* b, float* x, double tol, size_t max_iter, int pc, const void* pc_data, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_krylov_gmres_f64",
+          "signature": "int rcre_krylov_gmres_f64(const RCRE_CSR_F64* A, const double* b, double* x, double tol, size_t max_iter, size_t m, int pc, const void* pc_data, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_krylov_gmres_f32",
+          "signature": "int rcre_krylov_gmres_f32(const RCRE_CSR_F32* A, const float* b, float* x, double tol, size_t max_iter, size_t m, int pc, const void* pc_data, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_mg_vcycle_poisson2d_f64",
+          "signature": "int rcre_mg_vcycle_poisson2d_f64(size_t nx, size_t ny, const double* f, double* x, int pre, int post)"
+        },
+        {
+          "name": "rcre_mg_vcycle_poisson2d_f32",
+          "signature": "int rcre_mg_vcycle_poisson2d_f32(size_t nx, size_t ny, const float* f, float* x, int pre, int post)"
+        },
+        {
+          "name": "rcre_mg_fas_poisson2d_f64",
+          "signature": "int rcre_mg_fas_poisson2d_f64(size_t nx, size_t ny, const double* f, double* x, int pre, int post)"
+        },
+        {
+          "name": "rcre_mg_fas_poisson2d_f32",
+          "signature": "int rcre_mg_fas_poisson2d_f32(size_t nx, size_t ny, const float* f, float* x, int pre, int post)"
+        },
+        {
+          "name": "rcre_mg_solve_poisson2d_f64",
+          "signature": "int rcre_mg_solve_poisson2d_f64(size_t nx, size_t ny, const double* f, double* x, double tol, int max_cycles, RCRE_KrylovCallback cb, void* user)"
+        },
+        {
+          "name": "rcre_mg_solve_poisson2d_f32",
+          "signature": "int rcre_mg_solve_poisson2d_f32(size_t nx, size_t ny, const float* f, float* x, double tol, int max_cycles, RCRE_KrylovCallback cb, void* user)"
+        }
+      ]
+    },
+    "rcre_metric.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_ClassificationReport",
+        "RCRE_FoldSplit"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_metric_roc_auc",
+          "signature": "float rcre_metric_roc_auc( const float* y_true, const float* y_score, size_t n, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_metric_pr_auc",
+          "signature": "float rcre_metric_pr_auc( const float* y_true, const float* y_score, size_t n, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_metric_confusion_matrix",
+          "signature": "RCRE_Tensor rcre_metric_confusion_matrix( const int32_t* y_true, const int32_t* y_pred, size_t n, size_t num_classes, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_metric_classification_summary",
+          "signature": "RCRE_ClassificationReport rcre_metric_classification_summary( const int32_t* y_true, const int32_t* y_pred, size_t n, float threshold )"
+        },
+        {
+          "name": "rcre_metric_log_loss",
+          "signature": "float rcre_metric_log_loss( const float* y_true, const float* y_prob, size_t n )"
+        },
+        {
+          "name": "rcre_metric_mse",
+          "signature": "float rcre_metric_mse( const float* y_true, const float* y_pred, size_t n )"
+        },
+        {
+          "name": "rcre_metric_rmse",
+          "signature": "float rcre_metric_rmse( const float* y_true, const float* y_pred, size_t n )"
+        },
+        {
+          "name": "rcre_metric_mae",
+          "signature": "float rcre_metric_mae( const float* y_true, const float* y_pred, size_t n )"
+        },
+        {
+          "name": "rcre_metric_r2_score",
+          "signature": "float rcre_metric_r2_score( const float* y_true, const float* y_pred, size_t n )"
+        },
+        {
+          "name": "rcre_metric_silhouette_score",
+          "signature": "float rcre_metric_silhouette_score( const RCRE_Tensor* X, const int32_t* labels, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_metric_davies_bouldin_score",
+          "signature": "float rcre_metric_davies_bouldin_score( const RCRE_Tensor* X, const int32_t* labels, size_t n_clusters, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_cv_kfold",
+          "signature": "int rcre_cv_kfold( size_t n_samples, size_t k, bool shuffle, uint64_t seed, RCRE_Arena* arena, RCRE_FoldSplit* out_splits )"
+        },
+        {
+          "name": "rcre_cv_stratified_kfold",
+          "signature": "int rcre_cv_stratified_kfold( const int32_t* y_labels, size_t n_samples, size_t k, RCRE_Arena* arena, RCRE_FoldSplit* out_splits )"
+        }
+      ]
+    },
+    "rcre_ml.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_DBSCANParams",
+        "RCRE_EMBatchLaw",
+        "RCRE_EMMeansParams",
+        "RCRE_EMMeansRecipe",
+        "RCRE_GBDTModel",
+        "RCRE_HNSWIndex",
+        "RCRE_KMeansParams",
+        "RCRE_MetricType",
+        "RCRE_RFNode",
+        "RCRE_RandomForest",
+        "RCRE_TreeNode"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_ml_ols_fit",
+          "signature": "int rcre_ml_ols_fit(const RCRE_Tensor* X, const RCRE_Tensor* y, RCRE_Tensor* weights, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_logistic_fit",
+          "signature": "int rcre_ml_logistic_fit(const RCRE_Tensor* X, const RCRE_Tensor* y, RCRE_Tensor* weights, float lr, size_t epochs, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_pegasos_svm_fit",
+          "signature": "int rcre_ml_pegasos_svm_fit(const RCRE_Tensor* X, const RCRE_Tensor* y, RCRE_Tensor* weights, float lambda_reg, size_t epochs, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_predict_linear",
+          "signature": "int rcre_ml_predict_linear(const RCRE_Tensor* X, const RCRE_Tensor* weights, RCRE_Tensor* preds)"
+        },
+        {
+          "name": "rcre_ml_sparse_linear_fit",
+          "signature": "int rcre_ml_sparse_linear_fit(const RCRE_Tensor* X, const RCRE_Tensor* y, float l1_reg, float l2_reg, size_t max_iter, RCRE_Tensor* weights)"
+        },
+        {
+          "name": "rcre_ml_kmeans_fit",
+          "signature": "int rcre_ml_kmeans_fit(const RCRE_Tensor* X, size_t k, size_t max_iter, RCRE_Tensor* centroids, RCRE_Tensor* labels, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_kmeans_fit_ex",
+          "signature": "int rcre_ml_kmeans_fit_ex(const RCRE_Tensor* X, size_t k, const RCRE_KMeansParams* params, RCRE_Tensor* centroids, RCRE_Tensor* labels, float* out_inertia, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_kmeans_predict",
+          "signature": "int rcre_ml_kmeans_predict(const RCRE_Tensor* X, const RCRE_Tensor* centroids, RCRE_Tensor* labels)"
+        },
+        {
+          "name": "rcre_ml_emeans_params_default",
+          "signature": "RCRE_EMMeansParams rcre_ml_emeans_params_default(void)"
+        },
+        {
+          "name": "rcre_ml_emeans_recipe",
+          "signature": "int rcre_ml_emeans_recipe(const RCRE_Tensor* X, size_t k, const RCRE_EMMeansParams* params, RCRE_EMMeansRecipe* out)"
+        },
+        {
+          "name": "rcre_ml_emeans_fit",
+          "signature": "int rcre_ml_emeans_fit(const RCRE_Tensor* X, size_t k, float nepochs, RCRE_Tensor* centroids, RCRE_Tensor* labels, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_emeans_fit_ex",
+          "signature": "int rcre_ml_emeans_fit_ex(const RCRE_Tensor* X, size_t k, const RCRE_EMMeansParams* params, RCRE_Tensor* centroids, RCRE_Tensor* labels, float* out_inertia, int* out_n_splits, RCRE_Arena* arena, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_ml_emeans_assign",
+          "signature": "int rcre_ml_emeans_assign(const RCRE_Tensor* X, const RCRE_Tensor* centroids, RCRE_Tensor* labels, float* out_mse, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_dbscan_fit",
+          "signature": "int rcre_ml_dbscan_fit(const RCRE_Tensor* X, const RCRE_DBSCANParams* params, RCRE_Tensor* labels, size_t* out_num_clusters, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_pca_fit",
+          "signature": "int rcre_ml_pca_fit(const RCRE_Tensor* X, size_t k, RCRE_Tensor* components, RCRE_Tensor* mean, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ml_pca_transform",
+          "signature": "int rcre_ml_pca_transform(const RCRE_Tensor* X, const RCRE_Tensor* components, const RCRE_Tensor* mean, RCRE_Tensor* X_proj)"
+        },
+        {
+          "name": "rcre_ml_pca_inverse_transform",
+          "signature": "int rcre_ml_pca_inverse_transform(const RCRE_Tensor* X_proj, const RCRE_Tensor* components, const RCRE_Tensor* mean, RCRE_Tensor* X_recon)"
+        },
+        {
+          "name": "rcre_ml_gbdt_predict",
+          "signature": "int rcre_ml_gbdt_predict(const RCRE_GBDTModel* model, const RCRE_Tensor* X, RCRE_Tensor* preds)"
+        },
+        {
+          "name": "rcre_ml_rf_fit",
+          "signature": "int rcre_ml_rf_fit(const RCRE_Tensor* X, const RCRE_Tensor* y, size_t num_trees, size_t max_depth, uint64_t seed, RCRE_Arena* arena, RCRE_RandomForest* out_rf)"
+        },
+        {
+          "name": "rcre_ml_rf_predict",
+          "signature": "int rcre_ml_rf_predict(const RCRE_RandomForest* rf, const RCRE_Tensor* X, RCRE_Tensor* out_probs)"
+        },
+        {
+          "name": "rcre_hnsw_create",
+          "signature": "RCRE_HNSWIndex* rcre_hnsw_create(size_t dim, size_t max_elements, size_t M, size_t ef_construction, RCRE_MetricType metric, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_hnsw_insert",
+          "signature": "int rcre_hnsw_insert(RCRE_HNSWIndex* index, const float* vector, size_t id, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_hnsw_search",
+          "signature": "int rcre_hnsw_search(const RCRE_HNSWIndex* index, const float* query, size_t k, size_t* out_ids, float* out_distances, size_t ef_search, RCRE_Arena* scratch)"
+        }
+      ]
+    },
+    "rcre_nlp.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_str.h",
+        "rcre_sparse.h"
+      ],
+      "types": [
+        "RCRE_ACMatch",
+        "RCRE_AhoCorasick",
+        "RCRE_BM25Index",
+        "RCRE_BM25Opts",
+        "RCRE_BM25Scratch",
+        "RCRE_CharNGramIter",
+        "RCRE_Keyword",
+        "RCRE_LdaModel",
+        "RCRE_LdaOpts",
+        "RCRE_NaiveBayesModel",
+        "RCRE_NlpNorm",
+        "RCRE_NmfModel",
+        "RCRE_NmfOpts",
+        "RCRE_SearchHit",
+        "RCRE_SentIter",
+        "RCRE_SparseClfOpts",
+        "RCRE_SparseLinearClf",
+        "RCRE_SummarizeOpts",
+        "RCRE_SummarySent",
+        "RCRE_TfidfOpts",
+        "RCRE_TfidfVectorizer",
+        "RCRE_TokenizeOpts",
+        "RCRE_TopicTerm",
+        "RCRE_WordIter",
+        "RCRE_WordNGramIter"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_nlp_default_tokenize_opts",
+          "signature": "RCRE_TokenizeOpts rcre_nlp_default_tokenize_opts(void)"
+        },
+        {
+          "name": "rcre_nlp_word_iter_init",
+          "signature": "RCRE_WordIter rcre_nlp_word_iter_init(RCRE_Slice text, const RCRE_TokenizeOpts* opts)"
+        },
+        {
+          "name": "rcre_nlp_word_iter_next",
+          "signature": "bool rcre_nlp_word_iter_next(RCRE_WordIter* it, RCRE_Slice* out_tok)"
+        },
+        {
+          "name": "rcre_nlp_char_ngram_init",
+          "signature": "RCRE_CharNGramIter rcre_nlp_char_ngram_init(RCRE_Slice text, size_t n)"
+        },
+        {
+          "name": "rcre_nlp_char_ngram_next",
+          "signature": "bool rcre_nlp_char_ngram_next(RCRE_CharNGramIter* it, RCRE_Slice* out_ngram)"
+        },
+        {
+          "name": "rcre_nlp_word_ngram_init",
+          "signature": "RCRE_WordNGramIter rcre_nlp_word_ngram_init(RCRE_Slice text, size_t n, const RCRE_TokenizeOpts* opts)"
+        },
+        {
+          "name": "rcre_nlp_word_ngram_next",
+          "signature": "bool rcre_nlp_word_ngram_next(RCRE_WordNGramIter* it, RCRE_Slice* out_span)"
+        },
+        {
+          "name": "rcre_bm25_default_opts",
+          "signature": "RCRE_BM25Opts rcre_bm25_default_opts(void)"
+        },
+        {
+          "name": "rcre_bm25_build",
+          "signature": "int rcre_bm25_build( RCRE_BM25Index* index, const RCRE_Slice* docs, size_t num_docs, const RCRE_BM25Opts* opts, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_bm25_search",
+          "signature": "int rcre_bm25_search( const RCRE_BM25Index* index, RCRE_Slice query, size_t top_k, RCRE_SearchHit* out_hits, size_t* out_count, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_bm25_scratch_init",
+          "signature": "int rcre_bm25_scratch_init( RCRE_BM25Scratch* scratch, const RCRE_BM25Index* index, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_bm25_search_scratch",
+          "signature": "int rcre_bm25_search_scratch( const RCRE_BM25Index* index, RCRE_Slice query, size_t top_k, RCRE_SearchHit* out_hits, size_t* out_count, RCRE_BM25Scratch* scratch )"
+        },
+        {
+          "name": "rcre_nlp_rrf_fuse",
+          "signature": "int rcre_nlp_rrf_fuse( const RCRE_SearchHit* const* lists, const size_t* list_counts, size_t num_lists, float k_rrf, size_t top_k, RCRE_SearchHit* out_hits, size_t* out_count, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_tfidf_default_opts",
+          "signature": "RCRE_TfidfOpts rcre_tfidf_default_opts(void)"
+        },
+        {
+          "name": "rcre_tfidf_fit",
+          "signature": "int rcre_tfidf_fit( RCRE_TfidfVectorizer* vec, const RCRE_Slice* docs, size_t num_docs, const RCRE_TfidfOpts* opts, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_tfidf_transform",
+          "signature": "int rcre_tfidf_transform( const RCRE_TfidfVectorizer* vec, const RCRE_Slice* docs, size_t num_docs, RCRE_Arena* arena, RCRE_Arena* scratch, RCRE_CSRMatrix* out_csr )"
+        },
+        {
+          "name": "rcre_nlp_hash_vectorize",
+          "signature": "int rcre_nlp_hash_vectorize( const RCRE_Slice* docs, size_t num_docs, size_t n_features, bool lowercase, RCRE_NlpNorm norm, const RCRE_TokenizeOpts* tok_opts, RCRE_Arena* arena, RCRE_Tensor* out_tensor )"
+        },
+        {
+          "name": "rcre_ac_build",
+          "signature": "int rcre_ac_build( RCRE_AhoCorasick* ac, const RCRE_Slice* patterns, size_t num_patterns, bool case_insensitive, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_ac_scan",
+          "signature": "size_t rcre_ac_scan( const RCRE_AhoCorasick* ac, RCRE_Slice text, rcre_ac_match_cb cb, void* user_ctx )"
+        },
+        {
+          "name": "rcre_ac_find_all",
+          "signature": "size_t rcre_ac_find_all( const RCRE_AhoCorasick* ac, RCRE_Slice text, RCRE_ACMatch* out_matches, size_t max_matches )"
+        },
+        {
+          "name": "rcre_ac_redact",
+          "signature": "RCRE_Slice rcre_ac_redact( const RCRE_AhoCorasick* ac, RCRE_Slice text, RCRE_Slice replacement, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_nlp_levenshtein",
+          "signature": "size_t rcre_nlp_levenshtein(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_nlp_levenshtein_scalar",
+          "signature": "size_t rcre_nlp_levenshtein_scalar(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_nlp_levenshtein_sim",
+          "signature": "float rcre_nlp_levenshtein_sim(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_nlp_jaro_winkler",
+          "signature": "float rcre_nlp_jaro_winkler(RCRE_Slice a, RCRE_Slice b, float prefix_scale, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_nlp_jaccard_char_ngrams",
+          "signature": "float rcre_nlp_jaccard_char_ngrams(RCRE_Slice a, RCRE_Slice b, size_t n, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_nlp_simhash64",
+          "signature": "uint64_t rcre_nlp_simhash64(RCRE_Slice text, const RCRE_TokenizeOpts* opts)"
+        },
+        {
+          "name": "rcre_nlp_hamming64",
+          "signature": "uint32_t rcre_nlp_hamming64(uint64_t a, uint64_t b)"
+        },
+        {
+          "name": "rcre_nlp_minhash_compute",
+          "signature": "int rcre_nlp_minhash_compute( RCRE_Slice text, size_t ngram_n, uint64_t* out_sig, size_t num_hashes, const RCRE_TokenizeOpts* opts )"
+        },
+        {
+          "name": "rcre_nlp_minhash_jaccard",
+          "signature": "float rcre_nlp_minhash_jaccard(const uint64_t* sig_a, const uint64_t* sig_b, size_t num_hashes)"
+        },
+        {
+          "name": "rcre_nlp_chunk_utf8",
+          "signature": "int rcre_nlp_chunk_utf8( RCRE_Slice text, size_t max_bytes, size_t overlap_bytes, RCRE_Arena* arena, RCRE_Slice** out_chunks, size_t* out_count )"
+        },
+        {
+          "name": "rcre_nmf_default_opts",
+          "signature": "RCRE_NmfOpts rcre_nmf_default_opts(size_t num_topics)"
+        },
+        {
+          "name": "rcre_nmf_fit",
+          "signature": "int rcre_nmf_fit( RCRE_NmfModel* model, const RCRE_CSRMatrix* X_csr, const RCRE_NmfOpts* opts, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nmf_transform",
+          "signature": "int rcre_nmf_transform( const RCRE_NmfModel* model, const RCRE_CSRMatrix* X_new, size_t max_iter, float* out_W, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nlp_topic_top_terms",
+          "signature": "size_t rcre_nlp_topic_top_terms( const float* topic_row, size_t vocab_size, size_t top_k, RCRE_TopicTerm* out_terms, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_lda_default_opts",
+          "signature": "RCRE_LdaOpts rcre_lda_default_opts(size_t num_topics)"
+        },
+        {
+          "name": "rcre_lda_fit",
+          "signature": "int rcre_lda_fit( RCRE_LdaModel* model, const RCRE_Slice* docs, size_t num_docs, const RCRE_LdaOpts* opts, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_lda_infer",
+          "signature": "int rcre_lda_infer( const RCRE_LdaModel* model, RCRE_Slice doc, size_t num_iters, uint64_t seed, float* out_theta, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nlp_nb_fit",
+          "signature": "int rcre_nlp_nb_fit( RCRE_NaiveBayesModel* model, const RCRE_CSRMatrix* X_csr, const uint32_t* labels, size_t num_classes, float alpha, bool complement, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nlp_nb_predict",
+          "signature": "int rcre_nlp_nb_predict( const RCRE_NaiveBayesModel* model, const RCRE_CSRMatrix* X_csr, uint32_t* out_labels, float* out_probs )"
+        },
+        {
+          "name": "rcre_sparse_clf_default_opts",
+          "signature": "RCRE_SparseClfOpts rcre_sparse_clf_default_opts(void)"
+        },
+        {
+          "name": "rcre_nlp_sparse_clf_fit",
+          "signature": "int rcre_nlp_sparse_clf_fit( RCRE_SparseLinearClf* clf, const RCRE_CSRMatrix* X_csr, const uint32_t* labels, size_t num_classes, const RCRE_SparseClfOpts* opts, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nlp_sparse_clf_predict",
+          "signature": "int rcre_nlp_sparse_clf_predict( const RCRE_SparseLinearClf* clf, const RCRE_CSRMatrix* X_csr, uint32_t* out_labels, float* out_probs )"
+        },
+        {
+          "name": "rcre_nlp_sent_iter_init",
+          "signature": "RCRE_SentIter rcre_nlp_sent_iter_init(RCRE_Slice text)"
+        },
+        {
+          "name": "rcre_nlp_sent_iter_next",
+          "signature": "bool rcre_nlp_sent_iter_next(RCRE_SentIter* it, RCRE_Slice* out_sent)"
+        },
+        {
+          "name": "rcre_summarize_default_opts",
+          "signature": "RCRE_SummarizeOpts rcre_summarize_default_opts(void)"
+        },
+        {
+          "name": "rcre_nlp_summarize_extractive",
+          "signature": "int rcre_nlp_summarize_extractive( RCRE_Slice text, size_t top_k, const RCRE_SummarizeOpts* opts, RCRE_SummarySent* out_sents, size_t* out_count, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nlp_extract_keywords",
+          "signature": "int rcre_nlp_extract_keywords( RCRE_Slice text, size_t top_k, size_t window_size, RCRE_Keyword* out_keywords, size_t* out_count, RCRE_Arena* arena, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_nlp_csr_row_cosine",
+          "signature": "float rcre_nlp_csr_row_cosine( const RCRE_CSRMatrix* csr_a, size_t row_a, const RCRE_CSRMatrix* csr_b, size_t row_b )"
+        }
+      ]
+    },
+    "rcre_prep.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_ImputeStrategy",
+        "RCRE_PrepMinMaxScaler",
+        "RCRE_PrepStandardScaler",
+        "RCRE_RobustScaler",
+        "RCRE_SimpleImputer"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_prep_standard_scaler_fit",
+          "signature": "RCRE_PrepStandardScaler rcre_prep_standard_scaler_fit( const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_standard_scaler_transform",
+          "signature": "RCRE_Tensor rcre_prep_standard_scaler_transform( const RCRE_PrepStandardScaler* scaler, const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_minmax_scaler_fit",
+          "signature": "RCRE_PrepMinMaxScaler rcre_prep_minmax_scaler_fit( const RCRE_Tensor* X, float feature_min, float feature_max, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_minmax_scaler_transform",
+          "signature": "RCRE_Tensor rcre_prep_minmax_scaler_transform( const RCRE_PrepMinMaxScaler* scaler, const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_robust_scaler_fit",
+          "signature": "RCRE_RobustScaler rcre_prep_robust_scaler_fit( const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_robust_scaler_transform",
+          "signature": "RCRE_Tensor rcre_prep_robust_scaler_transform( const RCRE_RobustScaler* scaler, const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_simple_imputer_fit",
+          "signature": "RCRE_SimpleImputer rcre_prep_simple_imputer_fit( const RCRE_Tensor* X, RCRE_ImputeStrategy strategy, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_prep_simple_imputer_transform",
+          "signature": "RCRE_Tensor rcre_prep_simple_imputer_transform( const RCRE_SimpleImputer* imputer, const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_one_hot_encode",
+          "signature": "RCRE_Tensor rcre_one_hot_encode( const int32_t* categories, size_t n, size_t num_classes, RCRE_Arena* arena )"
+        }
+      ]
+    },
+    "rcre_sparse.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_BCSR4Matrix",
+        "RCRE_CSRMatrix",
+        "RCRE_SparseType",
+        "RCRE_SparsityStats"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_sparse_csr_from_dense",
+          "signature": "RCRE_CSRMatrix rcre_sparse_csr_from_dense( const RCRE_Tensor* dense, float threshold, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_sparse_csr_to_dense",
+          "signature": "int rcre_sparse_csr_to_dense( const RCRE_CSRMatrix* csr, RCRE_Arena* arena, RCRE_Tensor* dst )"
+        },
+        {
+          "name": "rcre_sparse_bcsr4_from_dense",
+          "signature": "RCRE_BCSR4Matrix rcre_sparse_bcsr4_from_dense( const RCRE_Tensor* dense, float threshold, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_sparse_bcsr4_to_dense",
+          "signature": "int rcre_sparse_bcsr4_to_dense( const RCRE_BCSR4Matrix* bcsr, RCRE_Arena* arena, RCRE_Tensor* dst )"
+        },
+        {
+          "name": "rcre_sparse_csr_spmv",
+          "signature": "int rcre_sparse_csr_spmv( const RCRE_CSRMatrix* A, const float* x, float* y )"
+        },
+        {
+          "name": "rcre_sparse_bcsr4_spmv",
+          "signature": "int rcre_sparse_bcsr4_spmv( const RCRE_BCSR4Matrix* A, const float* x, float* y )"
+        },
+        {
+          "name": "rcre_sparse_prune_scalar",
+          "signature": "int rcre_sparse_prune_scalar( RCRE_Tensor* tensor, float target_sparsity, float* out_threshold, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_sparse_prune_block4",
+          "signature": "int rcre_sparse_prune_block4( RCRE_Tensor* tensor, float target_block_sparsity, float* out_threshold, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_sparse_analyze_tensor",
+          "signature": "RCRE_SparsityStats rcre_sparse_analyze_tensor( const RCRE_Tensor* tensor, float threshold )"
+        },
+        {
+          "name": "rcre_sparse_bcsr4_save",
+          "signature": "int rcre_sparse_bcsr4_save( const RCRE_BCSR4Matrix* bcsr, const char* filepath )"
+        },
+        {
+          "name": "rcre_sparse_bcsr4_load",
+          "signature": "int rcre_sparse_bcsr4_load( const char* filepath, RCRE_Arena* arena, RCRE_BCSR4Matrix* out_bcsr )"
+        }
+      ]
+    },
+    "rcre_stat.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_PCA",
+        "RCRE_StatSummary"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_stat_describe",
+          "signature": "RCRE_StatSummary rcre_stat_describe( const float* x, size_t n, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_stat_quantile",
+          "signature": "float rcre_stat_quantile( const float* x, size_t n, float q, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_stat_cov_matrix",
+          "signature": "RCRE_Tensor rcre_stat_cov_matrix( const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_stat_corr_matrix",
+          "signature": "RCRE_Tensor rcre_stat_corr_matrix( const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_stat_spearman_matrix",
+          "signature": "RCRE_Tensor rcre_stat_spearman_matrix( const RCRE_Tensor* X, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_pca_fit",
+          "signature": "RCRE_PCA rcre_pca_fit( const RCRE_Tensor* X, size_t n_components, RCRE_Arena* arena )"
+        },
+        {
+          "name": "rcre_pca_transform",
+          "signature": "RCRE_Tensor rcre_pca_transform( const RCRE_PCA* pca, const RCRE_Tensor* X, RCRE_Arena* arena )"
+        }
+      ]
+    },
+    "rcre_vis_ds.h": {
+      "layer": 2,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_vis_terminal_heatmap",
+          "signature": "void rcre_vis_terminal_heatmap( const RCRE_Tensor* corr_matrix, const char* const* col_names, size_t p )"
+        },
+        {
+          "name": "rcre_vis_corr_heatmap",
+          "signature": "void rcre_vis_corr_heatmap( const RCRE_Tensor* corr_matrix, const char* const* col_names )"
+        },
+        {
+          "name": "rcre_vis_terminal_hist",
+          "signature": "void rcre_vis_terminal_hist( const float* x, size_t n, size_t num_bins, const char* title )"
+        },
+        {
+          "name": "rcre_vis_histogram",
+          "signature": "void rcre_vis_histogram( const float* x, size_t n, size_t num_bins, const char* title )"
+        },
+        {
+          "name": "rcre_vis_terminal_boxplot",
+          "signature": "void rcre_vis_terminal_boxplot( const struct RCRE_StatSummary* stats, const char* label )"
+        },
+        {
+          "name": "rcre_vis_boxplot",
+          "signature": "void rcre_vis_boxplot( const float* x, size_t n, const char* label, RCRE_Arena* scratch )"
+        }
+      ]
+    },
+    "rcre_autograd.h": {
+      "layer": 3,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_BatchIter",
+        "RCRE_MinMaxScaler",
+        "RCRE_ScalarOptim",
+        "RCRE_ScalarVal",
+        "RCRE_StandardScaler",
+        "RCRE_TensorNode",
+        "RCRE_TensorOptim",
+        "RCRE_TensorTape"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_scalar_val_new",
+          "signature": "RCRE_ScalarVal* rcre_scalar_val_new(RCRE_GraphCtx* ctx, double data, const char* label)"
+        },
+        {
+          "name": "rcre_scalar_val_param",
+          "signature": "RCRE_ScalarVal* rcre_scalar_val_param(RCRE_GraphCtx* ctx, double data, const char* label)"
+        },
+        {
+          "name": "rcre_scalar_val_const",
+          "signature": "RCRE_ScalarVal* rcre_scalar_val_const(RCRE_GraphCtx* ctx, double data)"
+        },
+        {
+          "name": "rcre_scalar_add",
+          "signature": "RCRE_ScalarVal* rcre_scalar_add(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b)"
+        },
+        {
+          "name": "rcre_scalar_sub",
+          "signature": "RCRE_ScalarVal* rcre_scalar_sub(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b)"
+        },
+        {
+          "name": "rcre_scalar_mul",
+          "signature": "RCRE_ScalarVal* rcre_scalar_mul(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b)"
+        },
+        {
+          "name": "rcre_scalar_div",
+          "signature": "RCRE_ScalarVal* rcre_scalar_div(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b)"
+        },
+        {
+          "name": "rcre_scalar_pow",
+          "signature": "RCRE_ScalarVal* rcre_scalar_pow(RCRE_GraphCtx* ctx, RCRE_ScalarVal* base, RCRE_ScalarVal* exponent)"
+        },
+        {
+          "name": "rcre_scalar_relu",
+          "signature": "RCRE_ScalarVal* rcre_scalar_relu(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a)"
+        },
+        {
+          "name": "rcre_scalar_tanh",
+          "signature": "RCRE_ScalarVal* rcre_scalar_tanh(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a)"
+        },
+        {
+          "name": "rcre_scalar_sigmoid",
+          "signature": "RCRE_ScalarVal* rcre_scalar_sigmoid(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a)"
+        },
+        {
+          "name": "rcre_scalar_exp",
+          "signature": "RCRE_ScalarVal* rcre_scalar_exp(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a)"
+        },
+        {
+          "name": "rcre_scalar_log",
+          "signature": "RCRE_ScalarVal* rcre_scalar_log(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a)"
+        },
+        {
+          "name": "rcre_scalar_neg",
+          "signature": "RCRE_ScalarVal* rcre_scalar_neg(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a)"
+        },
+        {
+          "name": "rcre_scalar_backward",
+          "signature": "void rcre_scalar_backward(RCRE_ScalarVal* root)"
+        },
+        {
+          "name": "rcre_scalar_zero_grad",
+          "signature": "void rcre_scalar_zero_grad(RCRE_ScalarVal* root)"
+        },
+        {
+          "name": "rcre_scalar_export_dot",
+          "signature": "bool rcre_scalar_export_dot(RCRE_ScalarVal* root, const char* filename)"
+        },
+        {
+          "name": "rcre_tensor_alloc",
+          "signature": "RCRE_Tensor* rcre_tensor_alloc(RCRE_Arena* arena, const size_t* shape, uint8_t ndim)"
+        },
+        {
+          "name": "rcre_tensor_alloc_1d",
+          "signature": "RCRE_Tensor* rcre_tensor_alloc_1d(RCRE_Arena* arena, size_t d0)"
+        },
+        {
+          "name": "rcre_tensor_alloc_2d",
+          "signature": "RCRE_Tensor* rcre_tensor_alloc_2d(RCRE_Arena* arena, size_t rows, size_t cols)"
+        },
+        {
+          "name": "rcre_tensor_alloc_3d",
+          "signature": "RCRE_Tensor* rcre_tensor_alloc_3d(RCRE_Arena* arena, size_t d0, size_t d1, size_t d2)"
+        },
+        {
+          "name": "rcre_tensor_alloc_4d",
+          "signature": "RCRE_Tensor* rcre_tensor_alloc_4d(RCRE_Arena* arena, size_t n, size_t c, size_t h, size_t w)"
+        },
+        {
+          "name": "rcre_tensor_fill",
+          "signature": "void rcre_tensor_fill(RCRE_Tensor* t, float val)"
+        },
+        {
+          "name": "rcre_tensor_zeros",
+          "signature": "void rcre_tensor_zeros(RCRE_Tensor* t)"
+        },
+        {
+          "name": "rcre_tensor_ones",
+          "signature": "void rcre_tensor_ones(RCRE_Tensor* t)"
+        },
+        {
+          "name": "rcre_tensor_fill_normal",
+          "signature": "void rcre_tensor_fill_normal(RCRE_Tensor* t, float mean, float std, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_tensor_init_xavier",
+          "signature": "void rcre_tensor_init_xavier(RCRE_Tensor* t, size_t fan_in, size_t fan_out, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_tensor_init_he",
+          "signature": "void rcre_tensor_init_he(RCRE_Tensor* t, size_t fan_in, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_tensor_zero_grad",
+          "signature": "void rcre_tensor_zero_grad(RCRE_Tensor* t)"
+        },
+        {
+          "name": "rcre_sinusoidal_timestep_embed",
+          "signature": "RCRE_Tensor* rcre_sinusoidal_timestep_embed( RCRE_Arena* arena, const float* timesteps, size_t batch_size, size_t embed_dim)"
+        },
+        {
+          "name": "rcre_tensor_view",
+          "signature": "RCRE_Tensor* rcre_tensor_view(RCRE_Arena* arena, const RCRE_Tensor* src)"
+        },
+        {
+          "name": "rcre_tensor_reshape_view",
+          "signature": "RCRE_Tensor* rcre_tensor_reshape_view(RCRE_Arena* arena, const RCRE_Tensor* src, const size_t* new_shape, uint8_t new_ndim)"
+        },
+        {
+          "name": "rcre_tensor_print",
+          "signature": "void rcre_tensor_print(const RCRE_Tensor* t, const char* name)"
+        },
+        {
+          "name": "rcre_tensor_matmul",
+          "signature": "RCRE_Tensor* rcre_tensor_matmul(RCRE_Arena* arena, const RCRE_Tensor* a, const RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_tensor_add_inplace",
+          "signature": "void rcre_tensor_add_inplace(RCRE_Tensor* a, const RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_tensor_tape_create",
+          "signature": "RCRE_TensorTape* rcre_tensor_tape_create(RCRE_Arena* arena, size_t initial_cap)"
+        },
+        {
+          "name": "rcre_tensor_tape_reset",
+          "signature": "void rcre_tensor_tape_reset(RCRE_TensorTape* tape)"
+        },
+        {
+          "name": "rcre_tensor_tape_destroy",
+          "signature": "void rcre_tensor_tape_destroy(RCRE_TensorTape* tape)"
+        },
+        {
+          "name": "rcre_tensor_tape_backward",
+          "signature": "void rcre_tensor_tape_backward(RCRE_TensorTape* tape)"
+        },
+        {
+          "name": "rcre_autograd_matmul",
+          "signature": "RCRE_Tensor* rcre_autograd_matmul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_autograd_add",
+          "signature": "RCRE_Tensor* rcre_autograd_add(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_autograd_sub",
+          "signature": "RCRE_Tensor* rcre_autograd_sub(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_autograd_mul",
+          "signature": "RCRE_Tensor* rcre_autograd_mul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_autograd_scale",
+          "signature": "RCRE_Tensor* rcre_autograd_scale(RCRE_TensorTape* tape, RCRE_Tensor* x, float scalar)"
+        },
+        {
+          "name": "rcre_autograd_exp",
+          "signature": "RCRE_Tensor* rcre_autograd_exp(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_add_bias",
+          "signature": "RCRE_Tensor* rcre_autograd_add_bias(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias)"
+        },
+        {
+          "name": "rcre_autograd_add_bias_4d",
+          "signature": "RCRE_Tensor* rcre_autograd_add_bias_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias)"
+        },
+        {
+          "name": "rcre_autograd_linear",
+          "signature": "RCRE_Tensor* rcre_autograd_linear(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, RCRE_Tensor* bias)"
+        },
+        {
+          "name": "rcre_autograd_relu",
+          "signature": "RCRE_Tensor* rcre_autograd_relu(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_leaky_relu",
+          "signature": "RCRE_Tensor* rcre_autograd_leaky_relu(RCRE_TensorTape* tape, RCRE_Tensor* x, float neg_slope)"
+        },
+        {
+          "name": "rcre_autograd_sigmoid",
+          "signature": "RCRE_Tensor* rcre_autograd_sigmoid(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_tanh",
+          "signature": "RCRE_Tensor* rcre_autograd_tanh(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_silu",
+          "signature": "RCRE_Tensor* rcre_autograd_silu(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_gelu",
+          "signature": "RCRE_Tensor* rcre_autograd_gelu(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_layernorm",
+          "signature": "RCRE_Tensor* rcre_autograd_layernorm(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gamma, RCRE_Tensor* beta, float eps)"
+        },
+        {
+          "name": "rcre_autograd_groupnorm",
+          "signature": "RCRE_Tensor* rcre_autograd_groupnorm(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gamma, RCRE_Tensor* beta, size_t num_groups, float eps)"
+        },
+        {
+          "name": "rcre_autograd_film_4d",
+          "signature": "RCRE_Tensor* rcre_autograd_film_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* scale, RCRE_Tensor* shift)"
+        },
+        {
+          "name": "rcre_autograd_adaln_3d",
+          "signature": "RCRE_Tensor* rcre_autograd_adaln_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* scale, RCRE_Tensor* shift)"
+        },
+        {
+          "name": "rcre_autograd_gate_3d",
+          "signature": "RCRE_Tensor* rcre_autograd_gate_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gate)"
+        },
+        {
+          "name": "rcre_autograd_reshape",
+          "signature": "RCRE_Tensor* rcre_autograd_reshape(RCRE_TensorTape* tape, RCRE_Tensor* x, const size_t* new_shape, uint8_t new_ndim)"
+        },
+        {
+          "name": "rcre_autograd_slice_cols",
+          "signature": "RCRE_Tensor* rcre_autograd_slice_cols(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t col_start, size_t col_width)"
+        },
+        {
+          "name": "rcre_autograd_concat_channels",
+          "signature": "RCRE_Tensor* rcre_autograd_concat_channels(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b)"
+        },
+        {
+          "name": "rcre_autograd_upsample2d_nearest",
+          "signature": "RCRE_Tensor* rcre_autograd_upsample2d_nearest(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t scale)"
+        },
+        {
+          "name": "rcre_autograd_avgpool2d",
+          "signature": "RCRE_Tensor* rcre_autograd_avgpool2d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t kernel_size, size_t stride)"
+        },
+        {
+          "name": "rcre_autograd_conv2d",
+          "signature": "RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, size_t stride, size_t padding)"
+        },
+        {
+          "name": "rcre_autograd_patchify",
+          "signature": "RCRE_Tensor* rcre_autograd_patchify(RCRE_TensorTape* tape, RCRE_Tensor* img, size_t patch_size)"
+        },
+        {
+          "name": "rcre_autograd_unpatchify",
+          "signature": "RCRE_Tensor* rcre_autograd_unpatchify(RCRE_TensorTape* tape, RCRE_Tensor* tokens, size_t channels, size_t height, size_t width, size_t patch_size)"
+        },
+        {
+          "name": "rcre_autograd_add_pos_emb_3d",
+          "signature": "RCRE_Tensor* rcre_autograd_add_pos_emb_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* pos_emb)"
+        },
+        {
+          "name": "rcre_autograd_mean_pool_seq",
+          "signature": "RCRE_Tensor* rcre_autograd_mean_pool_seq(RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_autograd_embed_lookup",
+          "signature": "RCRE_Tensor* rcre_autograd_embed_lookup(RCRE_TensorTape* tape, RCRE_Tensor* table, const size_t* indices, size_t batch_size)"
+        },
+        {
+          "name": "rcre_autograd_attention",
+          "signature": "RCRE_Tensor* rcre_autograd_attention(RCRE_TensorTape* tape, RCRE_Tensor* q, RCRE_Tensor* k, RCRE_Tensor* v)"
+        },
+        {
+          "name": "rcre_autograd_mhsa",
+          "signature": "RCRE_Tensor* rcre_autograd_mhsa(RCRE_TensorTape* tape, RCRE_Tensor* q, RCRE_Tensor* k, RCRE_Tensor* v, size_t num_heads)"
+        },
+        {
+          "name": "rcre_autograd_reparameterize",
+          "signature": "RCRE_Tensor* rcre_autograd_reparameterize(RCRE_TensorTape* tape, RCRE_Tensor* mu, RCRE_Tensor* logvar, RCRE_Tensor* eps)"
+        },
+        {
+          "name": "rcre_loss_mse",
+          "signature": "float rcre_loss_mse(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out)"
+        },
+        {
+          "name": "rcre_loss_bce",
+          "signature": "float rcre_loss_bce(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out)"
+        },
+        {
+          "name": "rcre_loss_cross_entropy_logits",
+          "signature": "float rcre_loss_cross_entropy_logits(const RCRE_Tensor* logits, const size_t* targets, size_t batch_size, size_t num_classes, RCRE_Tensor* grad_out)"
+        },
+        {
+          "name": "rcre_loss_kl_divergence",
+          "signature": "float rcre_loss_kl_divergence(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar)"
+        },
+        {
+          "name": "rcre_loss_kl_divergence_add",
+          "signature": "float rcre_loss_kl_divergence_add(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, float beta, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar)"
+        },
+        {
+          "name": "rcre_data_validate_labels",
+          "signature": "int rcre_data_validate_labels(const size_t* targets, size_t n, size_t num_classes)"
+        },
+        {
+          "name": "rcre_scalar_loss_mse",
+          "signature": "RCRE_ScalarVal* rcre_scalar_loss_mse(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count)"
+        },
+        {
+          "name": "rcre_scalar_loss_bce",
+          "signature": "RCRE_ScalarVal* rcre_scalar_loss_bce(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count)"
+        },
+        {
+          "name": "rcre_scalar_loss_svm_max_margin",
+          "signature": "RCRE_ScalarVal* rcre_scalar_loss_svm_max_margin(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count)"
+        },
+        {
+          "name": "rcre_tensor_optim_sgd_create",
+          "signature": "RCRE_TensorOptim* rcre_tensor_optim_sgd_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float momentum, float weight_decay)"
+        },
+        {
+          "name": "rcre_tensor_optim_adamw_create",
+          "signature": "RCRE_TensorOptim* rcre_tensor_optim_adamw_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float beta1, float beta2, float eps, float weight_decay)"
+        },
+        {
+          "name": "rcre_tensor_optim_lion_create",
+          "signature": "RCRE_TensorOptim* rcre_tensor_optim_lion_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float beta1, float beta2, float weight_decay)"
+        },
+        {
+          "name": "rcre_tensor_optim_adafactor_create",
+          "signature": "RCRE_TensorOptim* rcre_tensor_optim_adafactor_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float weight_decay)"
+        },
+        {
+          "name": "rcre_tensor_optim_step",
+          "signature": "void rcre_tensor_optim_step(RCRE_TensorOptim* opt)"
+        },
+        {
+          "name": "rcre_tensor_optim_zero_grad",
+          "signature": "void rcre_tensor_optim_zero_grad(RCRE_TensorOptim* opt)"
+        },
+        {
+          "name": "rcre_tensor_clip_grad_norm",
+          "signature": "float rcre_tensor_clip_grad_norm(RCRE_Tensor** params, size_t num_params, float max_norm)"
+        },
+        {
+          "name": "rcre_scalar_optim_adamw_create",
+          "signature": "RCRE_ScalarOptim* rcre_scalar_optim_adamw_create(RCRE_Arena* arena, RCRE_ScalarVal** params, size_t num_params, double lr, double beta1, double beta2, double eps, double weight_decay)"
+        },
+        {
+          "name": "rcre_scalar_optim_step",
+          "signature": "void rcre_scalar_optim_step(RCRE_ScalarOptim* opt)"
+        },
+        {
+          "name": "rcre_scalar_optim_zero_grad",
+          "signature": "void rcre_scalar_optim_zero_grad(RCRE_ScalarOptim* opt)"
+        },
+        {
+          "name": "rcre_data_load_csv",
+          "signature": "RCRE_Tensor* rcre_data_load_csv(RCRE_Arena* arena, const char* filepath, bool skip_header, size_t max_rows)"
+        },
+        {
+          "name": "rcre_standard_scaler_fit",
+          "signature": "RCRE_StandardScaler* rcre_standard_scaler_fit(RCRE_Arena* arena, const RCRE_Tensor* X)"
+        },
+        {
+          "name": "rcre_standard_scaler_transform",
+          "signature": "void rcre_standard_scaler_transform(const RCRE_StandardScaler* scaler, RCRE_Tensor* X)"
+        },
+        {
+          "name": "rcre_standard_scaler_inverse_transform",
+          "signature": "void rcre_standard_scaler_inverse_transform(const RCRE_StandardScaler* scaler, RCRE_Tensor* X)"
+        },
+        {
+          "name": "rcre_minmax_scaler_fit",
+          "signature": "RCRE_MinMaxScaler* rcre_minmax_scaler_fit(RCRE_Arena* arena, const RCRE_Tensor* X)"
+        },
+        {
+          "name": "rcre_minmax_scaler_transform",
+          "signature": "void rcre_minmax_scaler_transform(const RCRE_MinMaxScaler* scaler, RCRE_Tensor* X)"
+        },
+        {
+          "name": "rcre_data_train_test_split",
+          "signature": "void rcre_data_train_test_split(RCRE_Arena* arena, const RCRE_Tensor* X, const RCRE_Tensor* y, float train_ratio, RCRE_Tensor** X_train, RCRE_Tensor** y_train, RCRE_Tensor** X_test, RCRE_Tensor** y_test)"
+        },
+        {
+          "name": "rcre_batch_iter_create",
+          "signature": "RCRE_BatchIter* rcre_batch_iter_create(RCRE_Arena* arena, RCRE_Tensor* X, RCRE_Tensor* y, size_t batch_size, bool shuffle)"
+        },
+        {
+          "name": "rcre_batch_iter_next",
+          "signature": "bool rcre_batch_iter_next(RCRE_BatchIter* iter, RCRE_Tensor* batch_X, RCRE_Tensor* batch_y)"
+        },
+        {
+          "name": "rcre_batch_iter_reset",
+          "signature": "void rcre_batch_iter_reset(RCRE_BatchIter* iter)"
+        },
+        {
+          "name": "rcre_vis_loss_history",
+          "signature": "void rcre_vis_loss_history(const float* loss_history, size_t count, const char* title)"
+        },
+        {
+          "name": "rcre_vis_confusion_matrix",
+          "signature": "void rcre_vis_confusion_matrix(const size_t* confusion_matrix, size_t num_classes, const char* const* class_names)"
+        },
+        {
+          "name": "rcre_vis_export_svg_curve",
+          "signature": "bool rcre_vis_export_svg_curve(const float* y_vals, size_t count, const char* filepath, const char* title)"
+        },
+        {
+          "name": "rcre_vis_export_3d_clusters_html",
+          "signature": "bool rcre_vis_export_3d_clusters_html(const RCRE_Tensor* points, const size_t* assignments, const RCRE_Tensor* centroids, size_t k, const char* filepath)"
+        }
+      ]
+    },
+    "rcre_flux.h": {
+      "layer": 3,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_llm.h"
+      ],
+      "types": [
+        "RCRE_ClipTokenizer",
+        "RCRE_FluxCachedSample",
+        "RCRE_FluxDatasetCache",
+        "RCRE_FluxGenConfig",
+        "RCRE_FluxLoRA",
+        "RCRE_FluxLoRALayer",
+        "RCRE_FluxLoRAMeta",
+        "RCRE_FluxLoRASet",
+        "RCRE_FluxLoRATargetPreset",
+        "RCRE_FluxPaths",
+        "RCRE_FluxPipeline",
+        "RCRE_FluxTrainConfig",
+        "RCRE_T5Tokenizer"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_clip_tok_load",
+          "signature": "RCRE_ClipTokenizer* rcre_clip_tok_load(const char* vocab_json, const char* merges_txt)"
+        },
+        {
+          "name": "rcre_clip_tok_free",
+          "signature": "void rcre_clip_tok_free(RCRE_ClipTokenizer* tok)"
+        },
+        {
+          "name": "rcre_clip_tok_encode",
+          "signature": "size_t rcre_clip_tok_encode(const RCRE_ClipTokenizer* tok, const char* prompt, uint32_t out_ids[77])"
+        },
+        {
+          "name": "rcre_t5_tok_load",
+          "signature": "RCRE_T5Tokenizer* rcre_t5_tok_load(const char* tokenizer_json)"
+        },
+        {
+          "name": "rcre_t5_tok_free",
+          "signature": "void rcre_t5_tok_free(RCRE_T5Tokenizer* tok)"
+        },
+        {
+          "name": "rcre_t5_tok_encode",
+          "signature": "size_t rcre_t5_tok_encode(const RCRE_T5Tokenizer* tok, const char* prompt, uint32_t* out_ids, size_t max_len)"
+        },
+        {
+          "name": "rcre_flux_clip_encode",
+          "signature": "int rcre_flux_clip_encode( const RCRE_GGUFFile* clip_gguf, const uint32_t token_ids[77], size_t eos_pos, RCRE_ThreadPool* pool, float out_pooled[768] )"
+        },
+        {
+          "name": "rcre_flux_t5_encode",
+          "signature": "int rcre_flux_t5_encode( const RCRE_GGUFFile* t5_gguf, const uint32_t* token_ids, size_t seq_len, RCRE_ThreadPool* pool, float* out_hidden )"
+        },
+        {
+          "name": "rcre_flux_vae_decode",
+          "signature": "int rcre_flux_vae_decode( const RCRE_GGUFFile* vae_gguf, const float* z_latent, size_t lat_h, size_t lat_w, RCRE_ThreadPool* pool, uint8_t* out_rgb_u8 )"
+        },
+        {
+          "name": "rcre_flux_vae_encode",
+          "signature": "int rcre_flux_vae_encode( const RCRE_GGUFFile* vae_gguf, const uint8_t* rgb_u8, size_t img_h, size_t img_w, RCRE_ThreadPool* pool, float* out_latent )"
+        },
+        {
+          "name": "rcre_flux_dit_forward",
+          "signature": "int rcre_flux_dit_forward( const RCRE_GGUFFile* dit_gguf, const float* x_latent, size_t lat_h, size_t lat_w, float timestep, const float clip_pooled[768], const float* t5_hidden, size_t t5_len, RCRE_ThreadPool* pool, float* out_velocity )"
+        },
+        {
+          "name": "rcre_flux_open",
+          "signature": "RCRE_FluxPipeline* rcre_flux_open(const RCRE_FluxPaths* paths)"
+        },
+        {
+          "name": "rcre_flux_close",
+          "signature": "void rcre_flux_close(RCRE_FluxPipeline* pipe)"
+        },
+        {
+          "name": "rcre_flux_generate",
+          "signature": "int rcre_flux_generate( RCRE_FluxPipeline* pipe, const char* prompt, const RCRE_FluxGenConfig* cfg, uint8_t* out_rgb_u8 )"
+        },
+        {
+          "name": "rcre_flux_sha256_bytes",
+          "signature": "void rcre_flux_sha256_bytes(const void* data, size_t len, char out_hex[65])"
+        },
+        {
+          "name": "rcre_flux_sha256_file",
+          "signature": "int rcre_flux_sha256_file(const char* filepath, char out_hex[65])"
+        },
+        {
+          "name": "rcre_flux_lora_create_for_dit",
+          "signature": "int rcre_flux_lora_create_for_dit( const RCRE_GGUFFile* dit_gguf, uint32_t rank, float alpha, RCRE_FluxLoRATargetPreset preset, uint64_t seed, RCRE_FluxLoRA* out_lora )"
+        },
+        {
+          "name": "rcre_flux_lora_free",
+          "signature": "void rcre_flux_lora_free(RCRE_FluxLoRA* lora)"
+        },
+        {
+          "name": "rcre_flux_lora_find_mut",
+          "signature": "RCRE_FluxLoRALayer* rcre_flux_lora_find_mut(RCRE_FluxLoRA* lora, const char* target_or_wname)"
+        },
+        {
+          "name": "rcre_flux_lora_find",
+          "signature": "const RCRE_FluxLoRALayer* rcre_flux_lora_find(const RCRE_FluxLoRA* lora, const char* target_or_wname)"
+        },
+        {
+          "name": "rcre_flux_lora_save_rlora",
+          "signature": "int rcre_flux_lora_save_rlora(const RCRE_FluxLoRA* lora, const char* path, bool save_f16)"
+        },
+        {
+          "name": "rcre_flux_lora_load_rlora",
+          "signature": "int rcre_flux_lora_load_rlora(const char* path, RCRE_FluxLoRA* out_lora)"
+        },
+        {
+          "name": "rcre_flux_lora_save_safetensors",
+          "signature": "int rcre_flux_lora_save_safetensors(const RCRE_FluxLoRA* lora, const char* path, bool save_f16)"
+        },
+        {
+          "name": "rcre_flux_lora_load_safetensors",
+          "signature": "int rcre_flux_lora_load_safetensors(const char* path, RCRE_FluxLoRA* out_lora)"
+        },
+        {
+          "name": "rcre_flux_lora_load",
+          "signature": "int rcre_flux_lora_load(const char* path, RCRE_FluxLoRA* out_lora)"
+        },
+        {
+          "name": "rcre_flux_lora_apply_linear",
+          "signature": "int rcre_flux_lora_apply_linear( const RCRE_FluxLoRASet* loras, const char* w_name, const float* X, size_t M, size_t K, size_t N, float* Y )"
+        },
+        {
+          "name": "rcre_flux_dit_forward_lora",
+          "signature": "int rcre_flux_dit_forward_lora( const RCRE_GGUFFile* dit_gguf, const RCRE_FluxLoRASet* loras, const float* x_latent, size_t lat_h, size_t lat_w, float timestep, const float clip_pooled[768], const float* t5_hidden, size_t t5_len, RCRE_ThreadPool* pool, float* out_velocity )"
+        },
+        {
+          "name": "rcre_flux_pipe_dit",
+          "signature": "const RCRE_GGUFFile* rcre_flux_pipe_dit(const RCRE_FluxPipeline* pipe)"
+        },
+        {
+          "name": "rcre_flux_pipe_vae",
+          "signature": "const RCRE_GGUFFile* rcre_flux_pipe_vae(const RCRE_FluxPipeline* pipe)"
+        },
+        {
+          "name": "rcre_flux_pipe_clip",
+          "signature": "const RCRE_GGUFFile* rcre_flux_pipe_clip(const RCRE_FluxPipeline* pipe)"
+        },
+        {
+          "name": "rcre_flux_pipe_t5",
+          "signature": "const RCRE_GGUFFile* rcre_flux_pipe_t5(const RCRE_FluxPipeline* pipe)"
+        },
+        {
+          "name": "rcre_flux_cache_dataset",
+          "signature": "int rcre_flux_cache_dataset( RCRE_FluxPipeline* pipe, const char* dataset_dir, const char* cache_out_path, uint32_t width, uint32_t height, uint32_t t5_len, uint32_t num_threads )"
+        },
+        {
+          "name": "rcre_flux_cache_load",
+          "signature": "int rcre_flux_cache_load(const char* cache_path, RCRE_FluxDatasetCache* out_cache)"
+        },
+        {
+          "name": "rcre_flux_cache_free",
+          "signature": "void rcre_flux_cache_free(RCRE_FluxDatasetCache* cache)"
+        },
+        {
+          "name": "rcre_flux_train_qlora",
+          "signature": "int rcre_flux_train_qlora( const RCRE_GGUFFile* dit_gguf, const RCRE_FluxDatasetCache* cache, const RCRE_FluxTrainConfig* cfg, RCRE_FluxLoRA* out_lora )"
+        }
+      ]
+    },
+    "rcre_gen.h": {
+      "layer": 3,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_autograd.h"
+      ],
+      "types": [
+        "RCRE_ConvAE",
+        "RCRE_ConvAEConfig",
+        "RCRE_ConvVAE",
+        "RCRE_ConvVAEConfig",
+        "RCRE_DiT",
+        "RCRE_DiTBlock",
+        "RCRE_DiTConfig",
+        "RCRE_DiffSchedule",
+        "RCRE_GenModelStats",
+        "RCRE_SpatialVAE",
+        "RCRE_SpatialVAEConfig",
+        "RCRE_TextDiT",
+        "RCRE_TextDiTConfig",
+        "RCRE_TextDiTDdimState",
+        "RCRE_TinyUNet",
+        "RCRE_TinyUNetConfig",
+        "RCRE_UNetResBlock",
+        "RCRE_ViT",
+        "RCRE_ViTBlock",
+        "RCRE_ViTConfig"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_convae_create",
+          "signature": "RCRE_ConvAE* rcre_convae_create(RCRE_Arena* arena, RCRE_ConvAEConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_convae_params",
+          "signature": "size_t rcre_convae_params(const RCRE_ConvAE* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_convae_encode",
+          "signature": "RCRE_Tensor* rcre_convae_encode(const RCRE_ConvAE* m, RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_convae_decode",
+          "signature": "RCRE_Tensor* rcre_convae_decode(const RCRE_ConvAE* m, RCRE_TensorTape* tape, RCRE_Tensor* z)"
+        },
+        {
+          "name": "rcre_convae_forward",
+          "signature": "RCRE_Tensor* rcre_convae_forward(const RCRE_ConvAE* m, RCRE_TensorTape* tape, RCRE_Tensor* x)"
+        },
+        {
+          "name": "rcre_convae_train_step",
+          "signature": "float rcre_convae_train_step( RCRE_ConvAE* m, RCRE_TensorTape* tape, RCRE_TensorOptim* opt, RCRE_Tensor* x_clean, float noise_std, uint64_t* rng, float max_grad_norm )"
+        },
+        {
+          "name": "rcre_gen_psnr",
+          "signature": "float rcre_gen_psnr(const RCRE_Tensor* ref, const RCRE_Tensor* recon, float max_val)"
+        },
+        {
+          "name": "rcre_convvae_create",
+          "signature": "RCRE_ConvVAE* rcre_convvae_create(RCRE_Arena* arena, RCRE_ConvVAEConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_convvae_params",
+          "signature": "size_t rcre_convvae_params(const RCRE_ConvVAE* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_convvae_encode",
+          "signature": "int rcre_convvae_encode(const RCRE_ConvVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor** out_mu, RCRE_Tensor** out_logvar)"
+        },
+        {
+          "name": "rcre_convvae_decode",
+          "signature": "RCRE_Tensor* rcre_convvae_decode(const RCRE_ConvVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* z)"
+        },
+        {
+          "name": "rcre_convvae_forward",
+          "signature": "RCRE_Tensor* rcre_convvae_forward(const RCRE_ConvVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* x, uint64_t* rng, RCRE_Tensor** out_mu, RCRE_Tensor** out_logvar, RCRE_Tensor** out_z)"
+        },
+        {
+          "name": "rcre_convvae_train_step",
+          "signature": "float rcre_convvae_train_step( RCRE_ConvVAE* m, RCRE_TensorTape* tape, RCRE_TensorOptim* opt, RCRE_Tensor* x, float beta, uint64_t* rng, float max_grad_norm, float* out_recon_loss, float* out_kl_loss )"
+        },
+        {
+          "name": "rcre_convvae_sample",
+          "signature": "RCRE_Tensor* rcre_convvae_sample( const RCRE_ConvVAE* m, RCRE_Arena* scratch, size_t num_samples, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_convvae_interpolate",
+          "signature": "RCRE_Tensor* rcre_convvae_interpolate( const RCRE_ConvVAE* m, RCRE_Arena* scratch, const float* z_start, const float* z_end, size_t num_steps)"
+        },
+        {
+          "name": "rcre_diff_schedule_create",
+          "signature": "RCRE_DiffSchedule* rcre_diff_schedule_create( RCRE_Arena* arena, size_t num_steps, RCRE_DiffSchedType type, float beta_start, float beta_end)"
+        },
+        {
+          "name": "rcre_diff_q_sample",
+          "signature": "int rcre_diff_q_sample( const RCRE_DiffSchedule* sched, const RCRE_Tensor* x0, const size_t* t_indices, const RCRE_Tensor* noise, RCRE_Tensor* x_t_out )"
+        },
+        {
+          "name": "rcre_tinyunet_create",
+          "signature": "RCRE_TinyUNet* rcre_tinyunet_create(RCRE_Arena* arena, RCRE_TinyUNetConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_tinyunet_params",
+          "signature": "size_t rcre_tinyunet_params(const RCRE_TinyUNet* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_tinyunet_forward",
+          "signature": "RCRE_Tensor* rcre_tinyunet_forward( const RCRE_TinyUNet* m, RCRE_TensorTape* tape, RCRE_Tensor* x_t, const float* timesteps)"
+        },
+        {
+          "name": "rcre_tinyunet_train_step",
+          "signature": "float rcre_tinyunet_train_step( RCRE_TinyUNet* m, const RCRE_DiffSchedule* sched, RCRE_TensorTape* tape, RCRE_TensorOptim* opt, const RCRE_Tensor* x0, uint64_t* rng, float max_grad_norm )"
+        },
+        {
+          "name": "rcre_tinyunet_sample_ddpm",
+          "signature": "RCRE_Tensor* rcre_tinyunet_sample_ddpm( const RCRE_TinyUNet* m, const RCRE_DiffSchedule* sched, RCRE_Arena* out_arena, RCRE_Arena* scratch, size_t num_samples, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_tinyunet_sample_ddim",
+          "signature": "RCRE_Tensor* rcre_tinyunet_sample_ddim( const RCRE_TinyUNet* m, const RCRE_DiffSchedule* sched, RCRE_Arena* out_arena, RCRE_Arena* scratch, size_t num_samples, size_t ddim_steps, float eta, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_vit_create",
+          "signature": "RCRE_ViT* rcre_vit_create(RCRE_Arena* arena, RCRE_ViTConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_vit_param_count",
+          "signature": "size_t rcre_vit_param_count(const RCRE_ViT* m)"
+        },
+        {
+          "name": "rcre_vit_params",
+          "signature": "size_t rcre_vit_params(const RCRE_ViT* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_vit_forward",
+          "signature": "RCRE_Tensor* rcre_vit_forward(const RCRE_ViT* m, RCRE_TensorTape* tape, RCRE_Tensor* img)"
+        },
+        {
+          "name": "rcre_vit_train_step",
+          "signature": "float rcre_vit_train_step( RCRE_ViT* m, RCRE_TensorTape* tape, RCRE_TensorOptim* opt, RCRE_Tensor* img, const size_t* labels, float max_grad_norm)"
+        },
+        {
+          "name": "rcre_vit_predict",
+          "signature": "int rcre_vit_predict(const RCRE_ViT* m, RCRE_Arena* scratch, RCRE_Tensor* img, size_t* out_preds)"
+        },
+        {
+          "name": "rcre_dit_create",
+          "signature": "RCRE_DiT* rcre_dit_create(RCRE_Arena* arena, RCRE_DiTConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_dit_param_count",
+          "signature": "size_t rcre_dit_param_count(const RCRE_DiT* m)"
+        },
+        {
+          "name": "rcre_dit_params",
+          "signature": "size_t rcre_dit_params(const RCRE_DiT* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_dit_forward",
+          "signature": "RCRE_Tensor* rcre_dit_forward( const RCRE_DiT* m, RCRE_TensorTape* tape, RCRE_Tensor* x_t, const float* timesteps, const size_t* class_labels)"
+        },
+        {
+          "name": "rcre_dit_train_step",
+          "signature": "float rcre_dit_train_step( RCRE_DiT* m, const RCRE_DiffSchedule* sched, RCRE_TensorTape* tape, RCRE_TensorOptim* opt, const RCRE_Tensor* x0, const size_t* class_labels, uint64_t* rng, float max_grad_norm )"
+        },
+        {
+          "name": "rcre_dit_sample_ddim",
+          "signature": "RCRE_Tensor* rcre_dit_sample_ddim( const RCRE_DiT* m, const RCRE_DiffSchedule* sched, RCRE_Arena* out_arena, RCRE_Arena* scratch, size_t num_samples, const size_t* class_labels, size_t ddim_steps, float eta, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_gen_make_shapes_dataset",
+          "signature": "int rcre_gen_make_shapes_dataset( RCRE_Arena* arena, size_t num_samples, size_t height, size_t width, bool zero_to_one, uint64_t* rng, RCRE_Tensor** out_images, size_t** out_labels )"
+        },
+        {
+          "name": "rcre_gen_save_safetensors",
+          "signature": "int rcre_gen_save_safetensors( RCRE_Tensor* const* params, size_t num_params, const char* filepath, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_gen_load_safetensors",
+          "signature": "int rcre_gen_load_safetensors( RCRE_Tensor* const* params, size_t num_params, const char* filepath )"
+        },
+        {
+          "name": "rcre_gen_prune_magnitude",
+          "signature": "int rcre_gen_prune_magnitude( RCRE_Tensor* const* params, size_t num_params, float target_sparsity, bool skip_1d_tensors, RCRE_Arena* scratch, RCRE_GenModelStats* out_stats )"
+        },
+        {
+          "name": "rcre_gen_save_compressed",
+          "signature": "int rcre_gen_save_compressed( RCRE_Tensor* const* params, size_t num_params, const char* filepath, RCRE_Arena* scratch, RCRE_GenModelStats* out_stats )"
+        },
+        {
+          "name": "rcre_gen_load_compressed",
+          "signature": "int rcre_gen_load_compressed( RCRE_Tensor* const* params, size_t num_params, const char* filepath, RCRE_Arena* scratch )"
+        },
+        {
+          "name": "rcre_gen_save_quantized",
+          "signature": "int rcre_gen_save_quantized( RCRE_Tensor* const* params, size_t num_params, RCRE_GenQuantType qtype, const char* filepath, RCRE_Arena* scratch, RCRE_GenModelStats* out_stats )"
+        },
+        {
+          "name": "rcre_gen_load_quantized",
+          "signature": "int rcre_gen_load_quantized( RCRE_Tensor* const* params, size_t num_params, const char* filepath, RCRE_GenQuantType* out_qtype )"
+        },
+        {
+          "name": "rcre_gen_load_quantized_mem",
+          "signature": "int rcre_gen_load_quantized_mem( RCRE_Tensor* const* params, size_t num_params, const uint8_t* data, size_t nbytes, RCRE_GenQuantType* out_qtype )"
+        },
+        {
+          "name": "rcre_gen_load_any",
+          "signature": "int rcre_gen_load_any( RCRE_Tensor* const* params, size_t num_params, const char* filepath, RCRE_Arena* scratch, char* out_format, size_t max_fmt )"
+        },
+        {
+          "name": "rcre_textdit_create",
+          "signature": "RCRE_TextDiT* rcre_textdit_create(RCRE_Arena* arena, RCRE_TextDiTConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_textdit_param_count",
+          "signature": "size_t rcre_textdit_param_count(const RCRE_TextDiT* m)"
+        },
+        {
+          "name": "rcre_textdit_params",
+          "signature": "size_t rcre_textdit_params(const RCRE_TextDiT* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_textdit_encode_text",
+          "signature": "RCRE_Tensor* rcre_textdit_encode_text( const RCRE_TextDiT* m, RCRE_TensorTape* tape, const size_t* token_ids, size_t batch_size)"
+        },
+        {
+          "name": "rcre_textdit_forward_cond",
+          "signature": "RCRE_Tensor* rcre_textdit_forward_cond( const RCRE_TextDiT* m, RCRE_TensorTape* tape, RCRE_Tensor* x_t, const float* timesteps, RCRE_Tensor* txt_emb)"
+        },
+        {
+          "name": "rcre_textdit_forward",
+          "signature": "RCRE_Tensor* rcre_textdit_forward( const RCRE_TextDiT* m, RCRE_TensorTape* tape, RCRE_Tensor* x_t, const float* timesteps, const size_t* token_ids)"
+        },
+        {
+          "name": "rcre_textdit_ddim_init",
+          "signature": "int rcre_textdit_ddim_init( RCRE_TextDiTDdimState* st, const RCRE_TextDiT* m, const RCRE_DiffSchedule* sched, RCRE_Arena* state_arena, RCRE_Arena* scratch, const size_t* prompt_tokens, size_t ddim_steps, float guidance_scale, float eta, float clip_limit, uint64_t seed)"
+        },
+        {
+          "name": "rcre_textdit_ddim_step",
+          "signature": "int rcre_textdit_ddim_step(RCRE_TextDiTDdimState* st, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_textdit_flow_init",
+          "signature": "int rcre_textdit_flow_init( RCRE_TextDiTDdimState* st, const RCRE_TextDiT* m, RCRE_Arena* state_arena, RCRE_Arena* scratch, const size_t* prompt_tokens, size_t flow_steps, float guidance_scale, float clip_limit, uint64_t seed)"
+        },
+        {
+          "name": "rcre_textdit_flow_step",
+          "signature": "int rcre_textdit_flow_step(RCRE_TextDiTDdimState* st, RCRE_Arena* scratch)"
+        },
+        {
+          "name": "rcre_spatialvae_create",
+          "signature": "RCRE_SpatialVAE* rcre_spatialvae_create(RCRE_Arena* arena, RCRE_SpatialVAEConfig cfg, uint64_t* rng)"
+        },
+        {
+          "name": "rcre_spatialvae_params",
+          "signature": "size_t rcre_spatialvae_params(const RCRE_SpatialVAE* m, RCRE_Tensor** out_params, size_t max_params)"
+        },
+        {
+          "name": "rcre_spatialvae_encode",
+          "signature": "int rcre_spatialvae_encode( const RCRE_SpatialVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor** out_mu, RCRE_Tensor** out_logvar)"
+        },
+        {
+          "name": "rcre_spatialvae_decode",
+          "signature": "RCRE_Tensor* rcre_spatialvae_decode( const RCRE_SpatialVAE* m, RCRE_TensorTape* tape, RCRE_Tensor* z)"
+        }
+      ]
+    },
+    "rcre_llm.h": {
+      "layer": 3,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_io.h"
+      ],
+      "types": [
+        "RCRE_BlockQ4_0",
+        "RCRE_BlockQ8_0",
+        "RCRE_ByteBPE",
+        "RCRE_ByteBPEMerge",
+        "RCRE_GGMLType",
+        "RCRE_GGUFFile",
+        "RCRE_GGUFKV",
+        "RCRE_GGUFTensorInfo",
+        "RCRE_GGUFType",
+        "RCRE_GGUFWriteKV",
+        "RCRE_GGUFWriteTensor",
+        "RCRE_LLMWeightType",
+        "RCRE_LlamaConfig",
+        "RCRE_LlamaLayerWeights",
+        "RCRE_LlamaModel",
+        "RCRE_LlamaState",
+        "RCRE_LoRAAdapter",
+        "RCRE_Sampler",
+        "RCRE_SamplerConfig",
+        "RCRE_ShardStream"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_quantize_q8_0",
+          "signature": "void rcre_quantize_q8_0(const float* src, void* dst_blocks, size_t n)"
+        },
+        {
+          "name": "rcre_dequantize_q8_0",
+          "signature": "void rcre_dequantize_q8_0(const void* src_blocks, float* dst, size_t n)"
+        },
+        {
+          "name": "rcre_quantize_q4_0",
+          "signature": "void rcre_quantize_q4_0(const float* src, void* dst_blocks, size_t n)"
+        },
+        {
+          "name": "rcre_dequantize_q4_0",
+          "signature": "void rcre_dequantize_q4_0(const void* src_blocks, float* dst, size_t n)"
+        },
+        {
+          "name": "rcre_vec_dot_q8_0",
+          "signature": "float rcre_vec_dot_q8_0(const void* q8_blocks, const float* f32_x, size_t n)"
+        },
+        {
+          "name": "rcre_vec_dot_q4_0",
+          "signature": "float rcre_vec_dot_q4_0(const void* q4_blocks, const float* f32_x, size_t n)"
+        },
+        {
+          "name": "rcre_llm_gemv_quant",
+          "signature": "void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x, float* y, size_t rows, size_t cols, RCRE_ThreadPool* pool)"
+        },
+        {
+          "name": "rcre_llm_rmsnorm",
+          "signature": "void rcre_llm_rmsnorm(float* out, const float* x, const float* weight, size_t n, float eps)"
+        },
+        {
+          "name": "rcre_llm_rope",
+          "signature": "void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads, size_t head_dim, size_t pos, float theta_base)"
+        },
+        {
+          "name": "rcre_llm_swiglu",
+          "signature": "void rcre_llm_swiglu(float* out, const float* gate, const float* up, size_t n)"
+        },
+        {
+          "name": "rcre_llm_flash_attention_gqa",
+          "signature": "void rcre_llm_flash_attention_gqa( float* out, const float* q, const float* k_cache, const float* v_cache, size_t n_heads, size_t n_kv_heads, size_t head_dim, size_t seq_len, size_t kv_stride_elems )"
+        },
+        {
+          "name": "rcre_gguf_open",
+          "signature": "int rcre_gguf_open(const char* filepath, RCRE_GGUFFile* out_gguf)"
+        },
+        {
+          "name": "rcre_gguf_open_from_buffer",
+          "signature": "int rcre_gguf_open_from_buffer(const void* buf, size_t size, RCRE_GGUFFile* out_gguf)"
+        },
+        {
+          "name": "rcre_gguf_close",
+          "signature": "void rcre_gguf_close(RCRE_GGUFFile* gguf)"
+        },
+        {
+          "name": "rcre_gguf_find_kv",
+          "signature": "const RCRE_GGUFKV* rcre_gguf_find_kv(const RCRE_GGUFFile* gguf, const char* key)"
+        },
+        {
+          "name": "rcre_gguf_get_u32",
+          "signature": "bool rcre_gguf_get_u32(const RCRE_GGUFFile* gguf, const char* key, uint32_t* out_v)"
+        },
+        {
+          "name": "rcre_gguf_get_f32",
+          "signature": "bool rcre_gguf_get_f32(const RCRE_GGUFFile* gguf, const char* key, float* out_v)"
+        },
+        {
+          "name": "rcre_gguf_get_str",
+          "signature": "bool rcre_gguf_get_str(const RCRE_GGUFFile* gguf, const char* key, RCRE_Slice* out_s)"
+        },
+        {
+          "name": "rcre_gguf_find_tensor",
+          "signature": "const RCRE_GGUFTensorInfo* rcre_gguf_find_tensor(const RCRE_GGUFFile* gguf, const char* name)"
+        },
+        {
+          "name": "rcre_gguf_tensor_data",
+          "signature": "const void* rcre_gguf_tensor_data(const RCRE_GGUFFile* gguf, const RCRE_GGUFTensorInfo* info)"
+        },
+        {
+          "name": "rcre_gguf_save_v3",
+          "signature": "int rcre_gguf_save_v3( const char* filepath, const RCRE_GGUFWriteKV* kvs, size_t n_kvs, const RCRE_GGUFWriteTensor* tensors, size_t n_tensors )"
+        },
+        {
+          "name": "rcre_byte_bpe_create",
+          "signature": "RCRE_ByteBPE* rcre_byte_bpe_create(size_t max_vocab)"
+        },
+        {
+          "name": "rcre_byte_bpe_free",
+          "signature": "void rcre_byte_bpe_free(RCRE_ByteBPE* tok)"
+        },
+        {
+          "name": "rcre_byte_bpe_train_corpus",
+          "signature": "int rcre_byte_bpe_train_corpus(RCRE_ByteBPE* tok, const uint8_t* corpus, size_t corpus_len, size_t target_vocab)"
+        },
+        {
+          "name": "rcre_byte_bpe_add_token",
+          "signature": "int rcre_byte_bpe_add_token(RCRE_ByteBPE* tok, const uint8_t* bytes, size_t len)"
+        },
+        {
+          "name": "rcre_byte_bpe_encode",
+          "signature": "size_t rcre_byte_bpe_encode(const RCRE_ByteBPE* tok, const char* text, size_t len, int32_t* out_ids, size_t max_ids)"
+        },
+        {
+          "name": "rcre_byte_bpe_decode",
+          "signature": "size_t rcre_byte_bpe_decode(const RCRE_ByteBPE* tok, const int32_t* ids, size_t n_ids, char* out_text, size_t max_len)"
+        },
+        {
+          "name": "rcre_sampler_create",
+          "signature": "RCRE_Sampler* rcre_sampler_create(size_t vocab_size, RCRE_SamplerConfig cfg)"
+        },
+        {
+          "name": "rcre_sampler_free",
+          "signature": "void rcre_sampler_free(RCRE_Sampler* sampler)"
+        },
+        {
+          "name": "rcre_sampler_sample",
+          "signature": "int32_t rcre_sampler_sample(RCRE_Sampler* sampler, const float* logits, const int32_t* recent_tokens, size_t n_recent)"
+        },
+        {
+          "name": "rcre_llama_create",
+          "signature": "RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLMWeightType wtype, uint64_t seed)"
+        },
+        {
+          "name": "rcre_llama_load_gguf",
+          "signature": "RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* out_err)"
+        },
+        {
+          "name": "rcre_llama_free",
+          "signature": "void rcre_llama_free(RCRE_LlamaModel* model)"
+        },
+        {
+          "name": "rcre_llama_state_create",
+          "signature": "RCRE_LlamaState* rcre_llama_state_create(const RCRE_LlamaConfig* cfg)"
+        },
+        {
+          "name": "rcre_llama_state_reset",
+          "signature": "void rcre_llama_state_reset(RCRE_LlamaState* state)"
+        },
+        {
+          "name": "rcre_llama_state_free",
+          "signature": "void rcre_llama_state_free(RCRE_LlamaState* state)"
+        },
+        {
+          "name": "rcre_llama_forward_token",
+          "signature": "int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_LlamaState* state, int32_t token, size_t pos)"
+        },
+        {
+          "name": "rcre_llama_generate",
+          "signature": "int rcre_llama_generate( const RCRE_LlamaModel* model, RCRE_LlamaState* state, RCRE_Sampler* sampler, const int32_t* prompt_tokens, size_t n_prompt, int32_t* out_tokens, size_t max_new_tokens, size_t* out_generated )"
+        },
+        {
+          "name": "rcre_lora_create",
+          "signature": "RCRE_LoRAAdapter* rcre_lora_create(size_t rank, size_t in_dim, size_t out_dim, float alpha, uint64_t seed)"
+        },
+        {
+          "name": "rcre_lora_free",
+          "signature": "void rcre_lora_free(RCRE_LoRAAdapter* lora)"
+        },
+        {
+          "name": "rcre_lora_forward_add",
+          "signature": "void rcre_lora_forward_add(const RCRE_LoRAAdapter* lora, const float* x, float* y)"
+        },
+        {
+          "name": "rcre_lora_train_step",
+          "signature": "float rcre_lora_train_step( RCRE_LoRAAdapter* lora, const float* base_W_rowmajor, const float* x, const float* target_y, float lr )"
+        },
+        {
+          "name": "rcre_llama_train_step_f32",
+          "signature": "float rcre_llama_train_step_f32( RCRE_LlamaModel* model, const int32_t* tokens, size_t seq_len, float lr, bool bf16_activations, bool grad_checkpoint )"
+        },
+        {
+          "name": "rcre_shard_stream_open",
+          "signature": "int rcre_shard_stream_open(RCRE_ShardStream* stream, const char** shard_paths, size_t num_shards, size_t seq_len)"
+        },
+        {
+          "name": "rcre_shard_stream_next",
+          "signature": "bool rcre_shard_stream_next(RCRE_ShardStream* stream, int32_t* x_out, int32_t* y_out)"
+        },
+        {
+          "name": "rcre_shard_stream_close",
+          "signature": "void rcre_shard_stream_close(RCRE_ShardStream* stream)"
+        }
+      ]
+    },
+    "rcre_transformer.h": {
+      "layer": 3,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_BPEMergeRule",
+        "RCRE_BPETokenizer",
+        "RCRE_CharTokenizer",
+        "RCRE_GPTActs",
+        "RCRE_GPTAdamWConfig",
+        "RCRE_GPTBlockActs",
+        "RCRE_GPTBlockWeights",
+        "RCRE_GPTConfig",
+        "RCRE_GPTDataLoader",
+        "RCRE_GPTGenerateConfig",
+        "RCRE_GPTModel",
+        "RCRE_KVCache"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_gpt_adamw_config_valid",
+          "signature": "bool rcre_gpt_adamw_config_valid(const RCRE_GPTAdamWConfig *cfg)"
+        },
+        {
+          "name": "rcre_transformer_linear_forward",
+          "signature": "void rcre_transformer_linear_forward(float *out, const float *x, const float *w, const float *b, int N, int Din, int Dout)"
+        },
+        {
+          "name": "rcre_transformer_linear_backward",
+          "signature": "void rcre_transformer_linear_backward(float *dx, float *dw, float *db, const float *dout, const float *x, const float *w, int N, int Din, int Dout)"
+        },
+        {
+          "name": "rcre_transformer_gelu_scalar",
+          "signature": "float rcre_transformer_gelu_scalar(float x)"
+        },
+        {
+          "name": "rcre_transformer_gelu_scalar_backward",
+          "signature": "float rcre_transformer_gelu_scalar_backward(float x, float dout)"
+        },
+        {
+          "name": "rcre_transformer_gelu_forward",
+          "signature": "void rcre_transformer_gelu_forward(float *out, const float *x, int N)"
+        },
+        {
+          "name": "rcre_transformer_gelu_backward",
+          "signature": "void rcre_transformer_gelu_backward(float *dx, const float *x, const float *dout, int N)"
+        },
+        {
+          "name": "rcre_transformer_layernorm_forward",
+          "signature": "void rcre_transformer_layernorm_forward(float *out, float *mean, float *rstd, const float *x, const float *weight, const float *bias, int N, int C)"
+        },
+        {
+          "name": "rcre_transformer_layernorm_backward",
+          "signature": "void rcre_transformer_layernorm_backward(float *dx, float *dweight, float *dbias, const float *dout, const float *x, const float *mean, const float *rstd, const float *weight, int N, int C)"
+        },
+        {
+          "name": "rcre_transformer_softmax_forward",
+          "signature": "void rcre_transformer_softmax_forward(float *out, const float *inp, int N, int C)"
+        },
+        {
+          "name": "rcre_transformer_softmax_backward",
+          "signature": "void rcre_transformer_softmax_backward(float *dinp, const float *dout, const float *out, int N, int C)"
+        },
+        {
+          "name": "rcre_transformer_attention_forward",
+          "signature": "void rcre_transformer_attention_forward( float *out, float *att_scores, const float *q, const float *k, const float *v, int B, int T, int C, int H )"
+        },
+        {
+          "name": "rcre_transformer_attention_backward",
+          "signature": "void rcre_transformer_attention_backward( float *dq, float *dk, float *dv, float *datt_scores, const float *dout, const float *att_scores, const float *q, const float *k, const float *v, int B, int T, int C, int H )"
+        },
+        {
+          "name": "rcre_transformer_cross_entropy_forward",
+          "signature": "float rcre_transformer_cross_entropy_forward(float *probs, const float *logits, const int *targets, int N, int V)"
+        },
+        {
+          "name": "rcre_transformer_cross_entropy_backward",
+          "signature": "void rcre_transformer_cross_entropy_backward(float *dlogits, const float *probs, const int *targets, int N, int V)"
+        },
+        {
+          "name": "rcre_gpt_create",
+          "signature": "RCRE_GPTModel* rcre_gpt_create(RCRE_GPTConfig config, RCRE_Arena *arena)"
+        },
+        {
+          "name": "rcre_gpt_init_weights",
+          "signature": "void rcre_gpt_init_weights(RCRE_GPTModel *model, uint64_t *rng_state)"
+        },
+        {
+          "name": "rcre_gpt_zero_grads",
+          "signature": "void rcre_gpt_zero_grads(RCRE_GPTModel *model)"
+        },
+        {
+          "name": "rcre_gpt_free",
+          "signature": "void rcre_gpt_free(RCRE_GPTModel *model)"
+        },
+        {
+          "name": "rcre_gpt_acts_create",
+          "signature": "RCRE_GPTActs* rcre_gpt_acts_create(RCRE_GPTConfig config, int B, int T, RCRE_Arena *arena)"
+        },
+        {
+          "name": "rcre_gpt_acts_free",
+          "signature": "void rcre_gpt_acts_free(RCRE_GPTActs *acts)"
+        },
+        {
+          "name": "rcre_gpt_forward",
+          "signature": "float rcre_gpt_forward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inputs, const int *targets, int B, int T)"
+        },
+        {
+          "name": "rcre_gpt_backward",
+          "signature": "void rcre_gpt_backward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inputs, const int *targets, int B, int T)"
+        },
+        {
+          "name": "rcre_kv_cache_create",
+          "signature": "RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena)"
+        },
+        {
+          "name": "rcre_kv_cache_reset",
+          "signature": "void rcre_kv_cache_reset(RCRE_KVCache *cache)"
+        },
+        {
+          "name": "rcre_kv_cache_free",
+          "signature": "void rcre_kv_cache_free(RCRE_KVCache *cache)"
+        },
+        {
+          "name": "rcre_gpt_forward_token",
+          "signature": "bool rcre_gpt_forward_token(RCRE_GPTModel *model, RCRE_KVCache *cache, int token, int pos, float *out_logits)"
+        },
+        {
+          "name": "rcre_char_tokenizer_init",
+          "signature": "void rcre_char_tokenizer_init(RCRE_CharTokenizer *tok)"
+        },
+        {
+          "name": "rcre_char_tokenizer_train_from_file",
+          "signature": "bool rcre_char_tokenizer_train_from_file(RCRE_CharTokenizer *tok, const char *filepath)"
+        },
+        {
+          "name": "rcre_char_tokenizer_save",
+          "signature": "bool rcre_char_tokenizer_save(const RCRE_CharTokenizer *tok, const char *filepath)"
+        },
+        {
+          "name": "rcre_char_tokenizer_load",
+          "signature": "bool rcre_char_tokenizer_load(RCRE_CharTokenizer *tok, const char *filepath)"
+        },
+        {
+          "name": "rcre_char_tokenizer_encode",
+          "signature": "int rcre_char_tokenizer_encode(const RCRE_CharTokenizer *tok, const char *text, size_t len, int *out_tokens, int max_tokens)"
+        },
+        {
+          "name": "rcre_char_tokenizer_decode",
+          "signature": "size_t rcre_char_tokenizer_decode(const RCRE_CharTokenizer *tok, const int *tokens, size_t num_tokens, char *out_text, size_t max_out_len)"
+        },
+        {
+          "name": "rcre_char_tokenizer_print_info",
+          "signature": "void rcre_char_tokenizer_print_info(const RCRE_CharTokenizer *tok)"
+        },
+        {
+          "name": "rcre_bpe_create",
+          "signature": "RCRE_BPETokenizer* rcre_bpe_create(void)"
+        },
+        {
+          "name": "rcre_bpe_train_from_file",
+          "signature": "bool rcre_bpe_train_from_file(RCRE_BPETokenizer *tok, const char *filepath, int target_vocab_size)"
+        },
+        {
+          "name": "rcre_bpe_save",
+          "signature": "bool rcre_bpe_save(const RCRE_BPETokenizer *tok, const char *filepath)"
+        },
+        {
+          "name": "rcre_bpe_load",
+          "signature": "bool rcre_bpe_load(RCRE_BPETokenizer *tok, const char *filepath)"
+        },
+        {
+          "name": "rcre_bpe_encode",
+          "signature": "int rcre_bpe_encode(const RCRE_BPETokenizer *tok, const char *text, size_t text_len, int *out_tokens, int max_tokens)"
+        },
+        {
+          "name": "rcre_bpe_decode",
+          "signature": "size_t rcre_bpe_decode(const RCRE_BPETokenizer *tok, const int *tokens, size_t num_tokens, char *out_text, size_t max_out_len)"
+        },
+        {
+          "name": "rcre_bpe_print_summary",
+          "signature": "void rcre_bpe_print_summary(const RCRE_BPETokenizer *tok)"
+        },
+        {
+          "name": "rcre_bpe_free",
+          "signature": "void rcre_bpe_free(RCRE_BPETokenizer *tok)"
+        },
+        {
+          "name": "rcre_gpt_dataloader_create",
+          "signature": "RCRE_GPTDataLoader* rcre_gpt_dataloader_create(const char *filepath, const RCRE_CharTokenizer *tok, int batch_size, int seq_len)"
+        },
+        {
+          "name": "rcre_gpt_dataloader_next_batch_random",
+          "signature": "void rcre_gpt_dataloader_next_batch_random(RCRE_GPTDataLoader *loader, int *x_batch, int *y_batch, uint64_t *rng_state)"
+        },
+        {
+          "name": "rcre_gpt_dataloader_next_batch_sequential",
+          "signature": "void rcre_gpt_dataloader_next_batch_sequential(RCRE_GPTDataLoader *loader, int *x_batch, int *y_batch)"
+        },
+        {
+          "name": "rcre_gpt_dataloader_reset",
+          "signature": "void rcre_gpt_dataloader_reset(RCRE_GPTDataLoader *loader)"
+        },
+        {
+          "name": "rcre_gpt_dataloader_free",
+          "signature": "void rcre_gpt_dataloader_free(RCRE_GPTDataLoader *loader)"
+        },
+        {
+          "name": "rcre_gpt_get_scheduled_lr",
+          "signature": "float rcre_gpt_get_scheduled_lr(const RCRE_GPTAdamWConfig *cfg, int step)"
+        },
+        {
+          "name": "rcre_gpt_clip_gradients",
+          "signature": "float rcre_gpt_clip_gradients(float *grads, size_t num_params, float max_norm)"
+        },
+        {
+          "name": "rcre_gpt_adamw_step",
+          "signature": "void rcre_gpt_adamw_step(RCRE_GPTModel *model, RCRE_GPTAdamWConfig *cfg)"
+        },
+        {
+          "name": "rcre_gpt_sample_token",
+          "signature": "int rcre_gpt_sample_token(const float *logits, int vocab_size, float temperature, int top_k, uint64_t *rng_state)"
+        },
+        {
+          "name": "rcre_gpt_generate",
+          "signature": "int rcre_gpt_generate( RCRE_GPTModel *model, const RCRE_CharTokenizer *tok, const char *prompt, const RCRE_GPTGenerateConfig *gen_cfg, uint64_t *rng_state )"
+        },
+        {
+          "name": "rcre_gpt_save_checkpoint",
+          "signature": "bool rcre_gpt_save_checkpoint(const RCRE_GPTModel *model, const char *filepath)"
+        },
+        {
+          "name": "rcre_gpt_load_checkpoint",
+          "signature": "bool rcre_gpt_load_checkpoint(RCRE_GPTModel *model, const char *filepath)"
+        },
+        {
+          "name": "rcre_gpt_bind_weights_zero_copy",
+          "signature": "int rcre_gpt_bind_weights_zero_copy( RCRE_GPTModel *model, const float *external_params, size_t num_floats )"
+        },
+        {
+          "name": "rcre_gpt_save_safetensors",
+          "signature": "int rcre_gpt_save_safetensors( const RCRE_GPTModel *model, const char *filepath, RCRE_Arena *scratch )"
+        },
+        {
+          "name": "rcre_gpt_load_safetensors_zero_copy",
+          "signature": "int rcre_gpt_load_safetensors_zero_copy( RCRE_GPTModel *model, const char *filepath, struct RCRE_SafeTensorsArchive *out_archive )"
+        }
+      ]
+    },
+    "extras/rcre_cam.h": {
+      "layer": 4,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_CamBackend",
+        "RCRE_CamConfig",
+        "RCRE_Camera"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_cam_open",
+          "signature": "RCRE_Camera* rcre_cam_open(const RCRE_CamConfig* config, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_cam_grab",
+          "signature": "int rcre_cam_grab(RCRE_Camera* cam, RCRE_Tensor* out_frame)"
+        },
+        {
+          "name": "rcre_cam_close",
+          "signature": "void rcre_cam_close(RCRE_Camera* cam)"
+        },
+        {
+          "name": "rcre_cam_backend_name",
+          "signature": "const char* rcre_cam_backend_name(const RCRE_Camera* cam)"
+        },
+        {
+          "name": "rcre_cam_start_async",
+          "signature": "int rcre_cam_start_async(RCRE_Camera* cam, struct RCRE_RingBuf* ring)"
+        },
+        {
+          "name": "rcre_cam_stop_async",
+          "signature": "void rcre_cam_stop_async(RCRE_Camera* cam)"
+        },
+        {
+          "name": "rcre_cam_is_streaming",
+          "signature": "int rcre_cam_is_streaming(const RCRE_Camera* cam)"
+        }
+      ]
+    },
+    "extras/rcre_gpu.h": {
+      "layer": 4,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_GpuBackend",
+        "RCRE_GpuBuf",
+        "RCRE_GpuCtx"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_gpu_is_available",
+          "signature": "bool rcre_gpu_is_available(void)"
+        },
+        {
+          "name": "rcre_gpu_device_name",
+          "signature": "const char* rcre_gpu_device_name(void)"
+        },
+        {
+          "name": "rcre_gpu_gemm_f32",
+          "signature": "int rcre_gpu_gemm_f32( size_t M, size_t N, size_t K, float alpha, const float* A, size_t lda, const float* B, size_t ldb, float beta, float* C, size_t ldc )"
+        },
+        {
+          "name": "rcre_gpu_linear_quant",
+          "signature": "int rcre_gpu_linear_quant( size_t M, size_t N, size_t K, const float* X, const void* W_raw, uint32_t ggml_wtype, const float* bias, float* Y )"
+        },
+        {
+          "name": "rcre_gpu_gemm_nt_f32",
+          "signature": "int rcre_gpu_gemm_nt_f32( size_t M, size_t N, size_t K, const float* A, const float* B, const float* bias, float* C )"
+        },
+        {
+          "name": "rcre_gpu_flash_attention",
+          "signature": "int rcre_gpu_flash_attention( float* out, const float* Q, const float* K, const float* V, size_t L, size_t n_heads, size_t head_dim, float scale, bool causal )"
+        },
+        {
+          "name": "rcre_gpu_register_mmap_region",
+          "signature": "void rcre_gpu_register_mmap_region(const void* base, size_t length)"
+        },
+        {
+          "name": "rcre_gpu_unregister_mmap_region",
+          "signature": "void rcre_gpu_unregister_mmap_region(const void* base)"
+        },
+        {
+          "name": "rcre_gpu_linear_quant_backward_x",
+          "signature": "int rcre_gpu_linear_quant_backward_x( size_t M, size_t N, size_t K, const float* dY, const void* W_raw, uint32_t ggml_wtype, float* dX )"
+        },
+        {
+          "name": "rcre_gpu_gemm_tn_f32",
+          "signature": "int rcre_gpu_gemm_tn_f32( size_t M, size_t N, size_t K, float alpha, const float* A, const float* B, float beta, float* C )"
+        },
+        {
+          "name": "rcre_gpu_gemm_nn_f32",
+          "signature": "int rcre_gpu_gemm_nn_f32( size_t M, size_t N, size_t K, float alpha, const float* A, const float* B, float beta, float* C )"
+        },
+        {
+          "name": "rcre_gpu_register_backend",
+          "signature": "void rcre_gpu_register_backend(const char* name, RCRE_GpuBackend* be)"
+        },
+        {
+          "name": "rcre_gpu_backend_available",
+          "signature": "int rcre_gpu_backend_available(const char* backend)"
+        },
+        {
+          "name": "rcre_gpu_open_named",
+          "signature": "RCRE_GpuCtx* rcre_gpu_open_named(const char* backend)"
+        },
+        {
+          "name": "rcre_gpu_open",
+          "signature": "RCRE_GpuCtx* rcre_gpu_open(void)"
+        },
+        {
+          "name": "rcre_gpu_close",
+          "signature": "void rcre_gpu_close(RCRE_GpuCtx* ctx)"
+        },
+        {
+          "name": "rcre_gpu_backend_name",
+          "signature": "const char* rcre_gpu_backend_name(const RCRE_GpuCtx* ctx)"
+        },
+        {
+          "name": "rcre_gpu_device_desc",
+          "signature": "const char* rcre_gpu_device_desc(const RCRE_GpuCtx* ctx)"
+        },
+        {
+          "name": "rcre_gpu_alloc",
+          "signature": "RCRE_GpuBuf* rcre_gpu_alloc(RCRE_GpuCtx* ctx, size_t bytes)"
+        },
+        {
+          "name": "rcre_gpu_free",
+          "signature": "void rcre_gpu_free(RCRE_GpuBuf* buf)"
+        },
+        {
+          "name": "rcre_gpu_bytes",
+          "signature": "size_t rcre_gpu_bytes(const RCRE_GpuBuf* buf)"
+        },
+        {
+          "name": "rcre_gpu_h2d",
+          "signature": "int rcre_gpu_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, const void* src, size_t bytes)"
+        },
+        {
+          "name": "rcre_gpu_d2h",
+          "signature": "int rcre_gpu_d2h(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes)"
+        },
+        {
+          "name": "rcre_gpu_synchronize",
+          "signature": "int rcre_gpu_synchronize(RCRE_GpuCtx* ctx)"
+        },
+        {
+          "name": "rcre_gpu_gemm_f32_ctx",
+          "signature": "int rcre_gpu_gemm_f32_ctx(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k, float alpha, RCRE_GpuBuf* A, size_t lda, RCRE_GpuBuf* B, size_t ldb, float beta, RCRE_GpuBuf* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_gpu_gemm_f64_ctx",
+          "signature": "int rcre_gpu_gemm_f64_ctx(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k, double alpha, RCRE_GpuBuf* A, size_t lda, RCRE_GpuBuf* B, size_t ldb, double beta, RCRE_GpuBuf* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_gpu_spmv_f32_ctx",
+          "signature": "int rcre_gpu_spmv_f32_ctx(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* row_ptr, RCRE_GpuBuf* col_idx, RCRE_GpuBuf* values, RCRE_GpuBuf* x, RCRE_GpuBuf* y)"
+        },
+        {
+          "name": "rcre_gpu_spmv_f64_ctx",
+          "signature": "int rcre_gpu_spmv_f64_ctx(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* row_ptr, RCRE_GpuBuf* col_idx, RCRE_GpuBuf* values, RCRE_GpuBuf* x, RCRE_GpuBuf* y)"
+        },
+        {
+          "name": "rcre_gpu_axpy_f32_ctx",
+          "signature": "int rcre_gpu_axpy_f32_ctx(RCRE_GpuCtx* ctx, size_t n, float a, RCRE_GpuBuf* x, RCRE_GpuBuf* y)"
+        },
+        {
+          "name": "rcre_gpu_axpy_f64_ctx",
+          "signature": "int rcre_gpu_axpy_f64_ctx(RCRE_GpuCtx* ctx, size_t n, double a, RCRE_GpuBuf* x, RCRE_GpuBuf* y)"
+        },
+        {
+          "name": "rcre_gpu_dot_f32_ctx",
+          "signature": "int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x, RCRE_GpuBuf* y, RCRE_GpuBuf* out)"
+        },
+        {
+          "name": "rcre_gpu_dot_f64_ctx",
+          "signature": "int rcre_gpu_dot_f64_ctx(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x, RCRE_GpuBuf* y, RCRE_GpuBuf* out)"
+        },
+        {
+          "name": "rcre_gpu_philox4x32_fill",
+          "signature": "int rcre_gpu_philox4x32_fill(RCRE_GpuCtx* ctx, size_t n, uint64_t counter0, uint64_t key, RCRE_GpuBuf* out)"
+        },
+        {
+          "name": "rcre_gpu_gemm_f32_host",
+          "signature": "int rcre_gpu_gemm_f32_host(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k, float alpha, const float* A, size_t lda, const float* B, size_t ldb, float beta, float* C, size_t ldc)"
+        },
+        {
+          "name": "rcre_gpu_gemm_f64_host",
+          "signature": "int rcre_gpu_gemm_f64_host(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k, double alpha, const double* A, size_t lda, const double* B, size_t ldb, double beta, double* C, size_t ldc)"
+        }
+      ]
+    },
+    "extras/rcre_http.h": {
+      "layer": 4,
+      "depends_on": [
+        "rcre_core.h",
+        "rcre_str.h"
+      ],
+      "types": [
+        "RCRE_HttpContext",
+        "RCRE_HttpMethod",
+        "RCRE_HttpParseStatus",
+        "RCRE_HttpRequest",
+        "RCRE_HttpServer",
+        "RCRE_HttpServerConfig"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_http_parse_request",
+          "signature": "RCRE_HttpParseStatus rcre_http_parse_request( const uint8_t* buf, size_t len, size_t max_body_bytes, RCRE_HttpRequest* out_req )"
+        },
+        {
+          "name": "rcre_http_write_response",
+          "signature": "size_t rcre_http_write_response( RCRE_StrBuf* out_resp, RCRE_Slice status_line, RCRE_Slice content_type, const char* date_hdr_29, bool keep_alive, RCRE_Slice body )"
+        },
+        {
+          "name": "rcre_http_server_create",
+          "signature": "RCRE_HttpServer* rcre_http_server_create(const RCRE_HttpServerConfig* cfg)"
+        },
+        {
+          "name": "rcre_http_server_port",
+          "signature": "uint16_t rcre_http_server_port(const RCRE_HttpServer* srv)"
+        },
+        {
+          "name": "rcre_http_server_run",
+          "signature": "int rcre_http_server_run(RCRE_HttpServer* srv)"
+        },
+        {
+          "name": "rcre_http_server_stop",
+          "signature": "void rcre_http_server_stop(RCRE_HttpServer* srv)"
+        },
+        {
+          "name": "rcre_http_server_destroy",
+          "signature": "void rcre_http_server_destroy(RCRE_HttpServer* srv)"
+        }
+      ]
+    },
+    "extras/rcre_mpi.h": {
+      "layer": 4,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_MpiBackend",
+        "RCRE_MpiCtx"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_mpi_backend_registered",
+          "signature": "bool rcre_mpi_backend_registered(const char* name)"
+        },
+        {
+          "name": "rcre_mpi_register_backend",
+          "signature": "void rcre_mpi_register_backend(const char* name, RCRE_MpiBackend* be)"
+        },
+        {
+          "name": "rcre_mpi_open",
+          "signature": "int rcre_mpi_open(const char* backend, RCRE_MpiCtx** out)"
+        },
+        {
+          "name": "rcre_mpi_close",
+          "signature": "void rcre_mpi_close(RCRE_MpiCtx* ctx)"
+        },
+        {
+          "name": "rcre_mpi_size",
+          "signature": "int rcre_mpi_size(const RCRE_MpiCtx* ctx)"
+        },
+        {
+          "name": "rcre_mpi_rank",
+          "signature": "int rcre_mpi_rank(const RCRE_MpiCtx* ctx)"
+        },
+        {
+          "name": "rcre_mpi_barrier",
+          "signature": "void rcre_mpi_barrier(RCRE_MpiCtx* ctx)"
+        },
+        {
+          "name": "rcre_mpi_bcast_f64",
+          "signature": "void rcre_mpi_bcast_f64(RCRE_MpiCtx* ctx, double* buf, size_t n, int root)"
+        },
+        {
+          "name": "rcre_mpi_send_f64",
+          "signature": "int rcre_mpi_send_f64(RCRE_MpiCtx* ctx, const double* buf, size_t n, int dest, int tag)"
+        },
+        {
+          "name": "rcre_mpi_recv_f64",
+          "signature": "int rcre_mpi_recv_f64(RCRE_MpiCtx* ctx, double* buf, size_t n, int src, int tag)"
+        },
+        {
+          "name": "rcre_mpi_isend_f64",
+          "signature": "int rcre_mpi_isend_f64(RCRE_MpiCtx* ctx, const double* buf, size_t n, int dest, int tag)"
+        },
+        {
+          "name": "rcre_mpi_irecv_f64",
+          "signature": "int rcre_mpi_irecv_f64(RCRE_MpiCtx* ctx, double* buf, size_t n, int src, int tag)"
+        },
+        {
+          "name": "rcre_mpi_wait",
+          "signature": "int rcre_mpi_wait(RCRE_MpiCtx* ctx, int req)"
+        },
+        {
+          "name": "rcre_mpi_allreduce_sum_f64",
+          "signature": "void rcre_mpi_allreduce_sum_f64(RCRE_MpiCtx* ctx, const double* in, double* out, size_t n)"
+        }
+      ]
+    },
+    "extras/rcre_ringbuf.h": {
+      "layer": 4,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_RingBuf"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_ringbuf_create",
+          "signature": "RCRE_RingBuf* rcre_ringbuf_create(size_t slots, size_t frame_bytes, RCRE_Arena* arena)"
+        },
+        {
+          "name": "rcre_ringbuf_push",
+          "signature": "int rcre_ringbuf_push(RCRE_RingBuf* rb, const void* data, size_t size, size_t width, size_t height, int format)"
+        },
+        {
+          "name": "rcre_ringbuf_pull_latest",
+          "signature": "int rcre_ringbuf_pull_latest(RCRE_RingBuf* rb, void* out_data, size_t max_bytes, size_t* out_size, size_t* out_width, size_t* out_height, int* out_format)"
+        },
+        {
+          "name": "rcre_ringbuf_pushed_count",
+          "signature": "uint64_t rcre_ringbuf_pushed_count(const RCRE_RingBuf* rb)"
+        },
+        {
+          "name": "rcre_ringbuf_pulled_count",
+          "signature": "uint64_t rcre_ringbuf_pulled_count(const RCRE_RingBuf* rb)"
+        }
+      ]
+    },
+    "extras/rcre_window.h": {
+      "layer": 4,
+      "depends_on": [
+        "rcre_core.h"
+      ],
+      "types": [
+        "RCRE_Window"
+      ],
+      "variables": [],
+      "functions": [
+        {
+          "name": "rcre_window_is_supported",
+          "signature": "int rcre_window_is_supported(void)"
+        },
+        {
+          "name": "rcre_window_create",
+          "signature": "RCRE_Window* rcre_window_create(const char* title, size_t width, size_t height)"
+        },
+        {
+          "name": "rcre_window_update_rgb",
+          "signature": "int rcre_window_update_rgb(RCRE_Window* win, const uint8_t* rgb_data, size_t width, size_t height)"
+        },
+        {
+          "name": "rcre_window_set_title",
+          "signature": "void rcre_window_set_title(RCRE_Window* win, const char* title)"
+        },
+        {
+          "name": "rcre_window_resize",
+          "signature": "void rcre_window_resize(RCRE_Window* win, size_t width, size_t height)"
+        },
+        {
+          "name": "rcre_window_destroy",
+          "signature": "void rcre_window_destroy(RCRE_Window* win)"
+        }
+      ]
+    }
+  }
+}

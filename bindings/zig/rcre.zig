@@ -1,6 +1,7 @@
-// RCRE Zig Language Binding (C23 ABI)
+// RCRE Zig Language Binding (FFI-clean C99 ABI via rcre_core.h)
+// Add @cInclude("rcre_cv.h") / @cInclude("rcre_ml.h") etc. only for the modules you use.
 const c = @cImport({
-    @cInclude("rcre.h");
+    @cInclude("rcre_core.h");
 });
 
 pub fn abiVersion() u32 {

@@ -1,0 +1,5 @@
+module RCRECore [system] {
+    header "../../include/rcre_core.h"
+    link "rcre_core"
+    export *
+}
