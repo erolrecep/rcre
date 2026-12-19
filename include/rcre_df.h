@@ -10,7 +10,7 @@
 #ifndef RCRE_DF_H
 #define RCRE_DF_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 #include "rcre_str.h"
 #include "rcre_io.h"
 
@@ -79,12 +79,12 @@ static inline void rcre_col_set_valid(RCRE_Column* col, size_t row_idx, bool is_
  * @brief Retrieves the UTF-8 string view at row_idx from a dictionary-encoded
  *        RCRE_DTYPE_STR_ID column. Returns empty slice if invalid or null.
  */
-RCRE_NODISCARD RCRE_Slice rcre_col_get_str(const RCRE_Column* col, size_t row_idx);
+RCRE_API RCRE_NODISCARD RCRE_Slice rcre_col_get_str(const RCRE_Column* col, size_t row_idx);
 
 /**
  * @brief Interns a UTF-8 string into col->str_pool and assigns its ID at row_idx.
  */
-RCRE_NODISCARD int rcre_col_set_str(RCRE_Column* col, size_t row_idx, RCRE_Slice val);
+RCRE_API RCRE_NODISCARD int rcre_col_set_str(RCRE_Column* col, size_t row_idx, RCRE_Slice val);
 
 /* ========================================================================= */
 /* 3. DataFrame Lifecycle & Construction                                     */
@@ -100,7 +100,7 @@ RCRE_NODISCARD int rcre_col_set_str(RCRE_Column* col, size_t row_idx, RCRE_Slice
  * @param out_df Output initialized DataFrame.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_df_create(
+RCRE_API RCRE_NODISCARD int rcre_df_create(
     const char* const* col_names,
     const RCRE_DType* col_dtypes,
     size_t num_cols,
@@ -118,7 +118,7 @@ RCRE_NODISCARD int rcre_df_create(
  * @param out_df Output DataFrame view.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_df_from_tensor(
+RCRE_API RCRE_NODISCARD int rcre_df_from_tensor(
     const RCRE_Tensor* tensor,
     const char* const* col_names,
     RCRE_Arena* arena,
@@ -135,7 +135,7 @@ RCRE_NODISCARD int rcre_df_from_tensor(
  * @param out_tensor Output contiguous 2D tensor [num_rows, num_cols].
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_df_to_tensor(
+RCRE_API RCRE_NODISCARD int rcre_df_to_tensor(
     const RCRE_DataFrame* df,
     const size_t* col_indices,
     size_t num_cols,
@@ -153,7 +153,7 @@ RCRE_NODISCARD int rcre_df_to_tensor(
  * @param out_df Output parsed DataFrame.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_df_from_csv(
+RCRE_API RCRE_NODISCARD int rcre_df_from_csv(
     const char* filepath,
     bool has_header,
     char delimiter,
@@ -169,12 +169,12 @@ RCRE_NODISCARD int rcre_df_from_csv(
  * @brief Finds column index by name (case-sensitive).
  * @return Column index (0 .. num_cols-1) or -1 if not found.
  */
-RCRE_NODISCARD intptr_t rcre_df_find_col(const RCRE_DataFrame* df, const char* name);
+RCRE_API RCRE_NODISCARD intptr_t rcre_df_find_col(const RCRE_DataFrame* df, const char* name);
 
 /**
  * @brief Creates a projection DataFrame containing a subset of columns.
  */
-RCRE_NODISCARD int rcre_df_select(
+RCRE_API RCRE_NODISCARD int rcre_df_select(
     const RCRE_DataFrame* df,
     const char* const* col_names,
     size_t num_selected_cols,
@@ -185,7 +185,7 @@ RCRE_NODISCARD int rcre_df_select(
 /**
  * @brief Creates a zero-copy row slice view of an existing DataFrame.
  */
-RCRE_NODISCARD int rcre_df_slice(
+RCRE_API RCRE_NODISCARD int rcre_df_slice(
     const RCRE_DataFrame* df,
     size_t start_row,
     size_t num_rows,
@@ -201,7 +201,7 @@ RCRE_NODISCARD int rcre_df_slice(
  * @param arena Destination arena.
  * @param out_df Output filtered DataFrame.
  */
-RCRE_NODISCARD int rcre_df_filter(
+RCRE_API RCRE_NODISCARD int rcre_df_filter(
     const RCRE_DataFrame* df,
     const uint8_t* bool_mask,
     RCRE_Arena* arena,
@@ -216,7 +216,7 @@ RCRE_NODISCARD int rcre_df_filter(
  * @param arena Destination arena for sorted DataFrame.
  * @param out_df Output sorted DataFrame.
  */
-RCRE_NODISCARD int rcre_df_sort(
+RCRE_API RCRE_NODISCARD int rcre_df_sort(
     const RCRE_DataFrame* df,
     size_t sort_col_idx,
     bool ascending,
@@ -253,7 +253,7 @@ typedef struct RCRE_AggSpec {
  * @param arena Destination arena.
  * @param out_df Output DataFrame with [group_key, agg_0, agg_1, ...].
  */
-RCRE_NODISCARD int rcre_df_groupby(
+RCRE_API RCRE_NODISCARD int rcre_df_groupby(
     const RCRE_DataFrame* df,
     size_t group_col_idx,
     const RCRE_AggSpec* specs,
@@ -297,7 +297,7 @@ typedef struct RCRE_StreamGroupByOpts {
  * @param out_df Output aggregated DataFrame (one row per unique group key).
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_df_stream_csv_groupby(
+RCRE_API RCRE_NODISCARD int rcre_df_stream_csv_groupby(
     const char* filepath,
     const RCRE_StreamGroupByOpts* opts,
     RCRE_Arena* arena,
@@ -315,7 +315,7 @@ RCRE_NODISCARD int rcre_df_stream_csv_groupby(
  * @param out_schema Output ArrowSchema.
  * @param out_array Output ArrowArray (references col->data and col->validity with 0 copies).
  */
-RCRE_NODISCARD int rcre_col_to_arrow(
+RCRE_API RCRE_NODISCARD int rcre_col_to_arrow(
     const RCRE_Column* col,
     RCRE_Arena* arena,
     RCRE_ArrowSchema* out_schema,
@@ -327,7 +327,7 @@ RCRE_NODISCARD int rcre_col_to_arrow(
  * @param df Source DataFrame.
  * @param max_rows Maximum number of rows to display (e.g. 10).
  */
-void rcre_df_print(const RCRE_DataFrame* df, size_t max_rows);
+RCRE_API void rcre_df_print(const RCRE_DataFrame* df, size_t max_rows);
 
 #ifdef __cplusplus
 }

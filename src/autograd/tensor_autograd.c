@@ -12,7 +12,7 @@
  */
 
 #include "rcre_autograd.h"
-#include "rcre_rng.h"
+#include "rng_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>

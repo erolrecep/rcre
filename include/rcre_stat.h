@@ -9,7 +9,7 @@
 #ifndef RCRE_STAT_H
 #define RCRE_STAT_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,7 +42,7 @@ typedef struct RCRE_StatSummary {
  * @param scratch Transient arena for percentile quickselect scratch memory.
  * @return Computed summary structure.
  */
-RCRE_NODISCARD RCRE_StatSummary rcre_stat_describe(
+RCRE_API RCRE_NODISCARD RCRE_StatSummary rcre_stat_describe(
     const float* x,
     size_t n,
     RCRE_Arena* scratch
@@ -56,7 +56,7 @@ RCRE_NODISCARD RCRE_StatSummary rcre_stat_describe(
  * @param scratch Transient arena for copying elements before partitioning.
  * @return Computed quantile value.
  */
-RCRE_NODISCARD float rcre_stat_quantile(
+RCRE_API RCRE_NODISCARD float rcre_stat_quantile(
     const float* x,
     size_t n,
     float q,
@@ -73,7 +73,7 @@ RCRE_NODISCARD float rcre_stat_quantile(
  * @param arena Destination arena.
  * @return Output covariance matrix [num_features, num_features].
  */
-RCRE_NODISCARD RCRE_Tensor rcre_stat_cov_matrix(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_stat_cov_matrix(
     const RCRE_Tensor* X,
     RCRE_Arena* arena
 );
@@ -84,7 +84,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_stat_cov_matrix(
  * @param arena Destination arena.
  * @return Output correlation matrix [num_features, num_features].
  */
-RCRE_NODISCARD RCRE_Tensor rcre_stat_corr_matrix(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_stat_corr_matrix(
     const RCRE_Tensor* X,
     RCRE_Arena* arena
 );
@@ -95,7 +95,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_stat_corr_matrix(
  * @param arena Destination arena.
  * @return Output rank correlation matrix.
  */
-RCRE_NODISCARD RCRE_Tensor rcre_stat_spearman_matrix(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_stat_spearman_matrix(
     const RCRE_Tensor* X,
     RCRE_Arena* arena
 );
@@ -120,7 +120,7 @@ typedef struct RCRE_PCA {
  * @param arena Destination arena.
  * @return Output fitted PCA model.
  */
-RCRE_NODISCARD RCRE_PCA rcre_pca_fit(
+RCRE_API RCRE_NODISCARD RCRE_PCA rcre_pca_fit(
     const RCRE_Tensor* X,
     size_t n_components,
     RCRE_Arena* arena
@@ -133,7 +133,7 @@ RCRE_NODISCARD RCRE_PCA rcre_pca_fit(
  * @param arena Destination arena.
  * @return Output coordinates [num_samples, n_components].
  */
-RCRE_NODISCARD RCRE_Tensor rcre_pca_transform(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_pca_transform(
     const RCRE_PCA* pca,
     const RCRE_Tensor* X,
     RCRE_Arena* arena

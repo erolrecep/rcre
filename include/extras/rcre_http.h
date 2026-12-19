@@ -22,7 +22,7 @@
 #ifndef RCRE_EXTRAS_HTTP_H
 #define RCRE_EXTRAS_HTTP_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 #include "rcre_str.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -91,7 +91,7 @@ typedef struct RCRE_HttpServerConfig {
 typedef struct RCRE_HttpServer RCRE_HttpServer;
 
 /** Zero-copy incremental HTTP/1.1 parser over a raw socket buffer. */
-RCRE_NODISCARD RCRE_HttpParseStatus rcre_http_parse_request(
+RCRE_API RCRE_NODISCARD RCRE_HttpParseStatus rcre_http_parse_request(
     const uint8_t* buf,
     size_t len,
     size_t max_body_bytes,
@@ -99,7 +99,7 @@ RCRE_NODISCARD RCRE_HttpParseStatus rcre_http_parse_request(
 );
 
 /** Zero-allocation HTTP/1.1 response framer writing headers + body into out_resp. */
-size_t rcre_http_write_response(
+RCRE_API size_t rcre_http_write_response(
     RCRE_StrBuf* out_resp,
     RCRE_Slice status_line,
     RCRE_Slice content_type,
@@ -109,19 +109,19 @@ size_t rcre_http_write_response(
 );
 
 /** Creates and binds the listening socket + worker reactors (does not block). */
-RCRE_NODISCARD RCRE_HttpServer* rcre_http_server_create(const RCRE_HttpServerConfig* cfg);
+RCRE_API RCRE_NODISCARD RCRE_HttpServer* rcre_http_server_create(const RCRE_HttpServerConfig* cfg);
 
 /** Returns the actual bound TCP port (useful when cfg->port == 0). */
-RCRE_NODISCARD uint16_t rcre_http_server_port(const RCRE_HttpServer* srv);
+RCRE_API RCRE_NODISCARD uint16_t rcre_http_server_port(const RCRE_HttpServer* srv);
 
 /** Runs the server event loop until rcre_http_server_stop() is called. */
-RCRE_NODISCARD int rcre_http_server_run(RCRE_HttpServer* srv);
+RCRE_API RCRE_NODISCARD int rcre_http_server_run(RCRE_HttpServer* srv);
 
 /** Thread-safe, signal-safe request to gracefully stop a running server. */
-void rcre_http_server_stop(RCRE_HttpServer* srv);
+RCRE_API void rcre_http_server_stop(RCRE_HttpServer* srv);
 
 /** Destroys the server and frees all worker slabs, arenas, and sockets. */
-void rcre_http_server_destroy(RCRE_HttpServer* srv);
+RCRE_API void rcre_http_server_destroy(RCRE_HttpServer* srv);
 
 #ifdef __cplusplus
 }

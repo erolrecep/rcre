@@ -9,7 +9,7 @@
 #ifndef RCRE_METRIC_H
 #define RCRE_METRIC_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,7 +40,7 @@ typedef struct {
  * @param scratch Transient arena for sorting predictions.
  * @return Computed ROC-AUC score in [0.0, 1.0].
  */
-RCRE_NODISCARD float rcre_metric_roc_auc(
+RCRE_API RCRE_NODISCARD float rcre_metric_roc_auc(
     const float* y_true,
     const float* y_score,
     size_t n,
@@ -50,7 +50,7 @@ RCRE_NODISCARD float rcre_metric_roc_auc(
 /**
  * @brief Computes Area Under the Precision-Recall Curve (PR-AUC).
  */
-RCRE_NODISCARD float rcre_metric_pr_auc(
+RCRE_API RCRE_NODISCARD float rcre_metric_pr_auc(
     const float* y_true,
     const float* y_score,
     size_t n,
@@ -66,7 +66,7 @@ RCRE_NODISCARD float rcre_metric_pr_auc(
  * @param arena Destination arena.
  * @return Output C x C tensor (int32).
  */
-RCRE_NODISCARD RCRE_Tensor rcre_metric_confusion_matrix(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_metric_confusion_matrix(
     const int32_t* y_true,
     const int32_t* y_pred,
     size_t n,
@@ -77,7 +77,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_metric_confusion_matrix(
 /**
  * @brief Computes binary classification performance report (accuracy, F1, MCC).
  */
-RCRE_NODISCARD RCRE_ClassificationReport rcre_metric_classification_summary(
+RCRE_API RCRE_NODISCARD RCRE_ClassificationReport rcre_metric_classification_summary(
     const int32_t* y_true,
     const int32_t* y_pred,
     size_t n,
@@ -87,7 +87,7 @@ RCRE_NODISCARD RCRE_ClassificationReport rcre_metric_classification_summary(
 /**
  * @brief Computes binary cross-entropy log-loss.
  */
-RCRE_NODISCARD float rcre_metric_log_loss(
+RCRE_API RCRE_NODISCARD float rcre_metric_log_loss(
     const float* y_true,
     const float* y_prob,
     size_t n
@@ -97,19 +97,19 @@ RCRE_NODISCARD float rcre_metric_log_loss(
 /* 2. Regression Metrics                                                     */
 /* ========================================================================= */
 
-RCRE_NODISCARD float rcre_metric_mse(
+RCRE_API RCRE_NODISCARD float rcre_metric_mse(
     const float* y_true,
     const float* y_pred,
     size_t n
 );
 
-RCRE_NODISCARD float rcre_metric_rmse(
+RCRE_API RCRE_NODISCARD float rcre_metric_rmse(
     const float* y_true,
     const float* y_pred,
     size_t n
 );
 
-RCRE_NODISCARD float rcre_metric_mae(
+RCRE_API RCRE_NODISCARD float rcre_metric_mae(
     const float* y_true,
     const float* y_pred,
     size_t n
@@ -118,7 +118,7 @@ RCRE_NODISCARD float rcre_metric_mae(
 /**
  * @brief Computes R^2 (coefficient of determination): 1 - (SS_res / SS_tot).
  */
-RCRE_NODISCARD float rcre_metric_r2_score(
+RCRE_API RCRE_NODISCARD float rcre_metric_r2_score(
     const float* y_true,
     const float* y_pred,
     size_t n
@@ -135,7 +135,7 @@ RCRE_NODISCARD float rcre_metric_r2_score(
  * @param scratch Transient arena.
  * @return Output mean silhouette score.
  */
-RCRE_NODISCARD float rcre_metric_silhouette_score(
+RCRE_API RCRE_NODISCARD float rcre_metric_silhouette_score(
     const RCRE_Tensor* X,
     const int32_t* labels,
     RCRE_Arena* scratch
@@ -144,7 +144,7 @@ RCRE_NODISCARD float rcre_metric_silhouette_score(
 /**
  * @brief Computes Davies-Bouldin Index (lower is better, 0 is optimal separation).
  */
-RCRE_NODISCARD float rcre_metric_davies_bouldin_score(
+RCRE_API RCRE_NODISCARD float rcre_metric_davies_bouldin_score(
     const RCRE_Tensor* X,
     const int32_t* labels,
     size_t n_clusters,
@@ -172,7 +172,7 @@ typedef struct {
  * @param out_splits Output array of k fold splits [k].
  * @return RCRE_OK on success.
  */
-RCRE_NODISCARD int rcre_cv_kfold(
+RCRE_API RCRE_NODISCARD int rcre_cv_kfold(
     size_t n_samples,
     size_t k,
     bool shuffle,
@@ -184,7 +184,7 @@ RCRE_NODISCARD int rcre_cv_kfold(
 /**
  * @brief Generates Stratified K-Fold cross validation index splits.
  */
-RCRE_NODISCARD int rcre_cv_stratified_kfold(
+RCRE_API RCRE_NODISCARD int rcre_cv_stratified_kfold(
     const int32_t* y_labels,
     size_t n_samples,
     size_t k,

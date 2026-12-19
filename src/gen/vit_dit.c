@@ -8,7 +8,7 @@
 
 #include "rcre_gen.h"
 #include "gen_diff_sample_int.h"
-#include "rcre_rng.h"
+#include "rng_internal.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>

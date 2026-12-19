@@ -17,6 +17,19 @@ uint32_t rcre_abi_version(void) {
     return RCRE_ABI_VERSION;
 }
 
+const char* rcre_strerror(int status) {
+    switch (status) {
+        case RCRE_OK:                 return "ok";
+        case RCRE_ERR_INVALID_ARG:    return "invalid argument";
+        case RCRE_ERR_OUT_OF_MEMORY:  return "out of memory";
+        case RCRE_ERR_SHAPE_MISMATCH: return "shape mismatch";
+        case RCRE_ERR_UNSUPPORTED_OP: return "unsupported operation";
+        case RCRE_ERR_TIMEOUT:        return "timeout";
+        case RCRE_ERR_IO:             return "I/O error";
+        default:                      return "unknown error";
+    }
+}
+
 RCRE_NODISCARD int rcre_arena_from_buffer(RCRE_Arena* arena, void* backing_buffer, size_t capacity) {
     if (!arena || !backing_buffer || capacity == 0) {
         return RCRE_ERR_INVALID_ARG;

@@ -9,7 +9,7 @@
 #ifndef RCRE_CODEC_H
 #define RCRE_CODEC_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 #include "rcre_io.h"
 
 #ifdef __cplusplus
@@ -21,19 +21,19 @@ extern "C" {
 /* ========================================================================= */
 
 /** Outputs [H, W, C] RCRE_DTYPE_U8 tensor (C=1,3, or 4) in arena. */
-RCRE_NODISCARD int rcre_codec_load_ppm(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
-RCRE_NODISCARD int rcre_codec_save_ppm(const RCRE_Tensor* img, const char* filepath);
+RCRE_API RCRE_NODISCARD int rcre_codec_load_ppm(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
+RCRE_API RCRE_NODISCARD int rcre_codec_save_ppm(const RCRE_Tensor* img, const char* filepath);
 
-RCRE_NODISCARD int rcre_codec_load_bmp(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
-RCRE_NODISCARD int rcre_codec_save_bmp(const RCRE_Tensor* img, const char* filepath);
+RCRE_API RCRE_NODISCARD int rcre_codec_load_bmp(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
+RCRE_API RCRE_NODISCARD int rcre_codec_save_bmp(const RCRE_Tensor* img, const char* filepath);
 
-RCRE_NODISCARD int rcre_codec_load_png_from_buffer(const void* buf, size_t size, RCRE_Arena* arena, RCRE_Tensor* out_img);
-RCRE_NODISCARD int rcre_codec_load_png(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
-RCRE_NODISCARD int rcre_codec_save_png(const RCRE_Tensor* img, const char* filepath);
+RCRE_API RCRE_NODISCARD int rcre_codec_load_png_from_buffer(const void* buf, size_t size, RCRE_Arena* arena, RCRE_Tensor* out_img);
+RCRE_API RCRE_NODISCARD int rcre_codec_load_png(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
+RCRE_API RCRE_NODISCARD int rcre_codec_save_png(const RCRE_Tensor* img, const char* filepath);
 
-RCRE_NODISCARD int rcre_codec_load_jpeg_from_buffer(const void* buf, size_t size, RCRE_Arena* arena, RCRE_Tensor* out_img);
-RCRE_NODISCARD int rcre_codec_load_jpeg(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
-RCRE_NODISCARD int rcre_codec_save_jpeg(const RCRE_Tensor* img, const char* filepath, int quality);
+RCRE_API RCRE_NODISCARD int rcre_codec_load_jpeg_from_buffer(const void* buf, size_t size, RCRE_Arena* arena, RCRE_Tensor* out_img);
+RCRE_API RCRE_NODISCARD int rcre_codec_load_jpeg(const char* filepath, RCRE_Arena* arena, RCRE_Tensor* out_img);
+RCRE_API RCRE_NODISCARD int rcre_codec_save_jpeg(const RCRE_Tensor* img, const char* filepath, int quality);
 
 /* ========================================================================= */
 /* 2. Minimal Zero-Dependency ONNX Protobuf Inference Subset                 */
@@ -82,13 +82,13 @@ typedef struct {
     size_t          n_nodes;
 } RCRE_ONNXModel;
 
-RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNXModel* out_model);
-RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor* input,
+RCRE_API RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNXModel* out_model);
+RCRE_API RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor* input,
                                  RCRE_Arena* arena, RCRE_Tensor* output);
-void rcre_onnx_free(RCRE_ONNXModel* model);
+RCRE_API void rcre_onnx_free(RCRE_ONNXModel* model);
 
 /** Serializes a 2-layer ONNX protobuf linear/ReLU/Gemm graph into caller buffer for testing. */
-RCRE_NODISCARD size_t rcre_onnx_build_mlp_protobuf(
+RCRE_API RCRE_NODISCARD size_t rcre_onnx_build_mlp_protobuf(
     uint8_t* dst,
     size_t max_bytes,
     const float* w1, const float* b1, size_t in_dim, size_t hid_dim,

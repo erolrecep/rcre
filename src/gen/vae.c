@@ -7,7 +7,7 @@
  */
 
 #include "rcre_gen.h"
-#include "rcre_rng.h"
+#include "rng_internal.h"
 #include <math.h>
 #include <string.h>
 

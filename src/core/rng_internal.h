@@ -1,5 +1,5 @@
 /**
- * @file rcre_rng.h
+ * @file rng_internal.h
  * @brief RCRE Unified Random Number Generation (internal header)
  *
  * Single source of truth for PRNG state and distributions across RCRE
@@ -10,8 +10,8 @@
  * reproducible across platforms. Seed with a non-zero constant.
  */
 
-#ifndef RCRE_RNG_H
-#define RCRE_RNG_H
+#ifndef RCRE_RNG_INTERNAL_H
+#define RCRE_RNG_INTERNAL_H
 
 #include <stdint.h>
 #include <math.h>
@@ -40,4 +40,4 @@ static inline float rcre_rng_gaussian_f32(uint64_t* state, float mean, float std
     return mean + z * std;
 }
 
-#endif /* RCRE_RNG_H */
+#endif /* RCRE_RNG_INTERNAL_H */

@@ -8,6 +8,7 @@
  */
 
 #include "rcre_nlp.h"
+#include "rcre_rng.h"
 #include <math.h>
 #include <string.h>
 

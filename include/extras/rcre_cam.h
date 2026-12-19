@@ -10,7 +10,7 @@
 #ifndef RCRE_CAM_H
 #define RCRE_CAM_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,7 +54,7 @@ static inline RCRE_CamConfig rcre_cam_default_config(void) {
  * @param arena Arena for internal camera buffers.
  * @return Opaque pointer to RCRE_Camera instance, or NULL on failure.
  */
-RCRE_NODISCARD RCRE_Camera* rcre_cam_open(const RCRE_CamConfig* config, RCRE_Arena* arena);
+RCRE_API RCRE_NODISCARD RCRE_Camera* rcre_cam_open(const RCRE_CamConfig* config, RCRE_Arena* arena);
 
 /**
  * @brief Grabs the next video frame into caller-supplied destination tensor.
@@ -62,17 +62,17 @@ RCRE_NODISCARD RCRE_Camera* rcre_cam_open(const RCRE_CamConfig* config, RCRE_Are
  * @param out_frame Destination tensor [Height, Width, 3] U8 in HWC layout.
  * @return RCRE_OK on success, or error code if no frame ready.
  */
-RCRE_NODISCARD int rcre_cam_grab(RCRE_Camera* cam, RCRE_Tensor* out_frame);
+RCRE_API RCRE_NODISCARD int rcre_cam_grab(RCRE_Camera* cam, RCRE_Tensor* out_frame);
 
 /**
  * @brief Stops capture and releases camera device resources.
  */
-void rcre_cam_close(RCRE_Camera* cam);
+RCRE_API void rcre_cam_close(RCRE_Camera* cam);
 
 /**
  * @brief Returns the name of the active camera backend.
  */
-const char* rcre_cam_backend_name(const RCRE_Camera* cam);
+RCRE_API const char* rcre_cam_backend_name(const RCRE_Camera* cam);
 
 struct RCRE_RingBuf;
 
@@ -82,17 +82,17 @@ struct RCRE_RingBuf;
  * @param ring Lock-free SPSC frame ring buffer.
  * @return RCRE_OK on success, error code on failure.
  */
-int rcre_cam_start_async(RCRE_Camera* cam, struct RCRE_RingBuf* ring);
+RCRE_API int rcre_cam_start_async(RCRE_Camera* cam, struct RCRE_RingBuf* ring);
 
 /**
  * @brief Stops the asynchronous background capture worker.
  */
-void rcre_cam_stop_async(RCRE_Camera* cam);
+RCRE_API void rcre_cam_stop_async(RCRE_Camera* cam);
 
 /**
  * @brief Returns 1 if asynchronous streaming is currently active, 0 otherwise.
  */
-int rcre_cam_is_streaming(const RCRE_Camera* cam);
+RCRE_API int rcre_cam_is_streaming(const RCRE_Camera* cam);
 
 #ifdef __cplusplus
 }

@@ -4,6 +4,7 @@
  */
 
 #include "extras/rcre_ringbuf.h"
+#include <stdatomic.h>
 #include <string.h>
 
 typedef struct {

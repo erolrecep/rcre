@@ -17,6 +17,8 @@
  * Zero-dependency: no vendor headers here.
  */
 #include "extras/rcre_gpu.h"
+#include "rcre_linalg.h"
+#include "rcre_rng.h"
 #include <stdlib.h>
 #include <string.h>
 

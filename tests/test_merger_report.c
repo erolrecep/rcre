@@ -20,7 +20,7 @@
 
 #include "rcre.h"
 #include "rcre_autograd.h"
-#include "rcre_rng.h" /* internal header — pinned by report §2.3 (RNG copies) */
+#include "rng_internal.h" /* internal header — pinned by report §2.3 (RNG copies) */
 #include "test_framework.h"
 #include <math.h>
 #include <stdio.h>

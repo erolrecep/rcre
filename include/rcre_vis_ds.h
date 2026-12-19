@@ -9,14 +9,14 @@
 #ifndef RCRE_VIS_DS_H
 #define RCRE_VIS_DS_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Forward declare RCRE_StatSummary */
-typedef struct RCRE_StatSummary RCRE_StatSummary;
+/* Forward declare RCRE_StatSummary without C11 typedef redefinition */
+struct RCRE_StatSummary;
 
 /**
  * @brief Renders an ANSI 256-color correlation matrix heatmap to stdout.
@@ -24,13 +24,13 @@ typedef struct RCRE_StatSummary RCRE_StatSummary;
  * @param col_names Optional array of column label strings [p].
  * @param p Feature count.
  */
-void rcre_vis_terminal_heatmap(
+RCRE_API void rcre_vis_terminal_heatmap(
     const RCRE_Tensor* corr_matrix,
     const char* const* col_names,
     size_t p
 );
 
-void rcre_vis_corr_heatmap(
+RCRE_API void rcre_vis_corr_heatmap(
     const RCRE_Tensor* corr_matrix,
     const char* const* col_names
 );
@@ -42,14 +42,14 @@ void rcre_vis_corr_heatmap(
  * @param num_bins Number of histogram bins (e.g. 10 to 20).
  * @param title Optional title string.
  */
-void rcre_vis_terminal_hist(
+RCRE_API void rcre_vis_terminal_hist(
     const float* x,
     size_t n,
     size_t num_bins,
     const char* title
 );
 
-void rcre_vis_histogram(
+RCRE_API void rcre_vis_histogram(
     const float* x,
     size_t n,
     size_t num_bins,
@@ -61,12 +61,12 @@ void rcre_vis_histogram(
  * @param stats Precomputed summary statistics (min, q25, median, q75, max).
  * @param label Variable name or description.
  */
-void rcre_vis_terminal_boxplot(
-    const RCRE_StatSummary* stats,
+RCRE_API void rcre_vis_terminal_boxplot(
+    const struct RCRE_StatSummary* stats,
     const char* label
 );
 
-void rcre_vis_boxplot(
+RCRE_API void rcre_vis_boxplot(
     const float* x,
     size_t n,
     const char* label,

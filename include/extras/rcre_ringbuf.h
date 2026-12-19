@@ -10,8 +10,7 @@
 #ifndef RCRE_RINGBUF_H
 #define RCRE_RINGBUF_H
 
-#include "rcre.h"
-#include <stdatomic.h>
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +25,7 @@ typedef struct RCRE_RingBuf RCRE_RingBuf;
  * @param arena Arena allocator for ring buffer structure and slot payloads.
  * @return Pointer to RCRE_RingBuf, or NULL on allocation failure.
  */
-RCRE_NODISCARD RCRE_RingBuf* rcre_ringbuf_create(size_t slots, size_t frame_bytes, RCRE_Arena* arena);
+RCRE_API RCRE_NODISCARD RCRE_RingBuf* rcre_ringbuf_create(size_t slots, size_t frame_bytes, RCRE_Arena* arena);
 
 /**
  * @brief Atomically pushes a new frame into the ring buffer.
@@ -39,7 +38,7 @@ RCRE_NODISCARD RCRE_RingBuf* rcre_ringbuf_create(size_t slots, size_t frame_byte
  * @param format User/backend format identifier (e.g. 0=RGB24, 1=NV12, 2=YUYV).
  * @return 0 on success, negative on error.
  */
-int rcre_ringbuf_push(RCRE_RingBuf* rb, const void* data, size_t size, size_t width, size_t height, int format);
+RCRE_API int rcre_ringbuf_push(RCRE_RingBuf* rb, const void* data, size_t size, size_t width, size_t height, int format);
 
 /**
  * @brief Atomically pulls the latest frame into caller-supplied destination.
@@ -52,17 +51,17 @@ int rcre_ringbuf_push(RCRE_RingBuf* rb, const void* data, size_t size, size_t wi
  * @param out_format Received format identifier.
  * @return 1 if a fresh frame was copied, 0 if no new frame is available.
  */
-int rcre_ringbuf_pull_latest(RCRE_RingBuf* rb, void* out_data, size_t max_bytes, size_t* out_size, size_t* out_width, size_t* out_height, int* out_format);
+RCRE_API int rcre_ringbuf_pull_latest(RCRE_RingBuf* rb, void* out_data, size_t max_bytes, size_t* out_size, size_t* out_width, size_t* out_height, int* out_format);
 
 /**
  * @brief Returns total frames successfully pushed since initialization.
  */
-uint64_t rcre_ringbuf_pushed_count(const RCRE_RingBuf* rb);
+RCRE_API uint64_t rcre_ringbuf_pushed_count(const RCRE_RingBuf* rb);
 
 /**
  * @brief Returns total frames successfully pulled since initialization.
  */
-uint64_t rcre_ringbuf_pulled_count(const RCRE_RingBuf* rb);
+RCRE_API uint64_t rcre_ringbuf_pulled_count(const RCRE_RingBuf* rb);
 
 #ifdef __cplusplus
 }

@@ -9,7 +9,7 @@
 #ifndef RCRE_PREP_H
 #define RCRE_PREP_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,12 +25,12 @@ typedef struct {
     size_t n_features;
 } RCRE_PrepStandardScaler;
 
-RCRE_NODISCARD RCRE_PrepStandardScaler rcre_prep_standard_scaler_fit(
+RCRE_API RCRE_NODISCARD RCRE_PrepStandardScaler rcre_prep_standard_scaler_fit(
     const RCRE_Tensor* X,
     RCRE_Arena* arena
 );
 
-RCRE_NODISCARD RCRE_Tensor rcre_prep_standard_scaler_transform(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_prep_standard_scaler_transform(
     const RCRE_PrepStandardScaler* scaler,
     const RCRE_Tensor* X,
     RCRE_Arena* arena
@@ -44,14 +44,14 @@ typedef struct {
     size_t n_features;
 } RCRE_PrepMinMaxScaler;
 
-RCRE_NODISCARD RCRE_PrepMinMaxScaler rcre_prep_minmax_scaler_fit(
+RCRE_API RCRE_NODISCARD RCRE_PrepMinMaxScaler rcre_prep_minmax_scaler_fit(
     const RCRE_Tensor* X,
     float feature_min,
     float feature_max,
     RCRE_Arena* arena
 );
 
-RCRE_NODISCARD RCRE_Tensor rcre_prep_minmax_scaler_transform(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_prep_minmax_scaler_transform(
     const RCRE_PrepMinMaxScaler* scaler,
     const RCRE_Tensor* X,
     RCRE_Arena* arena
@@ -63,12 +63,12 @@ typedef struct {
     size_t n_features;
 } RCRE_RobustScaler;
 
-RCRE_NODISCARD RCRE_RobustScaler rcre_prep_robust_scaler_fit(
+RCRE_API RCRE_NODISCARD RCRE_RobustScaler rcre_prep_robust_scaler_fit(
     const RCRE_Tensor* X,
     RCRE_Arena* arena
 );
 
-RCRE_NODISCARD RCRE_Tensor rcre_prep_robust_scaler_transform(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_prep_robust_scaler_transform(
     const RCRE_RobustScaler* scaler,
     const RCRE_Tensor* X,
     RCRE_Arena* arena
@@ -90,13 +90,13 @@ typedef struct {
     size_t              n_features;
 } RCRE_SimpleImputer;
 
-RCRE_NODISCARD RCRE_SimpleImputer rcre_prep_simple_imputer_fit(
+RCRE_API RCRE_NODISCARD RCRE_SimpleImputer rcre_prep_simple_imputer_fit(
     const RCRE_Tensor* X,
     RCRE_ImputeStrategy strategy,
     RCRE_Arena* arena
 );
 
-RCRE_NODISCARD RCRE_Tensor rcre_prep_simple_imputer_transform(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_prep_simple_imputer_transform(
     const RCRE_SimpleImputer* imputer,
     const RCRE_Tensor* X,
     RCRE_Arena* arena
@@ -114,7 +114,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_prep_simple_imputer_transform(
  * @param arena Destination arena.
  * @return Output dense float tensor [n, num_classes].
  */
-RCRE_NODISCARD RCRE_Tensor rcre_one_hot_encode(
+RCRE_API RCRE_NODISCARD RCRE_Tensor rcre_one_hot_encode(
     const int32_t* categories,
     size_t n,
     size_t num_classes,

@@ -15,7 +15,7 @@
 #ifndef RCRE_FLUX_H
 #define RCRE_FLUX_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 #include "rcre_llm.h"
 
 #ifdef __cplusplus
@@ -55,20 +55,20 @@ typedef struct RCRE_T5Tokenizer   RCRE_T5Tokenizer;
 typedef struct RCRE_FluxPipeline  RCRE_FluxPipeline;
 
 /* --- Tokenizers --- */
-RCRE_NODISCARD RCRE_ClipTokenizer* rcre_clip_tok_load(const char* vocab_json, const char* merges_txt);
-void rcre_clip_tok_free(RCRE_ClipTokenizer* tok);
+RCRE_API RCRE_NODISCARD RCRE_ClipTokenizer* rcre_clip_tok_load(const char* vocab_json, const char* merges_txt);
+RCRE_API void rcre_clip_tok_free(RCRE_ClipTokenizer* tok);
 /** Tokenizes prompt into fixed 77-token array (BOS=49406, EOS=49407); returns EOS index. */
-RCRE_NODISCARD size_t rcre_clip_tok_encode(const RCRE_ClipTokenizer* tok, const char* prompt, uint32_t out_ids[77]);
+RCRE_API RCRE_NODISCARD size_t rcre_clip_tok_encode(const RCRE_ClipTokenizer* tok, const char* prompt, uint32_t out_ids[77]);
 
-RCRE_NODISCARD RCRE_T5Tokenizer* rcre_t5_tok_load(const char* tokenizer_json);
-void rcre_t5_tok_free(RCRE_T5Tokenizer* tok);
+RCRE_API RCRE_NODISCARD RCRE_T5Tokenizer* rcre_t5_tok_load(const char* tokenizer_json);
+RCRE_API void rcre_t5_tok_free(RCRE_T5Tokenizer* tok);
 /** Tokenizes prompt into max_len array (EOS=1, PAD=0); returns token count incl. EOS. */
-RCRE_NODISCARD size_t rcre_t5_tok_encode(const RCRE_T5Tokenizer* tok, const char* prompt, uint32_t* out_ids, size_t max_len);
+RCRE_API RCRE_NODISCARD size_t rcre_t5_tok_encode(const RCRE_T5Tokenizer* tok, const char* prompt, uint32_t* out_ids, size_t max_len);
 
 /* --- Modular Stage Entrypoints (for parity testing & custom workflows) --- */
 
 /** Runs CLIP-L text encoder on 77 token IDs -> out_pooled[768]. */
-RCRE_NODISCARD int rcre_flux_clip_encode(
+RCRE_API RCRE_NODISCARD int rcre_flux_clip_encode(
     const RCRE_GGUFFile* clip_gguf,
     const uint32_t token_ids[77],
     size_t eos_pos,
@@ -77,7 +77,7 @@ RCRE_NODISCARD int rcre_flux_clip_encode(
 );
 
 /** Runs T5-XXL text encoder on seq_len token IDs -> out_hidden[seq_len * 4096]. */
-RCRE_NODISCARD int rcre_flux_t5_encode(
+RCRE_API RCRE_NODISCARD int rcre_flux_t5_encode(
     const RCRE_GGUFFile* t5_gguf,
     const uint32_t* token_ids,
     size_t seq_len,
@@ -86,7 +86,7 @@ RCRE_NODISCARD int rcre_flux_t5_encode(
 );
 
 /** Decodes scaled FLUX latent z[16, lat_h, lat_w] -> out_rgb_u8[lat_h*8 * lat_w*8 * 3]. */
-RCRE_NODISCARD int rcre_flux_vae_decode(
+RCRE_API RCRE_NODISCARD int rcre_flux_vae_decode(
     const RCRE_GGUFFile* vae_gguf,
     const float* z_latent,
     size_t lat_h,
@@ -96,7 +96,7 @@ RCRE_NODISCARD int rcre_flux_vae_decode(
 );
 
 /** Encodes RGB image [img_h, img_w, 3] (H, W multiples of 8) -> scaled FLUX latent [16, H/8, W/8]. */
-RCRE_NODISCARD int rcre_flux_vae_encode(
+RCRE_API RCRE_NODISCARD int rcre_flux_vae_encode(
     const RCRE_GGUFFile* vae_gguf,
     const uint8_t* rgb_u8,
     size_t img_h,
@@ -106,7 +106,7 @@ RCRE_NODISCARD int rcre_flux_vae_encode(
 );
 
 /** Single FLUX.1-schnell MMDiT velocity prediction: v_out[16, lat_h, lat_w]. */
-RCRE_NODISCARD int rcre_flux_dit_forward(
+RCRE_API RCRE_NODISCARD int rcre_flux_dit_forward(
     const RCRE_GGUFFile* dit_gguf,
     const float* x_latent,       /* [16, lat_h, lat_w] (lat_h, lat_w even) */
     size_t lat_h,
@@ -120,14 +120,14 @@ RCRE_NODISCARD int rcre_flux_dit_forward(
 );
 
 /* --- High-Level Pipeline API --- */
-RCRE_NODISCARD RCRE_FluxPipeline* rcre_flux_open(const RCRE_FluxPaths* paths);
-void rcre_flux_close(RCRE_FluxPipeline* pipe);
+RCRE_API RCRE_NODISCARD RCRE_FluxPipeline* rcre_flux_open(const RCRE_FluxPaths* paths);
+RCRE_API void rcre_flux_close(RCRE_FluxPipeline* pipe);
 
 /**
  * @brief Generates a photorealistic RGB image [height * width * 3] (uint8_t, HWC)
  *        using FLUX.1-schnell's 4-step Rectified Flow pipeline.
  */
-RCRE_NODISCARD int rcre_flux_generate(
+RCRE_API RCRE_NODISCARD int rcre_flux_generate(
     RCRE_FluxPipeline* pipe,
     const char* prompt,
     const RCRE_FluxGenConfig* cfg,
@@ -138,8 +138,8 @@ RCRE_NODISCARD int rcre_flux_generate(
 /* Cryptographic Provenance (FIPS 180-4 SHA-256)                             */
 /* ========================================================================= */
 
-void rcre_flux_sha256_bytes(const void* data, size_t len, char out_hex[65]);
-RCRE_NODISCARD int rcre_flux_sha256_file(const char* filepath, char out_hex[65]);
+RCRE_API void rcre_flux_sha256_bytes(const void* data, size_t len, char out_hex[65]);
+RCRE_API RCRE_NODISCARD int rcre_flux_sha256_file(const char* filepath, char out_hex[65]);
 
 /* ========================================================================= */
 /* Commercial Multi-LoRA Runtime & Dual-Format (.rlora + .safetensors) I/O   */
@@ -187,7 +187,7 @@ struct RCRE_FluxLoRASet {
     size_t               count;
 };
 
-RCRE_NODISCARD int rcre_flux_lora_create_for_dit(
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_create_for_dit(
     const RCRE_GGUFFile* dit_gguf,
     uint32_t rank,
     float alpha,
@@ -195,20 +195,20 @@ RCRE_NODISCARD int rcre_flux_lora_create_for_dit(
     uint64_t seed,
     RCRE_FluxLoRA* out_lora
 );
-void rcre_flux_lora_free(RCRE_FluxLoRA* lora);
+RCRE_API void rcre_flux_lora_free(RCRE_FluxLoRA* lora);
 
-RCRE_NODISCARD RCRE_FluxLoRALayer* rcre_flux_lora_find_mut(RCRE_FluxLoRA* lora, const char* target_or_wname);
-RCRE_NODISCARD const RCRE_FluxLoRALayer* rcre_flux_lora_find(const RCRE_FluxLoRA* lora, const char* target_or_wname);
+RCRE_API RCRE_NODISCARD RCRE_FluxLoRALayer* rcre_flux_lora_find_mut(RCRE_FluxLoRA* lora, const char* target_or_wname);
+RCRE_API RCRE_NODISCARD const RCRE_FluxLoRALayer* rcre_flux_lora_find(const RCRE_FluxLoRA* lora, const char* target_or_wname);
 
-RCRE_NODISCARD int rcre_flux_lora_save_rlora(const RCRE_FluxLoRA* lora, const char* path, bool save_f16);
-RCRE_NODISCARD int rcre_flux_lora_load_rlora(const char* path, RCRE_FluxLoRA* out_lora);
-RCRE_NODISCARD int rcre_flux_lora_save_safetensors(const RCRE_FluxLoRA* lora, const char* path, bool save_f16);
-RCRE_NODISCARD int rcre_flux_lora_load_safetensors(const char* path, RCRE_FluxLoRA* out_lora);
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_save_rlora(const RCRE_FluxLoRA* lora, const char* path, bool save_f16);
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_load_rlora(const char* path, RCRE_FluxLoRA* out_lora);
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_save_safetensors(const RCRE_FluxLoRA* lora, const char* path, bool save_f16);
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_load_safetensors(const char* path, RCRE_FluxLoRA* out_lora);
 /** Auto-detects .rlora (GGUF magic) vs .safetensors. */
-RCRE_NODISCARD int rcre_flux_lora_load(const char* path, RCRE_FluxLoRA* out_lora);
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_load(const char* path, RCRE_FluxLoRA* out_lora);
 
 /** Adds sum_k scale_k * (alpha_k/r_k) * ((X @ A_k^T) @ B_k^T) to Y[M, N]. */
-RCRE_NODISCARD int rcre_flux_lora_apply_linear(
+RCRE_API RCRE_NODISCARD int rcre_flux_lora_apply_linear(
     const RCRE_FluxLoRASet* loras,
     const char* w_name,
     const float* X,
@@ -217,7 +217,7 @@ RCRE_NODISCARD int rcre_flux_lora_apply_linear(
 );
 
 /** Single FLUX.1-schnell MMDiT velocity prediction with optional Multi-LoRA composition. */
-RCRE_NODISCARD int rcre_flux_dit_forward_lora(
+RCRE_API RCRE_NODISCARD int rcre_flux_dit_forward_lora(
     const RCRE_GGUFFile* dit_gguf,
     const RCRE_FluxLoRASet* loras,
     const float* x_latent,
@@ -232,10 +232,10 @@ RCRE_NODISCARD int rcre_flux_dit_forward_lora(
 );
 
 /** Exposes loaded GGUFs/tokenizers on an open pipeline for caching & training workflows. */
-RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_dit(const RCRE_FluxPipeline* pipe);
-RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_vae(const RCRE_FluxPipeline* pipe);
-RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_clip(const RCRE_FluxPipeline* pipe);
-RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_t5(const RCRE_FluxPipeline* pipe);
+RCRE_API RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_dit(const RCRE_FluxPipeline* pipe);
+RCRE_API RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_vae(const RCRE_FluxPipeline* pipe);
+RCRE_API RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_clip(const RCRE_FluxPipeline* pipe);
+RCRE_API RCRE_NODISCARD const RCRE_GGUFFile* rcre_flux_pipe_t5(const RCRE_FluxPipeline* pipe);
 
 /* ========================================================================= */
 /* Dataset Latent/Embedding Cache (.rcache) & Provenance                     */
@@ -266,7 +266,7 @@ typedef struct {
  *        center-crops & resizes to width x height, encodes via VAE + CLIP-L + T5-XXL,
  *        writes binary cache_out_path (.rcache) and <cache_out_path>.provenance.json.
  */
-RCRE_NODISCARD int rcre_flux_cache_dataset(
+RCRE_API RCRE_NODISCARD int rcre_flux_cache_dataset(
     RCRE_FluxPipeline* pipe,
     const char* dataset_dir,
     const char* cache_out_path,
@@ -276,8 +276,8 @@ RCRE_NODISCARD int rcre_flux_cache_dataset(
     uint32_t num_threads
 );
 
-RCRE_NODISCARD int rcre_flux_cache_load(const char* cache_path, RCRE_FluxDatasetCache* out_cache);
-void rcre_flux_cache_free(RCRE_FluxDatasetCache* cache);
+RCRE_API RCRE_NODISCARD int rcre_flux_cache_load(const char* cache_path, RCRE_FluxDatasetCache* out_cache);
+RCRE_API void rcre_flux_cache_free(RCRE_FluxDatasetCache* cache);
 
 /* ========================================================================= */
 /* Native ISO C23 + Apple Metal Block-Checkpointed QLoRA Trainer             */
@@ -309,7 +309,7 @@ typedef struct {
     void*                     user_data;
 } RCRE_FluxTrainConfig;
 
-RCRE_NODISCARD int rcre_flux_train_qlora(
+RCRE_API RCRE_NODISCARD int rcre_flux_train_qlora(
     const RCRE_GGUFFile* dit_gguf,
     const RCRE_FluxDatasetCache* cache,
     const RCRE_FluxTrainConfig* cfg,

@@ -5,7 +5,7 @@
  */
 
 #include "flux_ops.h"
-#include "rcre_rng.h"
+#include "rng_internal.h"
 
 #include <ctype.h>
 #include <math.h>

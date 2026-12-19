@@ -27,7 +27,7 @@
 #ifndef RCRE_GPU_H
 #define RCRE_GPU_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,17 +38,17 @@ extern "C" {
 /* ========================================================================= */
 
 /** Returns true if a native GPU compute device (Metal) was initialized cleanly. */
-RCRE_NODISCARD bool rcre_gpu_is_available(void);
+RCRE_API RCRE_NODISCARD bool rcre_gpu_is_available(void);
 
 /** Returns GPU device / fallback backend name (e.g. "Apple M5 Max (Metal)" or "CPU HAL Fallback"). */
-RCRE_NODISCARD const char* rcre_gpu_device_name(void);
+RCRE_API RCRE_NODISCARD const char* rcre_gpu_device_name(void);
 
 /**
  * @brief Executes C = alpha * A * B + beta * C on Metal GPU (or CPU HAL fallback).
  * @note Legacy managed-mode API. New code should use the context API
  *       below (rcre_gpu_open_named + device-buffer ops).
  */
-RCRE_NODISCARD int rcre_gpu_gemm_f32(
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_f32(
     size_t M, size_t N, size_t K,
     float alpha,
     const float* A, size_t lda,
@@ -64,7 +64,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_f32(
  *        Uses Metal GPU dequant + MPSMatrixMultiplication on Apple Silicon;
  *        automatically falls back to multi-threaded CPU HAL elsewhere.
  */
-RCRE_NODISCARD int rcre_gpu_linear_quant(
+RCRE_API RCRE_NODISCARD int rcre_gpu_linear_quant(
     size_t M, size_t N, size_t K,
     const float* X,
     const void* W_raw,
@@ -77,7 +77,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
  * @brief Hardware-accelerated FP32 matrix multiply C[M, N] = A[M, K] * B[N, K]^T + bias[N].
  *        Ideal for Conv2d (im2col + GEMM) and full-precision layers on Metal GPU.
  */
-RCRE_NODISCARD int rcre_gpu_gemm_nt_f32(
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_nt_f32(
     size_t M, size_t N, size_t K,
     const float* A,
     const float* B,
@@ -90,7 +90,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_nt_f32(
  *        Q, K, V, out: [L, n_heads * head_dim].
  *        Returns RCRE_OK if executed on GPU, or non-zero if caller should fall back to CPU.
  */
-RCRE_NODISCARD int rcre_gpu_flash_attention(
+RCRE_API RCRE_NODISCARD int rcre_gpu_flash_attention(
     float* out,
     const float* Q, const float* K, const float* V,
     size_t L, size_t n_heads, size_t head_dim,
@@ -103,15 +103,15 @@ RCRE_NODISCARD int rcre_gpu_flash_attention(
  *        CPU->GPU weight copies during inference and QLoRA training.
  *        Safe no-op on non-Metal platforms.
  */
-void rcre_gpu_register_mmap_region(const void* base, size_t length);
-void rcre_gpu_unregister_mmap_region(const void* base);
+RCRE_API void rcre_gpu_register_mmap_region(const void* base, size_t length);
+RCRE_API void rcre_gpu_unregister_mmap_region(const void* base);
 
 /**
  * @brief Quantized linear backward w.r.t. input X:
  *        dX[M, K] = dY[M, N] * W[N, K]  (where forward was Y = X * W^T).
  *        Dequantizes frozen W on GPU and runs MPSMatrixMultiplication (transposeRight=NO).
  */
-RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
+RCRE_API RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
     size_t M, size_t N, size_t K,
     const float* dY,
     const void* W_raw,
@@ -122,7 +122,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
 /**
  * @brief FP32 GEMM C[M, N] = alpha * A[K, M]^T * B[K, N] + beta * C[M, N] (for LoRA dA/dB).
  */
-RCRE_NODISCARD int rcre_gpu_gemm_tn_f32(
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_tn_f32(
     size_t M, size_t N, size_t K,
     float alpha,
     const float* A,
@@ -134,7 +134,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_tn_f32(
 /**
  * @brief FP32 GEMM C[M, N] = alpha * A[M, K] * B[K, N] + beta * C[M, N].
  */
-RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
     size_t M, size_t N, size_t K,
     float alpha,
     const float* A,
@@ -191,15 +191,15 @@ typedef struct RCRE_GpuBackend {
  * @brief Internal: backend self-registration (called from backend TUs' C
  *  constructors). User code never calls this.
  */
-void rcre_gpu_register_backend(const char* name, RCRE_GpuBackend* be);
+RCRE_API void rcre_gpu_register_backend(const char* name, RCRE_GpuBackend* be);
 
 /** @brief 1 if the named backend ("cuda", "metal", "cpu") is built in AND
  *  a device is present, 0 otherwise. Never fails on unknown names (0). */
-RCRE_NODISCARD int rcre_gpu_backend_available(const char* backend);
+RCRE_API RCRE_NODISCARD int rcre_gpu_backend_available(const char* backend);
 
 /** @brief Open a context for the named backend (or NULL). The "cpu"
  *  backend is always available. */
-RCRE_NODISCARD RCRE_GpuCtx* rcre_gpu_open_named(const char* backend);
+RCRE_API RCRE_NODISCARD RCRE_GpuCtx* rcre_gpu_open_named(const char* backend);
 
 /** @brief Open the first available backend: cuda -> metal -> cpu. */
 /* Internal layout (complete here so backend TUs can touch the fields;
@@ -214,31 +214,31 @@ struct RCRE_GpuBuf {
     void*        native;   /* backend device pointer (host ptr for cpu) */
 };
 
-RCRE_NODISCARD RCRE_GpuCtx* rcre_gpu_open(void);
+RCRE_API RCRE_NODISCARD RCRE_GpuCtx* rcre_gpu_open(void);
 
-void rcre_gpu_close(RCRE_GpuCtx* ctx);
+RCRE_API void rcre_gpu_close(RCRE_GpuCtx* ctx);
 
 /** @brief Backend name ("cuda" | "metal" | "cpu"). */
-RCRE_NODISCARD const char* rcre_gpu_backend_name(const RCRE_GpuCtx* ctx);
+RCRE_API RCRE_NODISCARD const char* rcre_gpu_backend_name(const RCRE_GpuCtx* ctx);
 /** @brief Device description (e.g. "NVIDIA GeForce RTX 5060 Ti (sm_120)"). */
-RCRE_NODISCARD const char* rcre_gpu_device_desc(const RCRE_GpuCtx* ctx);
+RCRE_API RCRE_NODISCARD const char* rcre_gpu_device_desc(const RCRE_GpuCtx* ctx);
 
 /* ---- buffers ------------------------------------------------------------- */
 
 /** @brief Allocate `bytes` on the device (NULL on failure). */
-RCRE_NODISCARD RCRE_GpuBuf* rcre_gpu_alloc(RCRE_GpuCtx* ctx, size_t bytes);
-void rcre_gpu_free(RCRE_GpuBuf* buf);
+RCRE_API RCRE_NODISCARD RCRE_GpuBuf* rcre_gpu_alloc(RCRE_GpuCtx* ctx, size_t bytes);
+RCRE_API void rcre_gpu_free(RCRE_GpuBuf* buf);
 /** @brief Number of bytes in the buffer. */
-RCRE_NODISCARD size_t rcre_gpu_bytes(const RCRE_GpuBuf* buf);
+RCRE_API RCRE_NODISCARD size_t rcre_gpu_bytes(const RCRE_GpuBuf* buf);
 
 /** Host -> device copy (up to buf->bytes). */
-RCRE_NODISCARD int rcre_gpu_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
+RCRE_API RCRE_NODISCARD int rcre_gpu_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
                                 const void* src, size_t bytes);
 /** Device -> host copy (up to buf->bytes). */
-RCRE_NODISCARD int rcre_gpu_d2h(RCRE_GpuCtx* ctx, void* dst,
+RCRE_API RCRE_NODISCARD int rcre_gpu_d2h(RCRE_GpuCtx* ctx, void* dst,
                                 RCRE_GpuBuf* src, size_t bytes);
 /** @brief Flush pending work. No-op on the CPU backend. */
-RCRE_NODISCARD int rcre_gpu_synchronize(RCRE_GpuCtx* ctx);
+RCRE_API RCRE_NODISCARD int rcre_gpu_synchronize(RCRE_GpuCtx* ctx);
 
 /* ---- numeric ops (device buffers; row-major) -----------------------------
  *
@@ -248,7 +248,7 @@ RCRE_NODISCARD int rcre_gpu_synchronize(RCRE_GpuCtx* ctx);
  */
 
 /** C = alpha*A*B + beta*C (f32). A: m x k (lda), B: k x n (ldb), C: m x n (ldc). */
-RCRE_NODISCARD int rcre_gpu_gemm_f32_ctx(RCRE_GpuCtx* ctx,
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_f32_ctx(RCRE_GpuCtx* ctx,
                                          size_t m, size_t n, size_t k,
                                          float alpha,
                                          RCRE_GpuBuf* A, size_t lda,
@@ -256,7 +256,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_f32_ctx(RCRE_GpuCtx* ctx,
                                          float beta,
                                          RCRE_GpuBuf* C, size_t ldc);
 /** C = alpha*A*B + beta*C (f64). */
-RCRE_NODISCARD int rcre_gpu_gemm_f64_ctx(RCRE_GpuCtx* ctx,
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_f64_ctx(RCRE_GpuCtx* ctx,
                                          size_t m, size_t n, size_t k,
                                          double alpha,
                                          RCRE_GpuBuf* A, size_t lda,
@@ -265,47 +265,47 @@ RCRE_NODISCARD int rcre_gpu_gemm_f64_ctx(RCRE_GpuCtx* ctx,
                                          RCRE_GpuBuf* C, size_t ldc);
 
 /** y = A*x (CSR, f32). row_ptr: rows+1 size_t, col_idx/values: nnz. */
-RCRE_NODISCARD int rcre_gpu_spmv_f32_ctx(RCRE_GpuCtx* ctx, size_t rows,
+RCRE_API RCRE_NODISCARD int rcre_gpu_spmv_f32_ctx(RCRE_GpuCtx* ctx, size_t rows,
                                          RCRE_GpuBuf* row_ptr,
                                          RCRE_GpuBuf* col_idx,
                                          RCRE_GpuBuf* values,
                                          RCRE_GpuBuf* x, RCRE_GpuBuf* y);
 /** y = A*x (CSR, f64). */
-RCRE_NODISCARD int rcre_gpu_spmv_f64_ctx(RCRE_GpuCtx* ctx, size_t rows,
+RCRE_API RCRE_NODISCARD int rcre_gpu_spmv_f64_ctx(RCRE_GpuCtx* ctx, size_t rows,
                                          RCRE_GpuBuf* row_ptr,
                                          RCRE_GpuBuf* col_idx,
                                          RCRE_GpuBuf* values,
                                          RCRE_GpuBuf* x, RCRE_GpuBuf* y);
 
 /** y = a*x + y (f32). */
-RCRE_NODISCARD int rcre_gpu_axpy_f32_ctx(RCRE_GpuCtx* ctx, size_t n,
+RCRE_API RCRE_NODISCARD int rcre_gpu_axpy_f32_ctx(RCRE_GpuCtx* ctx, size_t n,
                                          float a, RCRE_GpuBuf* x,
                                          RCRE_GpuBuf* y);
 /** y = a*x + y (f64). */
-RCRE_NODISCARD int rcre_gpu_axpy_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+RCRE_API RCRE_NODISCARD int rcre_gpu_axpy_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
                                          double a, RCRE_GpuBuf* x,
                                          RCRE_GpuBuf* y);
 
 /** *out = dot(x, y) (f32). out holds one float. */
-RCRE_NODISCARD int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n,
+RCRE_API RCRE_NODISCARD int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n,
                                         RCRE_GpuBuf* x, RCRE_GpuBuf* y,
                                         RCRE_GpuBuf* out);
 /** *out = dot(x, y) (f64). out holds one double. */
-RCRE_NODISCARD int rcre_gpu_dot_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+RCRE_API RCRE_NODISCARD int rcre_gpu_dot_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
                                         RCRE_GpuBuf* x, RCRE_GpuBuf* y,
                                         RCRE_GpuBuf* out);
 
 /** out[j] = philox4x32(counter0 + j/4, key)[j%4] (n uint32 words).
  *  Bit-identical to rcre_rng_philox4x32_fill on every backend
  *  (pure function of the counter — the H6 RNG determinism bar). */
-RCRE_NODISCARD int rcre_gpu_philox4x32_fill(RCRE_GpuCtx* ctx, size_t n,
+RCRE_API RCRE_NODISCARD int rcre_gpu_philox4x32_fill(RCRE_GpuCtx* ctx, size_t n,
                                             uint64_t counter0, uint64_t key,
                                             RCRE_GpuBuf* out);
 
 /* ---- managed convenience (host pointers; hidden alloc/copy/compute) ------ */
 
 /** C = alpha*A*B + beta*C from host pointers (f32). */
-RCRE_NODISCARD int rcre_gpu_gemm_f32_host(RCRE_GpuCtx* ctx,
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_f32_host(RCRE_GpuCtx* ctx,
                                           size_t m, size_t n, size_t k,
                                           float alpha,
                                           const float* A, size_t lda,
@@ -313,7 +313,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_f32_host(RCRE_GpuCtx* ctx,
                                           float beta,
                                           float* C, size_t ldc);
 /** C = alpha*A*B + beta*C from host pointers (f64). */
-RCRE_NODISCARD int rcre_gpu_gemm_f64_host(RCRE_GpuCtx* ctx,
+RCRE_API RCRE_NODISCARD int rcre_gpu_gemm_f64_host(RCRE_GpuCtx* ctx,
                                           size_t m, size_t n, size_t k,
                                           double alpha,
                                           const double* A, size_t lda,

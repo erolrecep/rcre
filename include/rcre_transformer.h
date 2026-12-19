@@ -14,7 +14,7 @@
 #ifndef RCRE_TRANSFORMER_H
 #define RCRE_TRANSFORMER_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 struct RCRE_SafeTensorsArchive;
 
@@ -144,7 +144,7 @@ typedef struct {
  * max_steps > warmup_steps. rcre_gpt_adamw_step() no-ops (with a warning
  * under RCRE_DEBUG) on invalid configs instead of corrupting the model.
  */
-bool rcre_gpt_adamw_config_valid(const RCRE_GPTAdamWConfig *cfg);
+RCRE_API bool rcre_gpt_adamw_config_valid(const RCRE_GPTAdamWConfig *cfg);
 
 /* Generation & Sampling Configuration */
 typedef struct {
@@ -201,30 +201,30 @@ typedef struct {
 /* ========================================================================= */
 
 /* 1. Linear Projection: Y = X * W + b */
-void rcre_transformer_linear_forward(float *out, const float *x, const float *w, const float *b, int N, int Din, int Dout);
-void rcre_transformer_linear_backward(float *dx, float *dw, float *db, const float *dout, const float *x, const float *w, int N, int Din, int Dout);
+RCRE_API void rcre_transformer_linear_forward(float *out, const float *x, const float *w, const float *b, int N, int Din, int Dout);
+RCRE_API void rcre_transformer_linear_backward(float *dx, float *dw, float *db, const float *dout, const float *x, const float *w, int N, int Din, int Dout);
 
 /* 2. GELU Non-linearity */
-RCRE_NODISCARD float rcre_transformer_gelu_scalar(float x);
-RCRE_NODISCARD float rcre_transformer_gelu_scalar_backward(float x, float dout);
-void rcre_transformer_gelu_forward(float *out, const float *x, int N);
-void rcre_transformer_gelu_backward(float *dx, const float *x, const float *dout, int N);
+RCRE_API RCRE_NODISCARD float rcre_transformer_gelu_scalar(float x);
+RCRE_API RCRE_NODISCARD float rcre_transformer_gelu_scalar_backward(float x, float dout);
+RCRE_API void rcre_transformer_gelu_forward(float *out, const float *x, int N);
+RCRE_API void rcre_transformer_gelu_backward(float *dx, const float *x, const float *dout, int N);
 
 /* 3. Layer Normalization (Pre-norm Transformer standard) */
-void rcre_transformer_layernorm_forward(float *out, float *mean, float *rstd, const float *x, const float *weight, const float *bias, int N, int C);
-void rcre_transformer_layernorm_backward(float *dx, float *dweight, float *dbias, const float *dout, const float *x, const float *mean, const float *rstd, const float *weight, int N, int C);
+RCRE_API void rcre_transformer_layernorm_forward(float *out, float *mean, float *rstd, const float *x, const float *weight, const float *bias, int N, int C);
+RCRE_API void rcre_transformer_layernorm_backward(float *dx, float *dweight, float *dbias, const float *dout, const float *x, const float *mean, const float *rstd, const float *weight, int N, int C);
 
 /* 4. Numerically Stable Softmax */
-void rcre_transformer_softmax_forward(float *out, const float *inp, int N, int C);
-void rcre_transformer_softmax_backward(float *dinp, const float *dout, const float *out, int N, int C);
+RCRE_API void rcre_transformer_softmax_forward(float *out, const float *inp, int N, int C);
+RCRE_API void rcre_transformer_softmax_backward(float *dinp, const float *dout, const float *out, int N, int C);
 
 /* 5. Causal Multi-Head Self-Attention */
-void rcre_transformer_attention_forward(
+RCRE_API void rcre_transformer_attention_forward(
     float *out, float *att_scores,
     const float *q, const float *k, const float *v,
     int B, int T, int C, int H
 );
-void rcre_transformer_attention_backward(
+RCRE_API void rcre_transformer_attention_backward(
     float *dq, float *dk, float *dv,
     float *datt_scores,
     const float *dout, const float *att_scores,
@@ -233,89 +233,89 @@ void rcre_transformer_attention_backward(
 );
 
 /* 6. Cross-Entropy Loss with Softmax over Vocabulary */
-float rcre_transformer_cross_entropy_forward(float *probs, const float *logits, const int *targets, int N, int V);
-void rcre_transformer_cross_entropy_backward(float *dlogits, const float *probs, const int *targets, int N, int V);
+RCRE_API float rcre_transformer_cross_entropy_forward(float *probs, const float *logits, const int *targets, int N, int V);
+RCRE_API void rcre_transformer_cross_entropy_backward(float *dlogits, const float *probs, const int *targets, int N, int V);
 
 /* ========================================================================= */
 /* Model Lifecycle, Forward, Backward & KV-Cache                             */
 /* ========================================================================= */
 
-RCRE_NODISCARD RCRE_GPTModel* rcre_gpt_create(RCRE_GPTConfig config, RCRE_Arena *arena);
-void rcre_gpt_init_weights(RCRE_GPTModel *model, uint64_t *rng_state);
-void rcre_gpt_zero_grads(RCRE_GPTModel *model);
-void rcre_gpt_free(RCRE_GPTModel *model);
+RCRE_API RCRE_NODISCARD RCRE_GPTModel* rcre_gpt_create(RCRE_GPTConfig config, RCRE_Arena *arena);
+RCRE_API void rcre_gpt_init_weights(RCRE_GPTModel *model, uint64_t *rng_state);
+RCRE_API void rcre_gpt_zero_grads(RCRE_GPTModel *model);
+RCRE_API void rcre_gpt_free(RCRE_GPTModel *model);
 
-RCRE_NODISCARD RCRE_GPTActs* rcre_gpt_acts_create(RCRE_GPTConfig config, int B, int T, RCRE_Arena *arena);
+RCRE_API RCRE_NODISCARD RCRE_GPTActs* rcre_gpt_acts_create(RCRE_GPTConfig config, int B, int T, RCRE_Arena *arena);
 /* num_layers is stored in the struct itself; no need to remember it. */
-void rcre_gpt_acts_free(RCRE_GPTActs *acts);
+RCRE_API void rcre_gpt_acts_free(RCRE_GPTActs *acts);
 
 /* Returns -1.0f when any input/target token is outside [0, vocab_size)
  * (unambiguous sentinel instead of an out-of-bounds read). */
-float rcre_gpt_forward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inputs, const int *targets, int B, int T);
-void rcre_gpt_backward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inputs, const int *targets, int B, int T);
+RCRE_API float rcre_gpt_forward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inputs, const int *targets, int B, int T);
+RCRE_API void rcre_gpt_backward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inputs, const int *targets, int B, int T);
 
 /* KV-Cache Functions */
-RCRE_NODISCARD RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena);
-void rcre_kv_cache_reset(RCRE_KVCache *cache);
-void rcre_kv_cache_free(RCRE_KVCache *cache);
+RCRE_API RCRE_NODISCARD RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena);
+RCRE_API void rcre_kv_cache_reset(RCRE_KVCache *cache);
+RCRE_API void rcre_kv_cache_free(RCRE_KVCache *cache);
 /* Returns false on invalid pos/token or allocation failure (out_logits
  * left unchanged). */
-bool rcre_gpt_forward_token(RCRE_GPTModel *model, RCRE_KVCache *cache, int token, int pos, float *out_logits);
+RCRE_API bool rcre_gpt_forward_token(RCRE_GPTModel *model, RCRE_KVCache *cache, int token, int pos, float *out_logits);
 
 /* ========================================================================= */
 /* Tokenization Subsystems                                                   */
 /* ========================================================================= */
 
 /* Character Tokenizer */
-void rcre_char_tokenizer_init(RCRE_CharTokenizer *tok);
-bool rcre_char_tokenizer_train_from_file(RCRE_CharTokenizer *tok, const char *filepath);
-bool rcre_char_tokenizer_save(const RCRE_CharTokenizer *tok, const char *filepath);
-bool rcre_char_tokenizer_load(RCRE_CharTokenizer *tok, const char *filepath);
+RCRE_API void rcre_char_tokenizer_init(RCRE_CharTokenizer *tok);
+RCRE_API bool rcre_char_tokenizer_train_from_file(RCRE_CharTokenizer *tok, const char *filepath);
+RCRE_API bool rcre_char_tokenizer_save(const RCRE_CharTokenizer *tok, const char *filepath);
+RCRE_API bool rcre_char_tokenizer_load(RCRE_CharTokenizer *tok, const char *filepath);
 /* Writes at most max_tokens ids (truncates longer texts); unknown characters
  * are skipped. Returns the number of ids written. */
-int rcre_char_tokenizer_encode(const RCRE_CharTokenizer *tok, const char *text, size_t len, int *out_tokens, int max_tokens);
-size_t rcre_char_tokenizer_decode(const RCRE_CharTokenizer *tok, const int *tokens, size_t num_tokens, char *out_text, size_t max_out_len);
-void rcre_char_tokenizer_print_info(const RCRE_CharTokenizer *tok);
+RCRE_API int rcre_char_tokenizer_encode(const RCRE_CharTokenizer *tok, const char *text, size_t len, int *out_tokens, int max_tokens);
+RCRE_API size_t rcre_char_tokenizer_decode(const RCRE_CharTokenizer *tok, const int *tokens, size_t num_tokens, char *out_text, size_t max_out_len);
+RCRE_API void rcre_char_tokenizer_print_info(const RCRE_CharTokenizer *tok);
 
 /* Byte-Pair Encoding (BPE) Tokenizer */
 /* Heap-owned (malloc); the only transformer object without an arena mode.
  * id_to_token_str is sized for the 2048-vocab ceiling enforced by train/load. */
-RCRE_NODISCARD RCRE_BPETokenizer* rcre_bpe_create(void);
-bool rcre_bpe_train_from_file(RCRE_BPETokenizer *tok, const char *filepath, int target_vocab_size);
-bool rcre_bpe_save(const RCRE_BPETokenizer *tok, const char *filepath);
-bool rcre_bpe_load(RCRE_BPETokenizer *tok, const char *filepath);
-int rcre_bpe_encode(const RCRE_BPETokenizer *tok, const char *text, size_t text_len, int *out_tokens, int max_tokens);
-size_t rcre_bpe_decode(const RCRE_BPETokenizer *tok, const int *tokens, size_t num_tokens, char *out_text, size_t max_out_len);
-void rcre_bpe_print_summary(const RCRE_BPETokenizer *tok);
-void rcre_bpe_free(RCRE_BPETokenizer *tok);
+RCRE_API RCRE_NODISCARD RCRE_BPETokenizer* rcre_bpe_create(void);
+RCRE_API bool rcre_bpe_train_from_file(RCRE_BPETokenizer *tok, const char *filepath, int target_vocab_size);
+RCRE_API bool rcre_bpe_save(const RCRE_BPETokenizer *tok, const char *filepath);
+RCRE_API bool rcre_bpe_load(RCRE_BPETokenizer *tok, const char *filepath);
+RCRE_API int rcre_bpe_encode(const RCRE_BPETokenizer *tok, const char *text, size_t text_len, int *out_tokens, int max_tokens);
+RCRE_API size_t rcre_bpe_decode(const RCRE_BPETokenizer *tok, const int *tokens, size_t num_tokens, char *out_text, size_t max_out_len);
+RCRE_API void rcre_bpe_print_summary(const RCRE_BPETokenizer *tok);
+RCRE_API void rcre_bpe_free(RCRE_BPETokenizer *tok);
 
 /* ========================================================================= */
 /* Dataset & DataLoader                                                      */
 /* ========================================================================= */
 
-RCRE_NODISCARD RCRE_GPTDataLoader* rcre_gpt_dataloader_create(const char *filepath, const RCRE_CharTokenizer *tok, int batch_size, int seq_len);
-void rcre_gpt_dataloader_next_batch_random(RCRE_GPTDataLoader *loader, int *x_batch, int *y_batch, uint64_t *rng_state);
-void rcre_gpt_dataloader_next_batch_sequential(RCRE_GPTDataLoader *loader, int *x_batch, int *y_batch);
-void rcre_gpt_dataloader_reset(RCRE_GPTDataLoader *loader);
-void rcre_gpt_dataloader_free(RCRE_GPTDataLoader *loader);
+RCRE_API RCRE_NODISCARD RCRE_GPTDataLoader* rcre_gpt_dataloader_create(const char *filepath, const RCRE_CharTokenizer *tok, int batch_size, int seq_len);
+RCRE_API void rcre_gpt_dataloader_next_batch_random(RCRE_GPTDataLoader *loader, int *x_batch, int *y_batch, uint64_t *rng_state);
+RCRE_API void rcre_gpt_dataloader_next_batch_sequential(RCRE_GPTDataLoader *loader, int *x_batch, int *y_batch);
+RCRE_API void rcre_gpt_dataloader_reset(RCRE_GPTDataLoader *loader);
+RCRE_API void rcre_gpt_dataloader_free(RCRE_GPTDataLoader *loader);
 
 /* ========================================================================= */
 /* Optimization & Text Generation                                            */
 /* ========================================================================= */
 
-RCRE_NODISCARD float rcre_gpt_get_scheduled_lr(const RCRE_GPTAdamWConfig *cfg, int step);
-float rcre_gpt_clip_gradients(float *grads, size_t num_params, float max_norm);
-void rcre_gpt_adamw_step(RCRE_GPTModel *model, RCRE_GPTAdamWConfig *cfg);
+RCRE_API RCRE_NODISCARD float rcre_gpt_get_scheduled_lr(const RCRE_GPTAdamWConfig *cfg, int step);
+RCRE_API float rcre_gpt_clip_gradients(float *grads, size_t num_params, float max_norm);
+RCRE_API void rcre_gpt_adamw_step(RCRE_GPTModel *model, RCRE_GPTAdamWConfig *cfg);
 
 /* Returns a token in [0, vocab_size), or -1 on allocation failure. */
-int rcre_gpt_sample_token(const float *logits, int vocab_size, float temperature, int top_k, uint64_t *rng_state);
+RCRE_API int rcre_gpt_sample_token(const float *logits, int vocab_size, float temperature, int top_k, uint64_t *rng_state);
 /*
  * Convenience demo driver: encodes `prompt` with the CHARACTER tokenizer,
  * prints the generated text to stdout, and returns the number of new tokens
  * generated (0 on setup failure). For programmatic use (or BPE models),
  * drive rcre_gpt_forward_token + rcre_gpt_sample_token directly.
  */
-int rcre_gpt_generate(
+RCRE_API int rcre_gpt_generate(
     RCRE_GPTModel *model,
     const RCRE_CharTokenizer *tok,
     const char *prompt,
@@ -323,8 +323,8 @@ int rcre_gpt_generate(
     uint64_t *rng_state
 );
 
-bool rcre_gpt_save_checkpoint(const RCRE_GPTModel *model, const char *filepath);
-bool rcre_gpt_load_checkpoint(RCRE_GPTModel *model, const char *filepath);
+RCRE_API bool rcre_gpt_save_checkpoint(const RCRE_GPTModel *model, const char *filepath);
+RCRE_API bool rcre_gpt_load_checkpoint(RCRE_GPTModel *model, const char *filepath);
 
 /**
  * @brief Binds an RCRE_GPTModel's internal layer weight pointers (wte, wpe,
@@ -335,7 +335,7 @@ bool rcre_gpt_load_checkpoint(RCRE_GPTModel *model, const char *filepath);
  * @param num_floats Element count of external_params (must equal model->num_params).
  * @return RCRE_OK on success, RCRE_ERR_INVALID_ARG on size or alignment mismatch.
  */
-RCRE_NODISCARD int rcre_gpt_bind_weights_zero_copy(
+RCRE_API RCRE_NODISCARD int rcre_gpt_bind_weights_zero_copy(
     RCRE_GPTModel *model,
     const float *external_params,
     size_t num_floats
@@ -349,7 +349,7 @@ RCRE_NODISCARD int rcre_gpt_bind_weights_zero_copy(
  * @param scratch Transient arena for JSON header assembly.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_gpt_save_safetensors(
+RCRE_API RCRE_NODISCARD int rcre_gpt_save_safetensors(
     const RCRE_GPTModel *model,
     const char *filepath,
     RCRE_Arena *scratch
@@ -363,7 +363,7 @@ RCRE_NODISCARD int rcre_gpt_save_safetensors(
  * @param out_archive Output archive handle (must stay open while model is used).
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_gpt_load_safetensors_zero_copy(
+RCRE_API RCRE_NODISCARD int rcre_gpt_load_safetensors_zero_copy(
     RCRE_GPTModel *model,
     const char *filepath,
     struct RCRE_SafeTensorsArchive *out_archive

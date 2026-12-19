@@ -8,7 +8,7 @@
 
 #include "rcre.h"
 #include "rcre_transformer.h"
-#include "../core/rcre_rng.h"
+#include "../core/rng_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>

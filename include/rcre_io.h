@@ -14,7 +14,7 @@
 
 #ifndef RCRE_H
 #define RCRE_BUILDING_FROM_SUBHEADER 1
-#include "rcre.h"
+#include "rcre_core.h"
 #undef RCRE_BUILDING_FROM_SUBHEADER
 #endif
 
@@ -51,7 +51,7 @@ typedef struct RCRE_MappedFile {
  * @param out_map Output mapped file descriptor.
  * @return RCRE_OK on success, RCRE_ERR_INVALID_ARG or RCRE_ERR_IO on failure.
  */
-RCRE_NODISCARD int rcre_io_mmap_open(
+RCRE_API RCRE_NODISCARD int rcre_io_mmap_open(
     const char* filepath,
     RCRE_IOHint hint,
     RCRE_MappedFile* out_map
@@ -64,7 +64,7 @@ RCRE_NODISCARD int rcre_io_mmap_open(
  * @param out_map Output mapped file descriptor.
  * @return RCRE_OK on success, RCRE_ERR_INVALID_ARG on NULL/empty buffer.
  */
-RCRE_NODISCARD int rcre_io_mmap_from_buffer(
+RCRE_API RCRE_NODISCARD int rcre_io_mmap_from_buffer(
     const void* buf,
     size_t size,
     RCRE_MappedFile* out_map
@@ -74,14 +74,14 @@ RCRE_NODISCARD int rcre_io_mmap_from_buffer(
  * @brief Releases the virtual memory mapping and closes the file descriptor.
  * @param map Mapped file descriptor to close.
  */
-void rcre_io_mmap_close(RCRE_MappedFile* map);
+RCRE_API void rcre_io_mmap_close(RCRE_MappedFile* map);
 
 /**
  * @brief Returns a zero-copy RCRE_Slice spanning the entire mapped file.
  * @param map Active mapped file descriptor.
  * @return RCRE_Slice viewing the mapped bytes, or empty slice if invalid.
  */
-RCRE_NODISCARD RCRE_Slice rcre_io_mmap_slice(const RCRE_MappedFile* map);
+RCRE_API RCRE_NODISCARD RCRE_Slice rcre_io_mmap_slice(const RCRE_MappedFile* map);
 
 /**
  * @brief Advises the OS kernel on upcoming access patterns for a byte sub-range.
@@ -91,7 +91,7 @@ RCRE_NODISCARD RCRE_Slice rcre_io_mmap_slice(const RCRE_MappedFile* map);
  * @param hint Desired paging policy for the sub-range.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_madvise_range(
+RCRE_API RCRE_NODISCARD int rcre_io_madvise_range(
     const RCRE_MappedFile* map,
     size_t offset,
     size_t length,
@@ -105,7 +105,7 @@ RCRE_NODISCARD int rcre_io_madvise_range(
  * @param size Number of bytes to write.
  * @return RCRE_OK on success, RCRE_ERR_IO on failure.
  */
-RCRE_NODISCARD int rcre_io_write_atomic(
+RCRE_API RCRE_NODISCARD int rcre_io_write_atomic(
     const char* filepath,
     const void* data,
     size_t size
@@ -122,7 +122,7 @@ RCRE_NODISCARD int rcre_io_write_atomic(
  * @param out_val Output parsed float32 value.
  * @return true if valid float parsed, false on malformed input.
  */
-RCRE_NODISCARD bool rcre_slice_parse_f32(RCRE_Slice s, float* out_val);
+RCRE_API RCRE_NODISCARD bool rcre_slice_parse_f32(RCRE_Slice s, float* out_val);
 
 typedef struct RCRE_CSVOptions {
     uint8_t          delimiter;      /* ',' or '\t', or 0 for auto (',' or '\t') */
@@ -141,7 +141,7 @@ typedef struct RCRE_CSVOptions {
  * @param out_tensor Output 2D F32 tensor [rows, cols].
  * @return RCRE_OK on success, RCRE_ERR_IO or RCRE_ERR_OUT_OF_MEMORY on failure.
  */
-RCRE_NODISCARD int rcre_io_load_csv_ex(
+RCRE_API RCRE_NODISCARD int rcre_io_load_csv_ex(
     const char* filepath,
     const RCRE_CSVOptions* opts,
     RCRE_Arena* arena,
@@ -156,7 +156,7 @@ RCRE_NODISCARD int rcre_io_load_csv_ex(
  * @param out_tensor Output 2D F32 tensor [rows, cols].
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_parse_csv_slice(
+RCRE_API RCRE_NODISCARD int rcre_io_parse_csv_slice(
     RCRE_Slice csv_slice,
     const RCRE_CSVOptions* opts,
     RCRE_Arena* arena,
@@ -174,7 +174,7 @@ RCRE_NODISCARD int rcre_io_parse_csv_slice(
  * @param filepath Destination .npy file path.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_save_npy(
+RCRE_API RCRE_NODISCARD int rcre_io_save_npy(
     const RCRE_Tensor* tensor,
     const char* filepath
 );
@@ -186,7 +186,7 @@ RCRE_NODISCARD int rcre_io_save_npy(
  * @param out_tensor Output tensor allocated inside arena.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_load_npy(
+RCRE_API RCRE_NODISCARD int rcre_io_load_npy(
     const char* filepath,
     RCRE_Arena* arena,
     RCRE_Tensor* out_tensor
@@ -199,7 +199,7 @@ RCRE_NODISCARD int rcre_io_load_npy(
  * @param out_view Output zero-copy tensor view.
  * @return RCRE_OK on success, RCRE_ERR_INVALID_ARG if payload is not 64B-aligned.
  */
-RCRE_NODISCARD int rcre_io_view_npy(
+RCRE_API RCRE_NODISCARD int rcre_io_view_npy(
     const RCRE_MappedFile* map,
     RCRE_Tensor* out_view
 );
@@ -233,7 +233,7 @@ typedef struct RCRE_SafeTensorsArchive {
  * @param out_archive Output parsed archive handle.
  * @return RCRE_OK on success, RCRE_ERR_IO on corrupt/invalid archive.
  */
-RCRE_NODISCARD int rcre_io_safetensors_open(
+RCRE_API RCRE_NODISCARD int rcre_io_safetensors_open(
     const char* filepath,
     RCRE_SafeTensorsArchive* out_archive
 );
@@ -245,7 +245,7 @@ RCRE_NODISCARD int rcre_io_safetensors_open(
  * @param out_archive Output parsed archive handle.
  * @return RCRE_OK on success, RCRE_ERR_IO on corrupt/invalid archive.
  */
-RCRE_NODISCARD int rcre_io_safetensors_open_from_buffer(
+RCRE_API RCRE_NODISCARD int rcre_io_safetensors_open_from_buffer(
     const void* buf,
     size_t size,
     RCRE_SafeTensorsArchive* out_archive
@@ -255,7 +255,7 @@ RCRE_NODISCARD int rcre_io_safetensors_open_from_buffer(
  * @brief Closes a mapped .safetensors archive and releases OS virtual pages.
  * @param archive Archive handle to close.
  */
-void rcre_io_safetensors_close(RCRE_SafeTensorsArchive* archive);
+RCRE_API void rcre_io_safetensors_close(RCRE_SafeTensorsArchive* archive);
 
 /**
  * @brief Retrieves a tensor by name from an open .safetensors archive.
@@ -267,7 +267,7 @@ void rcre_io_safetensors_close(RCRE_SafeTensorsArchive* archive);
  * @param out_tensor Output tensor (zero-copy view or arena-copied).
  * @return RCRE_OK on success, RCRE_ERR_INVALID_ARG if not found or unaligned without arena.
  */
-RCRE_NODISCARD int rcre_io_safetensors_get_tensor(
+RCRE_API RCRE_NODISCARD int rcre_io_safetensors_get_tensor(
     const RCRE_SafeTensorsArchive* archive,
     const char* name,
     RCRE_Arena* fallback_arena,
@@ -285,7 +285,7 @@ RCRE_NODISCARD int rcre_io_safetensors_get_tensor(
  * @param out_f32_tensor Output F32 tensor.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_safetensors_get_tensor_f32(
+RCRE_API RCRE_NODISCARD int rcre_io_safetensors_get_tensor_f32(
     const RCRE_SafeTensorsArchive* archive,
     const char* name,
     RCRE_Arena* arena,
@@ -304,7 +304,7 @@ RCRE_NODISCARD int rcre_io_safetensors_get_tensor_f32(
  * @param out_slice Output sliced F32 tensor [num_rows, ...].
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_safetensors_get_tensor_slice_f32(
+RCRE_API RCRE_NODISCARD int rcre_io_safetensors_get_tensor_slice_f32(
     const RCRE_SafeTensorsArchive* archive,
     const char* name,
     size_t start_row,
@@ -322,7 +322,7 @@ RCRE_NODISCARD int rcre_io_safetensors_get_tensor_slice_f32(
  * @param scratch Transient scratch arena for header construction.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_safetensors_save(
+RCRE_API RCRE_NODISCARD int rcre_io_safetensors_save(
     const char* filepath,
     const char* const* names,
     const RCRE_Tensor* tensors,
@@ -342,7 +342,7 @@ RCRE_NODISCARD int rcre_io_safetensors_save(
  * @param dst Destination buffer (must not alias src, 4 * num_elements bytes).
  * @param num_elements Number of 32-bit elements.
  */
-void rcre_io_byte_shuffle_32(const void* src, void* dst, size_t num_elements);
+RCRE_API void rcre_io_byte_shuffle_32(const void* src, void* dst, size_t num_elements);
 
 /**
  * @brief Reconstructs interleaved 32-bit elements from a byte-shuffled buffer.
@@ -350,7 +350,7 @@ void rcre_io_byte_shuffle_32(const void* src, void* dst, size_t num_elements);
  * @param dst Destination array of num_elements 32-bit values.
  * @param num_elements Number of 32-bit elements.
  */
-void rcre_io_byte_unshuffle_32(const void* src, void* dst, size_t num_elements);
+RCRE_API void rcre_io_byte_unshuffle_32(const void* src, void* dst, size_t num_elements);
 
 /**
  * @brief Applies a SIMD-accelerated 16-bit byte-shuffle transpose on F16/BF16 elements,
@@ -359,7 +359,7 @@ void rcre_io_byte_unshuffle_32(const void* src, void* dst, size_t num_elements);
  * @param dst Destination buffer (2 * num_elements bytes).
  * @param num_elements Number of 16-bit elements.
  */
-void rcre_io_byte_shuffle_16(const void* src, void* dst, size_t num_elements);
+RCRE_API void rcre_io_byte_shuffle_16(const void* src, void* dst, size_t num_elements);
 
 /**
  * @brief Reconstructs interleaved 16-bit elements from a 16-bit byte-shuffled buffer.
@@ -367,7 +367,7 @@ void rcre_io_byte_shuffle_16(const void* src, void* dst, size_t num_elements);
  * @param dst Destination array of num_elements 16-bit values.
  * @param num_elements Number of 16-bit elements.
  */
-void rcre_io_byte_unshuffle_16(const void* src, void* dst, size_t num_elements);
+RCRE_API void rcre_io_byte_unshuffle_16(const void* src, void* dst, size_t num_elements);
 
 /* ========================================================================= */
 /* Half-Precision (IEEE FP16 & Google BF16) Conversion & De-Quantization      */
@@ -380,7 +380,7 @@ void rcre_io_byte_unshuffle_16(const void* src, void* dst, size_t num_elements);
  * @param dst Pointer to numel float output buffer.
  * @param numel Number of elements to convert.
  */
-void rcre_f16_to_f32(const void* src, float* dst, size_t numel);
+RCRE_API void rcre_f16_to_f32(const void* src, float* dst, size_t numel);
 
 /**
  * @brief Converts an array of Google Brain bfloat16 (BF16) floats to IEEE-754 F32
@@ -389,7 +389,7 @@ void rcre_f16_to_f32(const void* src, float* dst, size_t numel);
  * @param dst Pointer to numel float output buffer.
  * @param numel Number of elements to convert.
  */
-void rcre_bf16_to_f32(const void* src, float* dst, size_t numel);
+RCRE_API void rcre_bf16_to_f32(const void* src, float* dst, size_t numel);
 
 /**
  * @brief Converts an array of IEEE-754 F32 floats to IEEE-754 binary16 (FP16).
@@ -397,7 +397,7 @@ void rcre_bf16_to_f32(const void* src, float* dst, size_t numel);
  * @param dst Pointer to numel uint16_t FP16 output buffer.
  * @param numel Number of elements to convert.
  */
-void rcre_f32_to_f16(const float* src, void* dst, size_t numel);
+RCRE_API void rcre_f32_to_f16(const float* src, void* dst, size_t numel);
 
 /**
  * @brief Converts an array of IEEE-754 F32 floats to Google Brain bfloat16 (BF16)
@@ -406,7 +406,7 @@ void rcre_f32_to_f16(const float* src, void* dst, size_t numel);
  * @param dst Pointer to numel uint16_t BF16 output buffer.
  * @param numel Number of elements to convert.
  */
-void rcre_f32_to_bf16(const float* src, void* dst, size_t numel);
+RCRE_API void rcre_f32_to_bf16(const float* src, void* dst, size_t numel);
 
 /**
  * @brief Converts any RCRE_Tensor (U8, I32, F16, BF16, or F32) to an F32 tensor.
@@ -415,7 +415,7 @@ void rcre_f32_to_bf16(const float* src, void* dst, size_t numel);
  * @param dst_f32 Output F32 tensor.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_tensor_to_f32(
+RCRE_API RCRE_NODISCARD int rcre_tensor_to_f32(
     const RCRE_Tensor* src,
     RCRE_Arena* arena,
     RCRE_Tensor* dst_f32
@@ -429,7 +429,7 @@ RCRE_NODISCARD int rcre_tensor_to_f32(
  * @param out_slice Output slice containing the self-describing compressed frame.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_compress_tensor(
+RCRE_API RCRE_NODISCARD int rcre_io_compress_tensor(
     const RCRE_Tensor* tensor,
     RCRE_Arena* arena,
     RCRE_Slice* out_slice
@@ -442,7 +442,7 @@ RCRE_NODISCARD int rcre_io_compress_tensor(
  * @param out_tensor Output reconstructed tensor (0-ULP bit-exact).
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_decompress_tensor(
+RCRE_API RCRE_NODISCARD int rcre_io_decompress_tensor(
     RCRE_Slice compressed_frame,
     RCRE_Arena* arena,
     RCRE_Tensor* out_tensor
@@ -472,7 +472,7 @@ typedef struct RCRE_TensorStream {
  * @brief Checks if Linux io_uring ring buffer syscalls are supported by host kernel.
  * @return true if io_uring is functional, false otherwise.
  */
-RCRE_NODISCARD bool rcre_io_is_io_uring_available(void);
+RCRE_API RCRE_NODISCARD bool rcre_io_is_io_uring_available(void);
 
 /**
  * @brief Enables asynchronous non-blocking prefetch on an open RCRE_TensorStream.
@@ -481,7 +481,7 @@ RCRE_NODISCARD bool rcre_io_is_io_uring_available(void);
  * @param stream Active tensor stream.
  * @return RCRE_OK on success.
  */
-RCRE_NODISCARD int rcre_io_stream_enable_async(RCRE_TensorStream* stream);
+RCRE_API RCRE_NODISCARD int rcre_io_stream_enable_async(RCRE_TensorStream* stream);
 
 /**
  * @brief Opens an out-of-core ping-pong batch streamer over a .npy tensor file.
@@ -491,7 +491,7 @@ RCRE_NODISCARD int rcre_io_stream_enable_async(RCRE_TensorStream* stream);
  * @param out_stream Output initialized tensor stream.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_stream_open_npy(
+RCRE_API RCRE_NODISCARD int rcre_io_stream_open_npy(
     const char* filepath,
     size_t batch_rows,
     RCRE_Arena* arena,
@@ -505,7 +505,7 @@ RCRE_NODISCARD int rcre_io_stream_open_npy(
  * @param out_batch Output tensor view wrapping the active ping-pong buffer.
  * @return true if a batch was read, false when end-of-stream is reached.
  */
-RCRE_NODISCARD bool rcre_io_stream_next(
+RCRE_API RCRE_NODISCARD bool rcre_io_stream_next(
     RCRE_TensorStream* stream,
     RCRE_Tensor* out_batch
 );
@@ -514,13 +514,13 @@ RCRE_NODISCARD bool rcre_io_stream_next(
  * @brief Rewinds an RCRE_TensorStream back to row 0 for a new training epoch.
  * @param stream Active tensor stream.
  */
-void rcre_io_stream_reset(RCRE_TensorStream* stream);
+RCRE_API void rcre_io_stream_reset(RCRE_TensorStream* stream);
 
 /**
  * @brief Closes an RCRE_TensorStream and unmaps its underlying file.
  * @param stream Tensor stream to close.
  */
-void rcre_io_stream_close(RCRE_TensorStream* stream);
+RCRE_API void rcre_io_stream_close(RCRE_TensorStream* stream);
 
 /* ========================================================================= */
 /* 6. Zero-Copy Cross-Framework C ABI Bridges: DLPack & Arrow (IO-REQ-06)    */
@@ -557,7 +557,7 @@ typedef struct RCRE_DLTensor {
  * @param out_dl Output DLPack tensor struct sharing src->data zero-copy.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_to_dlpack(
+RCRE_API RCRE_NODISCARD int rcre_io_to_dlpack(
     const RCRE_Tensor* src,
     RCRE_Arena* meta_arena,
     RCRE_DLTensor* out_dl
@@ -569,7 +569,7 @@ RCRE_NODISCARD int rcre_io_to_dlpack(
  * @param out_view Output zero-copy RCRE_Tensor view (is_view = true).
  * @return RCRE_OK on success, RCRE_ERR_INVALID_ARG or UNSUPPORTED_OP on mismatch.
  */
-RCRE_NODISCARD int rcre_io_from_dlpack(
+RCRE_API RCRE_NODISCARD int rcre_io_from_dlpack(
     const RCRE_DLTensor* dl,
     RCRE_Tensor* out_view
 );
@@ -584,7 +584,7 @@ RCRE_NODISCARD int rcre_io_from_dlpack(
  * @param out_array Output ArrowArray descriptor pointing directly to src->data.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_to_arrow(
+RCRE_API RCRE_NODISCARD int rcre_io_to_arrow(
     const RCRE_Tensor* src,
     RCRE_Arena* meta_arena,
     RCRE_ArrowSchema* out_schema,
@@ -599,7 +599,7 @@ RCRE_NODISCARD int rcre_io_to_arrow(
  * @param out_view Output zero-copy 1D RCRE_Tensor view.
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_io_from_arrow(
+RCRE_API RCRE_NODISCARD int rcre_io_from_arrow(
     const RCRE_ArrowSchema* schema,
     const RCRE_ArrowArray* array,
     RCRE_Tensor* out_view

@@ -10,7 +10,7 @@
 #ifndef RCRE_LLM_H
 #define RCRE_LLM_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 #include "rcre_io.h"
 
 #ifdef __cplusplus
@@ -40,31 +40,31 @@ typedef enum {
     RCRE_LLM_W_Q4_0 = 2
 } RCRE_LLMWeightType;
 
-void rcre_quantize_q8_0(const float* src, void* dst_blocks, size_t n);
-void rcre_dequantize_q8_0(const void* src_blocks, float* dst, size_t n);
-void rcre_quantize_q4_0(const float* src, void* dst_blocks, size_t n);
-void rcre_dequantize_q4_0(const void* src_blocks, float* dst, size_t n);
+RCRE_API void rcre_quantize_q8_0(const float* src, void* dst_blocks, size_t n);
+RCRE_API void rcre_dequantize_q8_0(const void* src_blocks, float* dst, size_t n);
+RCRE_API void rcre_quantize_q4_0(const float* src, void* dst_blocks, size_t n);
+RCRE_API void rcre_dequantize_q4_0(const void* src_blocks, float* dst, size_t n);
 
-RCRE_NODISCARD float rcre_vec_dot_q8_0(const void* q8_blocks, const float* f32_x, size_t n);
-RCRE_NODISCARD float rcre_vec_dot_q4_0(const void* q4_blocks, const float* f32_x, size_t n);
+RCRE_API RCRE_NODISCARD float rcre_vec_dot_q8_0(const void* q8_blocks, const float* f32_x, size_t n);
+RCRE_API RCRE_NODISCARD float rcre_vec_dot_q4_0(const void* q4_blocks, const float* f32_x, size_t n);
 
-void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x,
+RCRE_API void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x,
                          float* y, size_t rows, size_t cols, RCRE_ThreadPool* pool);
 
 /* ========================================================================= */
 /* 2. Modern Tensor Math Primitives (RMSNorm, RoPE, SwiGLU, Flash-GQA)       */
 /* ========================================================================= */
 
-void rcre_llm_rmsnorm(float* out, const float* x, const float* weight, size_t n, float eps);
-void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads,
+RCRE_API void rcre_llm_rmsnorm(float* out, const float* x, const float* weight, size_t n, float eps);
+RCRE_API void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads,
                    size_t head_dim, size_t pos, float theta_base);
-void rcre_llm_swiglu(float* out, const float* gate, const float* up, size_t n);
+RCRE_API void rcre_llm_swiglu(float* out, const float* gate, const float* up, size_t n);
 
 /**
  * @brief Flash-Attention style single-query online softmax attention over KV cache.
  *        Zero O(T) temporary score allocation (running max m + denominator l).
  */
-void rcre_llm_flash_attention_gqa(
+RCRE_API void rcre_llm_flash_attention_gqa(
     float* out,
     const float* q,
     const float* k_cache,
@@ -148,16 +148,16 @@ typedef struct {
     RCRE_GGUFTensorInfo* tensors;
 } RCRE_GGUFFile;
 
-RCRE_NODISCARD int rcre_gguf_open(const char* filepath, RCRE_GGUFFile* out_gguf);
-RCRE_NODISCARD int rcre_gguf_open_from_buffer(const void* buf, size_t size, RCRE_GGUFFile* out_gguf);
-void rcre_gguf_close(RCRE_GGUFFile* gguf);
+RCRE_API RCRE_NODISCARD int rcre_gguf_open(const char* filepath, RCRE_GGUFFile* out_gguf);
+RCRE_API RCRE_NODISCARD int rcre_gguf_open_from_buffer(const void* buf, size_t size, RCRE_GGUFFile* out_gguf);
+RCRE_API void rcre_gguf_close(RCRE_GGUFFile* gguf);
 
-RCRE_NODISCARD const RCRE_GGUFKV* rcre_gguf_find_kv(const RCRE_GGUFFile* gguf, const char* key);
-RCRE_NODISCARD bool rcre_gguf_get_u32(const RCRE_GGUFFile* gguf, const char* key, uint32_t* out_v);
-RCRE_NODISCARD bool rcre_gguf_get_f32(const RCRE_GGUFFile* gguf, const char* key, float* out_v);
-RCRE_NODISCARD bool rcre_gguf_get_str(const RCRE_GGUFFile* gguf, const char* key, RCRE_Slice* out_s);
-RCRE_NODISCARD const RCRE_GGUFTensorInfo* rcre_gguf_find_tensor(const RCRE_GGUFFile* gguf, const char* name);
-RCRE_NODISCARD const void* rcre_gguf_tensor_data(const RCRE_GGUFFile* gguf, const RCRE_GGUFTensorInfo* info);
+RCRE_API RCRE_NODISCARD const RCRE_GGUFKV* rcre_gguf_find_kv(const RCRE_GGUFFile* gguf, const char* key);
+RCRE_API RCRE_NODISCARD bool rcre_gguf_get_u32(const RCRE_GGUFFile* gguf, const char* key, uint32_t* out_v);
+RCRE_API RCRE_NODISCARD bool rcre_gguf_get_f32(const RCRE_GGUFFile* gguf, const char* key, float* out_v);
+RCRE_API RCRE_NODISCARD bool rcre_gguf_get_str(const RCRE_GGUFFile* gguf, const char* key, RCRE_Slice* out_s);
+RCRE_API RCRE_NODISCARD const RCRE_GGUFTensorInfo* rcre_gguf_find_tensor(const RCRE_GGUFFile* gguf, const char* name);
+RCRE_API RCRE_NODISCARD const void* rcre_gguf_tensor_data(const RCRE_GGUFFile* gguf, const RCRE_GGUFTensorInfo* info);
 
 typedef struct {
     const char*   name;
@@ -177,7 +177,7 @@ typedef struct {
     bool        is_str;
 } RCRE_GGUFWriteKV;
 
-RCRE_NODISCARD int rcre_gguf_save_v3(
+RCRE_API RCRE_NODISCARD int rcre_gguf_save_v3(
     const char* filepath,
     const RCRE_GGUFWriteKV* kvs,
     size_t n_kvs,
@@ -213,14 +213,14 @@ typedef struct {
     uint32_t           eos_id;
 } RCRE_ByteBPE;
 
-RCRE_NODISCARD RCRE_ByteBPE* rcre_byte_bpe_create(size_t max_vocab);
-void rcre_byte_bpe_free(RCRE_ByteBPE* tok);
-RCRE_NODISCARD int rcre_byte_bpe_train_corpus(RCRE_ByteBPE* tok, const uint8_t* corpus,
+RCRE_API RCRE_NODISCARD RCRE_ByteBPE* rcre_byte_bpe_create(size_t max_vocab);
+RCRE_API void rcre_byte_bpe_free(RCRE_ByteBPE* tok);
+RCRE_API RCRE_NODISCARD int rcre_byte_bpe_train_corpus(RCRE_ByteBPE* tok, const uint8_t* corpus,
                                               size_t corpus_len, size_t target_vocab);
-RCRE_NODISCARD int rcre_byte_bpe_add_token(RCRE_ByteBPE* tok, const uint8_t* bytes, size_t len);
-RCRE_NODISCARD size_t rcre_byte_bpe_encode(const RCRE_ByteBPE* tok, const char* text,
+RCRE_API RCRE_NODISCARD int rcre_byte_bpe_add_token(RCRE_ByteBPE* tok, const uint8_t* bytes, size_t len);
+RCRE_API RCRE_NODISCARD size_t rcre_byte_bpe_encode(const RCRE_ByteBPE* tok, const char* text,
                                            size_t len, int32_t* out_ids, size_t max_ids);
-RCRE_NODISCARD size_t rcre_byte_bpe_decode(const RCRE_ByteBPE* tok, const int32_t* ids,
+RCRE_API RCRE_NODISCARD size_t rcre_byte_bpe_decode(const RCRE_ByteBPE* tok, const int32_t* ids,
                                            size_t n_ids, char* out_text, size_t max_len);
 
 /* ========================================================================= */
@@ -244,9 +244,9 @@ typedef struct {
     size_t             vocab_size;
 } RCRE_Sampler;
 
-RCRE_NODISCARD RCRE_Sampler* rcre_sampler_create(size_t vocab_size, RCRE_SamplerConfig cfg);
-void rcre_sampler_free(RCRE_Sampler* sampler);
-RCRE_NODISCARD int32_t rcre_sampler_sample(RCRE_Sampler* sampler, const float* logits,
+RCRE_API RCRE_NODISCARD RCRE_Sampler* rcre_sampler_create(size_t vocab_size, RCRE_SamplerConfig cfg);
+RCRE_API void rcre_sampler_free(RCRE_Sampler* sampler);
+RCRE_API RCRE_NODISCARD int32_t rcre_sampler_sample(RCRE_Sampler* sampler, const float* logits,
                                            const int32_t* recent_tokens, size_t n_recent);
 
 /* ========================================================================= */
@@ -322,18 +322,18 @@ typedef struct {
     size_t  step;
 } RCRE_LoRAAdapter;
 
-RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLMWeightType wtype, uint64_t seed);
-RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* out_err);
-void rcre_llama_free(RCRE_LlamaModel* model);
+RCRE_API RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLMWeightType wtype, uint64_t seed);
+RCRE_API RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* out_err);
+RCRE_API void rcre_llama_free(RCRE_LlamaModel* model);
 
-RCRE_NODISCARD RCRE_LlamaState* rcre_llama_state_create(const RCRE_LlamaConfig* cfg);
-void rcre_llama_state_reset(RCRE_LlamaState* state);
-void rcre_llama_state_free(RCRE_LlamaState* state);
+RCRE_API RCRE_NODISCARD RCRE_LlamaState* rcre_llama_state_create(const RCRE_LlamaConfig* cfg);
+RCRE_API void rcre_llama_state_reset(RCRE_LlamaState* state);
+RCRE_API void rcre_llama_state_free(RCRE_LlamaState* state);
 
-RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_LlamaState* state,
+RCRE_API RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_LlamaState* state,
                                             int32_t token, size_t pos);
 
-RCRE_NODISCARD int rcre_llama_generate(
+RCRE_API RCRE_NODISCARD int rcre_llama_generate(
     const RCRE_LlamaModel* model,
     RCRE_LlamaState* state,
     RCRE_Sampler* sampler,
@@ -344,11 +344,11 @@ RCRE_NODISCARD int rcre_llama_generate(
     size_t* out_generated
 );
 
-RCRE_NODISCARD RCRE_LoRAAdapter* rcre_lora_create(size_t rank, size_t in_dim, size_t out_dim,
+RCRE_API RCRE_NODISCARD RCRE_LoRAAdapter* rcre_lora_create(size_t rank, size_t in_dim, size_t out_dim,
                                                   float alpha, uint64_t seed);
-void rcre_lora_free(RCRE_LoRAAdapter* lora);
-void rcre_lora_forward_add(const RCRE_LoRAAdapter* lora, const float* x, float* y);
-RCRE_NODISCARD float rcre_lora_train_step(
+RCRE_API void rcre_lora_free(RCRE_LoRAAdapter* lora);
+RCRE_API void rcre_lora_forward_add(const RCRE_LoRAAdapter* lora, const float* x, float* y);
+RCRE_API RCRE_NODISCARD float rcre_lora_train_step(
     RCRE_LoRAAdapter* lora,
     const float* base_W_rowmajor,
     const float* x,
@@ -360,7 +360,7 @@ RCRE_NODISCARD float rcre_lora_train_step(
  * @brief Trains a tiny F32 LLaMA step with gradient checkpointing and optional BF16 activation rounding.
  *        Returns cross-entropy loss across sequence [seq_len].
  */
-RCRE_NODISCARD float rcre_llama_train_step_f32(
+RCRE_API RCRE_NODISCARD float rcre_llama_train_step_f32(
     RCRE_LlamaModel* model,
     const int32_t* tokens,
     size_t seq_len,
@@ -379,10 +379,10 @@ typedef struct {
     RCRE_MappedFile active_map;
 } RCRE_ShardStream;
 
-RCRE_NODISCARD int rcre_shard_stream_open(RCRE_ShardStream* stream, const char** shard_paths,
+RCRE_API RCRE_NODISCARD int rcre_shard_stream_open(RCRE_ShardStream* stream, const char** shard_paths,
                                           size_t num_shards, size_t seq_len);
-RCRE_NODISCARD bool rcre_shard_stream_next(RCRE_ShardStream* stream, int32_t* x_out, int32_t* y_out);
-void rcre_shard_stream_close(RCRE_ShardStream* stream);
+RCRE_API RCRE_NODISCARD bool rcre_shard_stream_next(RCRE_ShardStream* stream, int32_t* x_out, int32_t* y_out);
+RCRE_API void rcre_shard_stream_close(RCRE_ShardStream* stream);
 
 #ifdef __cplusplus
 }

@@ -16,7 +16,7 @@
 #ifndef RCRE_AUTOGRAD_H
 #define RCRE_AUTOGRAD_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +26,7 @@ extern "C" {
 /* 1. Scalar Reverse-Mode Automatic Differentiation (DAG / Micrograd-style)   */
 /* ========================================================================= */
 
-typedef enum : uint8_t {
+enum {
     RCRE_SCALAR_OP_CONST = 0,
     RCRE_SCALAR_OP_PARAM,
     RCRE_SCALAR_OP_ADD,
@@ -40,7 +40,8 @@ typedef enum : uint8_t {
     RCRE_SCALAR_OP_EXP,
     RCRE_SCALAR_OP_LOG,
     RCRE_SCALAR_OP_NEG
-} RCRE_ScalarOp;
+};
+typedef uint8_t RCRE_ScalarOp;
 
 typedef struct RCRE_ScalarVal RCRE_ScalarVal;
 
@@ -55,29 +56,29 @@ struct RCRE_ScalarVal {
 };
 
 /* Scalar Value Constructors */
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_val_new(RCRE_GraphCtx* ctx, double data, const char* label);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_val_param(RCRE_GraphCtx* ctx, double data, const char* label);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_val_const(RCRE_GraphCtx* ctx, double data);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_val_new(RCRE_GraphCtx* ctx, double data, const char* label);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_val_param(RCRE_GraphCtx* ctx, double data, const char* label);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_val_const(RCRE_GraphCtx* ctx, double data);
 
 /* Scalar Elementary & Transcendental Operators */
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_add(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_sub(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_mul(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_div(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_pow(RCRE_GraphCtx* ctx, RCRE_ScalarVal* base, RCRE_ScalarVal* exponent);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_relu(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_tanh(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_sigmoid(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_exp(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_log(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_neg(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_add(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_sub(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_mul(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_div(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a, RCRE_ScalarVal* b);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_pow(RCRE_GraphCtx* ctx, RCRE_ScalarVal* base, RCRE_ScalarVal* exponent);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_relu(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_tanh(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_sigmoid(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_exp(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_log(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_neg(RCRE_GraphCtx* ctx, RCRE_ScalarVal* a);
 
 /* Scalar Reverse-Mode Execution */
 /* Topological sort is iterative (explicit stack): chains of arbitrary depth
  * are safe; a DAG must be acyclic (re-entering an in-progress node aborts). */
-void rcre_scalar_backward(RCRE_ScalarVal* root);
-void rcre_scalar_zero_grad(RCRE_ScalarVal* root);
-bool rcre_scalar_export_dot(RCRE_ScalarVal* root, const char* filename);
+RCRE_API void rcre_scalar_backward(RCRE_ScalarVal* root);
+RCRE_API void rcre_scalar_zero_grad(RCRE_ScalarVal* root);
+RCRE_API bool rcre_scalar_export_dot(RCRE_ScalarVal* root, const char* filename);
 
 /* ========================================================================= */
 /* 2. Training Tensors (arena-owned RCRE_Tensor with backprop buffer)         */
@@ -94,37 +95,37 @@ bool rcre_scalar_export_dot(RCRE_ScalarVal* root, const char* filename);
  * (NULL is rejected). Objects are freed collectively by rcre_arena_reset() /
  * rcre_arena_destroy(), or by rewinding with rcre_arena_temp_begin/end().
  */
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc(RCRE_Arena* arena, const size_t* shape, uint8_t ndim);
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_1d(RCRE_Arena* arena, size_t d0);
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_2d(RCRE_Arena* arena, size_t rows, size_t cols);
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_3d(RCRE_Arena* arena, size_t d0, size_t d1, size_t d2);
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_4d(RCRE_Arena* arena, size_t n, size_t c, size_t h, size_t w);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc(RCRE_Arena* arena, const size_t* shape, uint8_t ndim);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_1d(RCRE_Arena* arena, size_t d0);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_2d(RCRE_Arena* arena, size_t rows, size_t cols);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_3d(RCRE_Arena* arena, size_t d0, size_t d1, size_t d2);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_alloc_4d(RCRE_Arena* arena, size_t n, size_t c, size_t h, size_t w);
 
 /* Initialization Routines (require F32; no-op otherwise) */
-void rcre_tensor_fill(RCRE_Tensor* t, float val);
-void rcre_tensor_zeros(RCRE_Tensor* t);
-void rcre_tensor_ones(RCRE_Tensor* t);
-void rcre_tensor_fill_normal(RCRE_Tensor* t, float mean, float std, uint64_t* rng);
-void rcre_tensor_init_xavier(RCRE_Tensor* t, size_t fan_in, size_t fan_out, uint64_t* rng);
-void rcre_tensor_init_he(RCRE_Tensor* t, size_t fan_in, uint64_t* rng);
-void rcre_tensor_zero_grad(RCRE_Tensor* t);
+RCRE_API void rcre_tensor_fill(RCRE_Tensor* t, float val);
+RCRE_API void rcre_tensor_zeros(RCRE_Tensor* t);
+RCRE_API void rcre_tensor_ones(RCRE_Tensor* t);
+RCRE_API void rcre_tensor_fill_normal(RCRE_Tensor* t, float mean, float std, uint64_t* rng);
+RCRE_API void rcre_tensor_init_xavier(RCRE_Tensor* t, size_t fan_in, size_t fan_out, uint64_t* rng);
+RCRE_API void rcre_tensor_init_he(RCRE_Tensor* t, size_t fan_in, uint64_t* rng);
+RCRE_API void rcre_tensor_zero_grad(RCRE_Tensor* t);
 
 /* Sinusoidal timestep embedding [batch_size, embed_dim] (even embed_dim >= 2)
  * using standard DDPM / DiT log-spaced frequencies exp(-ln(10000) * k / half). */
-RCRE_NODISCARD RCRE_Tensor* rcre_sinusoidal_timestep_embed(
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_sinusoidal_timestep_embed(
     RCRE_Arena* arena, const float* timesteps, size_t batch_size, size_t embed_dim);
 
 /* View & Shape Manipulations */
 /* Allocates a new arena struct referencing the source memory (O(1)). */
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_view(RCRE_Arena* arena, const RCRE_Tensor* src);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_view(RCRE_Arena* arena, const RCRE_Tensor* src);
 /* As rcre_tensor_view with a new shape; requires contiguous source.
  * (Distinct from the core value-returning rcre_tensor_reshape in rcre.h.) */
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_reshape_view(RCRE_Arena* arena, const RCRE_Tensor* src, const size_t* new_shape, uint8_t new_ndim);
-void rcre_tensor_print(const RCRE_Tensor* t, const char* name);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_reshape_view(RCRE_Arena* arena, const RCRE_Tensor* src, const size_t* new_shape, uint8_t new_ndim);
+RCRE_API void rcre_tensor_print(const RCRE_Tensor* t, const char* name);
 
 /* Basic Tensor Algebraic Kernels (non-differentiable, F32 only) */
-RCRE_NODISCARD RCRE_Tensor* rcre_tensor_matmul(RCRE_Arena* arena, const RCRE_Tensor* a, const RCRE_Tensor* b);
-void rcre_tensor_add_inplace(RCRE_Tensor* a, const RCRE_Tensor* b);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_tensor_matmul(RCRE_Arena* arena, const RCRE_Tensor* a, const RCRE_Tensor* b);
+RCRE_API void rcre_tensor_add_inplace(RCRE_Tensor* a, const RCRE_Tensor* b);
 
 /* ========================================================================= */
 /* 3. Reverse-Mode Dynamic Tensor Tape Autograd Engine                       */
@@ -147,13 +148,13 @@ typedef struct RCRE_TensorTape {
     RCRE_Arena*      arena;
 } RCRE_TensorTape;
 
-RCRE_NODISCARD RCRE_TensorTape* rcre_tensor_tape_create(RCRE_Arena* arena, size_t initial_cap);
-void rcre_tensor_tape_reset(RCRE_TensorTape* tape);
+RCRE_API RCRE_NODISCARD RCRE_TensorTape* rcre_tensor_tape_create(RCRE_Arena* arena, size_t initial_cap);
+RCRE_API void rcre_tensor_tape_reset(RCRE_TensorTape* tape);
 /* Frees the tape's heap-owned node array. The tape struct itself lives in the
  * arena and is released by the arena — call destroy BEFORE any
  * rcre_arena_reset/re-allocation of the same arena region. */
-void rcre_tensor_tape_destroy(RCRE_TensorTape* tape);
-void rcre_tensor_tape_backward(RCRE_TensorTape* tape);
+RCRE_API void rcre_tensor_tape_destroy(RCRE_TensorTape* tape);
+RCRE_API void rcre_tensor_tape_backward(RCRE_TensorTape* tape);
 
 /*
  * Tape + arena rewinding contract: the tape's node storage is heap-owned, so
@@ -171,40 +172,40 @@ void rcre_tensor_tape_backward(RCRE_TensorTape* tape);
  * The recorded nodes reference the caller's tensor structs, which must stay
  * alive until rcre_tensor_tape_backward() has run.
  */
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_matmul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_sub(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_mul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_scale(RCRE_TensorTape* tape, RCRE_Tensor* x, float scalar);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_exp(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_bias(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_bias_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_linear(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, RCRE_Tensor* bias);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_relu(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_leaky_relu(RCRE_TensorTape* tape, RCRE_Tensor* x, float neg_slope);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_sigmoid(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_tanh(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_silu(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_gelu(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_layernorm(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gamma, RCRE_Tensor* beta, float eps);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_groupnorm(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gamma, RCRE_Tensor* beta, size_t num_groups, float eps);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_film_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* scale, RCRE_Tensor* shift);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_adaln_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* scale, RCRE_Tensor* shift);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_gate_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gate);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_reshape(RCRE_TensorTape* tape, RCRE_Tensor* x, const size_t* new_shape, uint8_t new_ndim);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_slice_cols(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t col_start, size_t col_width);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_concat_channels(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_upsample2d_nearest(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t scale);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_avgpool2d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t kernel_size, size_t stride);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, size_t stride, size_t padding);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_patchify(RCRE_TensorTape* tape, RCRE_Tensor* img, size_t patch_size);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_unpatchify(RCRE_TensorTape* tape, RCRE_Tensor* tokens, size_t channels, size_t height, size_t width, size_t patch_size);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_pos_emb_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* pos_emb);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_mean_pool_seq(RCRE_TensorTape* tape, RCRE_Tensor* x);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_embed_lookup(RCRE_TensorTape* tape, RCRE_Tensor* table, const size_t* indices, size_t batch_size);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_attention(RCRE_TensorTape* tape, RCRE_Tensor* q, RCRE_Tensor* k, RCRE_Tensor* v);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_mhsa(RCRE_TensorTape* tape, RCRE_Tensor* q, RCRE_Tensor* k, RCRE_Tensor* v, size_t num_heads);
-RCRE_NODISCARD RCRE_Tensor* rcre_autograd_reparameterize(RCRE_TensorTape* tape, RCRE_Tensor* mu, RCRE_Tensor* logvar, RCRE_Tensor* eps);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_matmul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_sub(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_mul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_scale(RCRE_TensorTape* tape, RCRE_Tensor* x, float scalar);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_exp(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_bias(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_bias_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_linear(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, RCRE_Tensor* bias);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_relu(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_leaky_relu(RCRE_TensorTape* tape, RCRE_Tensor* x, float neg_slope);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_sigmoid(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_tanh(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_silu(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_gelu(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_layernorm(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gamma, RCRE_Tensor* beta, float eps);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_groupnorm(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gamma, RCRE_Tensor* beta, size_t num_groups, float eps);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_film_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* scale, RCRE_Tensor* shift);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_adaln_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* scale, RCRE_Tensor* shift);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_gate_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* gate);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_reshape(RCRE_TensorTape* tape, RCRE_Tensor* x, const size_t* new_shape, uint8_t new_ndim);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_slice_cols(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t col_start, size_t col_width);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_concat_channels(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_upsample2d_nearest(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t scale);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_avgpool2d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t kernel_size, size_t stride);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, size_t stride, size_t padding);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_patchify(RCRE_TensorTape* tape, RCRE_Tensor* img, size_t patch_size);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_unpatchify(RCRE_TensorTape* tape, RCRE_Tensor* tokens, size_t channels, size_t height, size_t width, size_t patch_size);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_pos_emb_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* pos_emb);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_mean_pool_seq(RCRE_TensorTape* tape, RCRE_Tensor* x);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_embed_lookup(RCRE_TensorTape* tape, RCRE_Tensor* table, const size_t* indices, size_t batch_size);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_attention(RCRE_TensorTape* tape, RCRE_Tensor* q, RCRE_Tensor* k, RCRE_Tensor* v);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_mhsa(RCRE_TensorTape* tape, RCRE_Tensor* q, RCRE_Tensor* k, RCRE_Tensor* v, size_t num_heads);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_autograd_reparameterize(RCRE_TensorTape* tape, RCRE_Tensor* mu, RCRE_Tensor* logvar, RCRE_Tensor* eps);
 
 /* ========================================================================= */
 /* 4. Loss Functions & Gradients                                             */
@@ -223,20 +224,20 @@ RCRE_NODISCARD RCRE_Tensor* rcre_autograd_reparameterize(RCRE_TensorTape* tape, 
  * stderr when RCRE_DEBUG is defined) — validate labels with
  * rcre_data_validate_labels() before training.
  */
-float rcre_loss_mse(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out);
-float rcre_loss_bce(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out);
-float rcre_loss_cross_entropy_logits(const RCRE_Tensor* logits, const size_t* targets, size_t batch_size, size_t num_classes, RCRE_Tensor* grad_out);
-float rcre_loss_kl_divergence(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar);
+RCRE_API float rcre_loss_mse(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out);
+RCRE_API float rcre_loss_bce(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out);
+RCRE_API float rcre_loss_cross_entropy_logits(const RCRE_Tensor* logits, const size_t* targets, size_t batch_size, size_t num_classes, RCRE_Tensor* grad_out);
+RCRE_API float rcre_loss_kl_divergence(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar);
 /* Accumulating (+=) beta-weighted KL divergence for VAE training alongside a
  * reconstruction loss on the same tape. Returns the unweighted mean KL value;
  * adds beta * dKL/dmu and beta * dKL/dlogvar into grad_mu->grad / grad_logvar->grad. */
-float rcre_loss_kl_divergence_add(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, float beta, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar);
+RCRE_API float rcre_loss_kl_divergence_add(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, float beta, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar);
 
 /*
  * Returns the index of the first target outside [0, num_classes), or -1 if
  * all labels are valid. Cheap dataset hygiene check before training.
  */
-int rcre_data_validate_labels(const size_t* targets, size_t n, size_t num_classes);
+RCRE_API int rcre_data_validate_labels(const size_t* targets, size_t n, size_t num_classes);
 
 /* Scalar-based Loss Functions */
 /*
@@ -244,20 +245,21 @@ int rcre_data_validate_labels(const size_t* targets, size_t n, size_t num_classe
  * (thread_local); a single DAG may be walked from any one thread. The
  * tensor-tape engine is the recommended path in multi-threaded contexts.
  */
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_loss_mse(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_loss_bce(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count);
-RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_loss_svm_max_margin(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_loss_mse(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_loss_bce(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count);
+RCRE_API RCRE_NODISCARD RCRE_ScalarVal* rcre_scalar_loss_svm_max_margin(RCRE_GraphCtx* ctx, RCRE_ScalarVal** preds, const double* targets, size_t count);
 
 /* ========================================================================= */
 /* 5. Optimizers: SGD w/ Momentum & Decoupled Weight Decay AdamW             */
 /* ========================================================================= */
 
-typedef enum : uint8_t {
+enum {
     RCRE_OPTIM_SGD = 0,
     RCRE_OPTIM_ADAMW,
     RCRE_OPTIM_LION,
     RCRE_OPTIM_ADAFACTOR
-} RCRE_OptimType;
+};
+typedef uint8_t RCRE_OptimType;
 
 typedef struct RCRE_TensorOptim {
     RCRE_OptimType type;
@@ -279,17 +281,17 @@ typedef struct RCRE_TensorOptim {
     float**        v; /* 2nd moment or Adafactor col factor */
 } RCRE_TensorOptim;
 
-RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_sgd_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float momentum, float weight_decay);
-RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_adamw_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float beta1, float beta2, float eps, float weight_decay);
-RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_lion_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float beta1, float beta2, float weight_decay);
-RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_adafactor_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float weight_decay);
+RCRE_API RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_sgd_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float momentum, float weight_decay);
+RCRE_API RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_adamw_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float beta1, float beta2, float eps, float weight_decay);
+RCRE_API RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_lion_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float beta1, float beta2, float weight_decay);
+RCRE_API RCRE_NODISCARD RCRE_TensorOptim* rcre_tensor_optim_adafactor_create(RCRE_Arena* arena, RCRE_Tensor** params, size_t num_params, float lr, float weight_decay);
 /* Both create() calls validate hyperparameters and return NULL on invalid
  * input: lr > 0, eps > 0, 0 <= momentum < 1, 0 <= beta1 < 1, 0 <= beta2 < 1
  * (beta == 1 would divide by zero in the bias correction). */
-void rcre_tensor_optim_step(RCRE_TensorOptim* opt);
-void rcre_tensor_optim_zero_grad(RCRE_TensorOptim* opt);
+RCRE_API void rcre_tensor_optim_step(RCRE_TensorOptim* opt);
+RCRE_API void rcre_tensor_optim_zero_grad(RCRE_TensorOptim* opt);
 /* Global L2 gradient norm clipping across parameter tensors; returns pre-clip norm. */
-float rcre_tensor_clip_grad_norm(RCRE_Tensor** params, size_t num_params, float max_norm);
+RCRE_API float rcre_tensor_clip_grad_norm(RCRE_Tensor** params, size_t num_params, float max_norm);
 
 /* Scalar Autograd Optimizer */
 typedef struct {
@@ -308,9 +310,9 @@ typedef struct {
     double*          v;
 } RCRE_ScalarOptim;
 
-RCRE_NODISCARD RCRE_ScalarOptim* rcre_scalar_optim_adamw_create(RCRE_Arena* arena, RCRE_ScalarVal** params, size_t num_params, double lr, double beta1, double beta2, double eps, double weight_decay);
-void rcre_scalar_optim_step(RCRE_ScalarOptim* opt);
-void rcre_scalar_optim_zero_grad(RCRE_ScalarOptim* opt);
+RCRE_API RCRE_NODISCARD RCRE_ScalarOptim* rcre_scalar_optim_adamw_create(RCRE_Arena* arena, RCRE_ScalarVal** params, size_t num_params, double lr, double beta1, double beta2, double eps, double weight_decay);
+RCRE_API void rcre_scalar_optim_step(RCRE_ScalarOptim* opt);
+RCRE_API void rcre_scalar_optim_zero_grad(RCRE_ScalarOptim* opt);
 
 /* ========================================================================= */
 /* 6. Data Ingestion, Streaming CSV Parser & Scalers                         */
@@ -347,37 +349,37 @@ typedef struct {
  * (returns NULL) rather than silently zero-filled. Returns an arena-owned
  * 2-D F32 RCRE_Tensor (struct included), or NULL on error.
  */
-RCRE_NODISCARD RCRE_Tensor* rcre_data_load_csv(RCRE_Arena* arena, const char* filepath, bool skip_header, size_t max_rows);
+RCRE_API RCRE_NODISCARD RCRE_Tensor* rcre_data_load_csv(RCRE_Arena* arena, const char* filepath, bool skip_header, size_t max_rows);
 
-RCRE_NODISCARD RCRE_StandardScaler* rcre_standard_scaler_fit(RCRE_Arena* arena, const RCRE_Tensor* X);
-void rcre_standard_scaler_transform(const RCRE_StandardScaler* scaler, RCRE_Tensor* X);
-void rcre_standard_scaler_inverse_transform(const RCRE_StandardScaler* scaler, RCRE_Tensor* X);
+RCRE_API RCRE_NODISCARD RCRE_StandardScaler* rcre_standard_scaler_fit(RCRE_Arena* arena, const RCRE_Tensor* X);
+RCRE_API void rcre_standard_scaler_transform(const RCRE_StandardScaler* scaler, RCRE_Tensor* X);
+RCRE_API void rcre_standard_scaler_inverse_transform(const RCRE_StandardScaler* scaler, RCRE_Tensor* X);
 
-RCRE_NODISCARD RCRE_MinMaxScaler* rcre_minmax_scaler_fit(RCRE_Arena* arena, const RCRE_Tensor* X);
-void rcre_minmax_scaler_transform(const RCRE_MinMaxScaler* scaler, RCRE_Tensor* X);
+RCRE_API RCRE_NODISCARD RCRE_MinMaxScaler* rcre_minmax_scaler_fit(RCRE_Arena* arena, const RCRE_Tensor* X);
+RCRE_API void rcre_minmax_scaler_transform(const RCRE_MinMaxScaler* scaler, RCRE_Tensor* X);
 
 /* X must be 2-D; y may be 1-D (n,) or 2-D (n, k). A 1-D y is treated as
  * (n, 1); all outputs are 2-D. Returns silently no-op on invalid input. */
-void rcre_data_train_test_split(RCRE_Arena* arena, const RCRE_Tensor* X, const RCRE_Tensor* y,
+RCRE_API void rcre_data_train_test_split(RCRE_Arena* arena, const RCRE_Tensor* X, const RCRE_Tensor* y,
                                float train_ratio,
                                RCRE_Tensor** X_train, RCRE_Tensor** y_train,
                                RCRE_Tensor** X_test, RCRE_Tensor** y_test);
 
 /* X must be 2-D; y may be 1-D (n,) or 2-D (n, k). */
-RCRE_NODISCARD RCRE_BatchIter* rcre_batch_iter_create(RCRE_Arena* arena, RCRE_Tensor* X, RCRE_Tensor* y, size_t batch_size, bool shuffle);
+RCRE_API RCRE_NODISCARD RCRE_BatchIter* rcre_batch_iter_create(RCRE_Arena* arena, RCRE_Tensor* X, RCRE_Tensor* y, size_t batch_size, bool shuffle);
 /* Copies one batch into caller-provided tensors. Returns false (and copies
  * nothing) at epoch end OR when batch_X/batch_y are too small. */
-bool rcre_batch_iter_next(RCRE_BatchIter* iter, RCRE_Tensor* batch_X, RCRE_Tensor* batch_y);
-void rcre_batch_iter_reset(RCRE_BatchIter* iter);
+RCRE_API bool rcre_batch_iter_next(RCRE_BatchIter* iter, RCRE_Tensor* batch_X, RCRE_Tensor* batch_y);
+RCRE_API void rcre_batch_iter_reset(RCRE_BatchIter* iter);
 
 /* ========================================================================= */
 /* 7. Visualizations: Terminal Loss Curves, Confusion Matrix & 3D WebGL      */
 /* ========================================================================= */
 
-void rcre_vis_loss_history(const float* loss_history, size_t count, const char* title);
-void rcre_vis_confusion_matrix(const size_t* confusion_matrix, size_t num_classes, const char* const* class_names);
-bool rcre_vis_export_svg_curve(const float* y_vals, size_t count, const char* filepath, const char* title);
-bool rcre_vis_export_3d_clusters_html(const RCRE_Tensor* points, const size_t* assignments, const RCRE_Tensor* centroids, size_t k, const char* filepath);
+RCRE_API void rcre_vis_loss_history(const float* loss_history, size_t count, const char* title);
+RCRE_API void rcre_vis_confusion_matrix(const size_t* confusion_matrix, size_t num_classes, const char* const* class_names);
+RCRE_API bool rcre_vis_export_svg_curve(const float* y_vals, size_t count, const char* filepath, const char* title);
+RCRE_API bool rcre_vis_export_3d_clusters_html(const RCRE_Tensor* points, const size_t* assignments, const RCRE_Tensor* centroids, size_t k, const char* filepath);
 
 #ifdef __cplusplus
 }

@@ -37,7 +37,7 @@
 #ifndef RCRE_NLP_H
 #define RCRE_NLP_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 #include "rcre_str.h"
 #include "rcre_sparse.h"
 
@@ -78,16 +78,16 @@ typedef struct RCRE_WordNGramIter {
     RCRE_Slice    ring[RCRE_NLP_MAX_NGRAM];
 } RCRE_WordNGramIter;
 
-RCRE_NODISCARD RCRE_TokenizeOpts rcre_nlp_default_tokenize_opts(void);
-RCRE_NODISCARD RCRE_WordIter rcre_nlp_word_iter_init(RCRE_Slice text, const RCRE_TokenizeOpts* opts);
-RCRE_NODISCARD bool rcre_nlp_word_iter_next(RCRE_WordIter* it, RCRE_Slice* out_tok);
+RCRE_API RCRE_NODISCARD RCRE_TokenizeOpts rcre_nlp_default_tokenize_opts(void);
+RCRE_API RCRE_NODISCARD RCRE_WordIter rcre_nlp_word_iter_init(RCRE_Slice text, const RCRE_TokenizeOpts* opts);
+RCRE_API RCRE_NODISCARD bool rcre_nlp_word_iter_next(RCRE_WordIter* it, RCRE_Slice* out_tok);
 
-RCRE_NODISCARD RCRE_CharNGramIter rcre_nlp_char_ngram_init(RCRE_Slice text, size_t n);
-RCRE_NODISCARD bool rcre_nlp_char_ngram_next(RCRE_CharNGramIter* it, RCRE_Slice* out_ngram);
+RCRE_API RCRE_NODISCARD RCRE_CharNGramIter rcre_nlp_char_ngram_init(RCRE_Slice text, size_t n);
+RCRE_API RCRE_NODISCARD bool rcre_nlp_char_ngram_next(RCRE_CharNGramIter* it, RCRE_Slice* out_ngram);
 
-RCRE_NODISCARD RCRE_WordNGramIter rcre_nlp_word_ngram_init(RCRE_Slice text, size_t n, const RCRE_TokenizeOpts* opts);
+RCRE_API RCRE_NODISCARD RCRE_WordNGramIter rcre_nlp_word_ngram_init(RCRE_Slice text, size_t n, const RCRE_TokenizeOpts* opts);
 /** Emits contiguous zero-copy slice spanning the current n-word window. */
-RCRE_NODISCARD bool rcre_nlp_word_ngram_next(RCRE_WordNGramIter* it, RCRE_Slice* out_span);
+RCRE_API RCRE_NODISCARD bool rcre_nlp_word_ngram_next(RCRE_WordNGramIter* it, RCRE_Slice* out_span);
 
 /* ========================================================================= */
 /* 2. Flat-Arena BM25 Inverted Index & Hybrid RRF Fusion (NLP-REQ-02)        */
@@ -123,7 +123,7 @@ typedef struct RCRE_BM25Index {
     size_t       total_postings;
 } RCRE_BM25Index;
 
-RCRE_NODISCARD RCRE_BM25Opts rcre_bm25_default_opts(void);
+RCRE_API RCRE_NODISCARD RCRE_BM25Opts rcre_bm25_default_opts(void);
 
 /**
  * @brief Builds a flat CSR-layout BM25 inverted index in two O(tokens) linear passes.
@@ -134,7 +134,7 @@ RCRE_NODISCARD RCRE_BM25Opts rcre_bm25_default_opts(void);
  * @param arena   Persistent arena owning the index buffers.
  * @param scratch Ephemeral scratch arena (rewound before return; may equal arena).
  */
-RCRE_NODISCARD int rcre_bm25_build(
+RCRE_API RCRE_NODISCARD int rcre_bm25_build(
     RCRE_BM25Index* index,
     const RCRE_Slice* docs,
     size_t num_docs,
@@ -148,7 +148,7 @@ RCRE_NODISCARD int rcre_bm25_build(
  * @param out_hits Caller array of capacity top_k.
  * @param out_count Actual number of hits written (<= top_k).
  */
-RCRE_NODISCARD int rcre_bm25_search(
+RCRE_API RCRE_NODISCARD int rcre_bm25_search(
     const RCRE_BM25Index* index,
     RCRE_Slice query,
     size_t top_k,
@@ -171,7 +171,7 @@ typedef struct RCRE_BM25Scratch {
     size_t          num_docs;
 } RCRE_BM25Scratch;
 
-RCRE_NODISCARD int rcre_bm25_scratch_init(
+RCRE_API RCRE_NODISCARD int rcre_bm25_scratch_init(
     RCRE_BM25Scratch* scratch,
     const RCRE_BM25Index* index,
     RCRE_Arena* arena
@@ -182,7 +182,7 @@ RCRE_NODISCARD int rcre_bm25_scratch_init(
  *        Produces identical rankings and scores to rcre_bm25_search() with
  *        O(touched) reset overhead and zero allocations per query.
  */
-RCRE_NODISCARD int rcre_bm25_search_scratch(
+RCRE_API RCRE_NODISCARD int rcre_bm25_search_scratch(
     const RCRE_BM25Index* index,
     RCRE_Slice query,
     size_t top_k,
@@ -195,7 +195,7 @@ RCRE_NODISCARD int rcre_bm25_search_scratch(
  * @brief Reciprocal Rank Fusion (RRF): fuses multiple ranked hit lists
  *        (e.g., BM25 lexical + HNSW dense vector) via sum 1 / (k_rrf + rank).
  */
-RCRE_NODISCARD int rcre_nlp_rrf_fuse(
+RCRE_API RCRE_NODISCARD int rcre_nlp_rrf_fuse(
     const RCRE_SearchHit* const* lists,
     const size_t* list_counts,
     size_t num_lists,
@@ -235,9 +235,9 @@ typedef struct RCRE_TfidfVectorizer {
     RCRE_TfidfOpts opts;
 } RCRE_TfidfVectorizer;
 
-RCRE_NODISCARD RCRE_TfidfOpts rcre_tfidf_default_opts(void);
+RCRE_API RCRE_NODISCARD RCRE_TfidfOpts rcre_tfidf_default_opts(void);
 
-RCRE_NODISCARD int rcre_tfidf_fit(
+RCRE_API RCRE_NODISCARD int rcre_tfidf_fit(
     RCRE_TfidfVectorizer* vec,
     const RCRE_Slice* docs,
     size_t num_docs,
@@ -250,7 +250,7 @@ RCRE_NODISCARD int rcre_tfidf_fit(
  * @brief Transforms documents into a 64-byte aligned RCRE_CSRMatrix
  *        [num_docs, vocab_size] with sorted column indices per row.
  */
-RCRE_NODISCARD int rcre_tfidf_transform(
+RCRE_API RCRE_NODISCARD int rcre_tfidf_transform(
     const RCRE_TfidfVectorizer* vec,
     const RCRE_Slice* docs,
     size_t num_docs,
@@ -263,7 +263,7 @@ RCRE_NODISCARD int rcre_tfidf_transform(
  * @brief Lock-free signed Feature Hashing (Weinberger trick) directly into
  *        a contiguous 2D F32 RCRE_Tensor [num_docs, n_features].
  */
-RCRE_NODISCARD int rcre_nlp_hash_vectorize(
+RCRE_API RCRE_NODISCARD int rcre_nlp_hash_vectorize(
     const RCRE_Slice* docs,
     size_t num_docs,
     size_t n_features,
@@ -300,7 +300,7 @@ typedef struct RCRE_AhoCorasick {
     bool      case_insensitive;
 } RCRE_AhoCorasick;
 
-RCRE_NODISCARD int rcre_ac_build(
+RCRE_API RCRE_NODISCARD int rcre_ac_build(
     RCRE_AhoCorasick* ac,
     const RCRE_Slice* patterns,
     size_t num_patterns,
@@ -310,7 +310,7 @@ RCRE_NODISCARD int rcre_ac_build(
 );
 
 /** Streams every match to callback (return false from cb to stop early). Returns match count. */
-size_t rcre_ac_scan(
+RCRE_API size_t rcre_ac_scan(
     const RCRE_AhoCorasick* ac,
     RCRE_Slice text,
     rcre_ac_match_cb cb,
@@ -318,7 +318,7 @@ size_t rcre_ac_scan(
 );
 
 /** Collects up to max_matches into out_matches; returns total matches found. */
-size_t rcre_ac_find_all(
+RCRE_API size_t rcre_ac_find_all(
     const RCRE_AhoCorasick* ac,
     RCRE_Slice text,
     RCRE_ACMatch* out_matches,
@@ -326,7 +326,7 @@ size_t rcre_ac_find_all(
 );
 
 /** Single-pass leftmost-first non-overlapping redaction into arena-owned slice. */
-RCRE_NODISCARD RCRE_Slice rcre_ac_redact(
+RCRE_API RCRE_NODISCARD RCRE_Slice rcre_ac_redact(
     const RCRE_AhoCorasick* ac,
     RCRE_Slice text,
     RCRE_Slice replacement,
@@ -342,35 +342,35 @@ RCRE_NODISCARD RCRE_Slice rcre_ac_redact(
  *        bit-vectors when min(a.len, b.len) <= 64, and O(min(m,n)) 2-row DP
  *        for longer strings (scratch arena optional; stack handles up to 1024).
  */
-RCRE_NODISCARD size_t rcre_nlp_levenshtein(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch);
+RCRE_API RCRE_NODISCARD size_t rcre_nlp_levenshtein(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch);
 
 /** Reference textbook O(m*n) Levenshtein oracle (for differential verification). */
-RCRE_NODISCARD size_t rcre_nlp_levenshtein_scalar(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch);
+RCRE_API RCRE_NODISCARD size_t rcre_nlp_levenshtein_scalar(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch);
 
 /** Normalized Levenshtein similarity in [0.0, 1.0]. */
-RCRE_NODISCARD float rcre_nlp_levenshtein_sim(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch);
+RCRE_API RCRE_NODISCARD float rcre_nlp_levenshtein_sim(RCRE_Slice a, RCRE_Slice b, RCRE_Arena* scratch);
 
 /** Jaro-Winkler string similarity in [0.0, 1.0] (prefix_scale typically 0.1f). */
-RCRE_NODISCARD float rcre_nlp_jaro_winkler(RCRE_Slice a, RCRE_Slice b, float prefix_scale, RCRE_Arena* scratch);
+RCRE_API RCRE_NODISCARD float rcre_nlp_jaro_winkler(RCRE_Slice a, RCRE_Slice b, float prefix_scale, RCRE_Arena* scratch);
 
 /** Exact byte/UTF-8 character n-gram Jaccard similarity in [0.0, 1.0]. */
-RCRE_NODISCARD float rcre_nlp_jaccard_char_ngrams(RCRE_Slice a, RCRE_Slice b, size_t n, RCRE_Arena* scratch);
+RCRE_API RCRE_NODISCARD float rcre_nlp_jaccard_char_ngrams(RCRE_Slice a, RCRE_Slice b, size_t n, RCRE_Arena* scratch);
 
 /* ========================================================================= */
 /* 6. LLM Dataset Deduplication & UTF-8 RAG Chunker (NLP-REQ-06)             */
 /* ========================================================================= */
 
 /** 64-bit Charikar SimHash over tokenized words (lowercase ASCII normalized). */
-RCRE_NODISCARD uint64_t rcre_nlp_simhash64(RCRE_Slice text, const RCRE_TokenizeOpts* opts);
+RCRE_API RCRE_NODISCARD uint64_t rcre_nlp_simhash64(RCRE_Slice text, const RCRE_TokenizeOpts* opts);
 
 /** Hardware-accelerated Hamming distance between two 64-bit SimHash fingerprints. */
-RCRE_NODISCARD uint32_t rcre_nlp_hamming64(uint64_t a, uint64_t b);
+RCRE_API RCRE_NODISCARD uint32_t rcre_nlp_hamming64(uint64_t a, uint64_t b);
 
 /**
  * @brief Computes a K-permutation MinHash signature over word n-grams
  *        (ngram_n == 1 => unigrams; ngram_n >= 2 => word shingles).
  */
-RCRE_NODISCARD int rcre_nlp_minhash_compute(
+RCRE_API RCRE_NODISCARD int rcre_nlp_minhash_compute(
     RCRE_Slice text,
     size_t ngram_n,
     uint64_t* out_sig,
@@ -379,13 +379,13 @@ RCRE_NODISCARD int rcre_nlp_minhash_compute(
 );
 
 /** Estimates Jaccard similarity from two MinHash signatures in [0.0, 1.0]. */
-RCRE_NODISCARD float rcre_nlp_minhash_jaccard(const uint64_t* sig_a, const uint64_t* sig_b, size_t num_hashes);
+RCRE_API RCRE_NODISCARD float rcre_nlp_minhash_jaccard(const uint64_t* sig_a, const uint64_t* sig_b, size_t num_hashes);
 
 /**
  * @brief Zero-copy UTF-8 & word-boundary-safe RAG document chunker.
  *        Allocates only the RCRE_Slice* descriptor array in arena (0 text copies).
  */
-RCRE_NODISCARD int rcre_nlp_chunk_utf8(
+RCRE_API RCRE_NODISCARD int rcre_nlp_chunk_utf8(
     RCRE_Slice text,
     size_t max_bytes,
     size_t overlap_bytes,
@@ -415,13 +415,13 @@ typedef struct RCRE_NmfModel {
     size_t iters_run;
 } RCRE_NmfModel;
 
-RCRE_NODISCARD RCRE_NmfOpts rcre_nmf_default_opts(size_t num_topics);
+RCRE_API RCRE_NODISCARD RCRE_NmfOpts rcre_nmf_default_opts(size_t num_topics);
 
 /**
  * @brief Fits Non-Negative Matrix Factorization X ~ W * H directly on a
  *        non-negative RCRE_CSRMatrix using Fast HALS (O(K * nnz) per sweep).
  */
-RCRE_NODISCARD int rcre_nmf_fit(
+RCRE_API RCRE_NODISCARD int rcre_nmf_fit(
     RCRE_NmfModel* model,
     const RCRE_CSRMatrix* X_csr,
     const RCRE_NmfOpts* opts,
@@ -433,7 +433,7 @@ RCRE_NODISCARD int rcre_nmf_fit(
  * @brief Projects unseen documents X_new onto a fitted NMF basis H (fixed H,
  *        HALS W-updates). Writes out_W [X_new->rows * model->num_topics].
  */
-RCRE_NODISCARD int rcre_nmf_transform(
+RCRE_API RCRE_NODISCARD int rcre_nmf_transform(
     const RCRE_NmfModel* model,
     const RCRE_CSRMatrix* X_new,
     size_t max_iter,
@@ -447,7 +447,7 @@ typedef struct RCRE_TopicTerm {
 } RCRE_TopicTerm;
 
 /** Extracts top-k highest-weight term IDs from a topic row [vocab_size]. */
-RCRE_NODISCARD size_t rcre_nlp_topic_top_terms(
+RCRE_API RCRE_NODISCARD size_t rcre_nlp_topic_top_terms(
     const float* topic_row,
     size_t vocab_size,
     size_t top_k,
@@ -480,13 +480,13 @@ typedef struct RCRE_LdaModel {
     float        log_perplexity;
 } RCRE_LdaModel;
 
-RCRE_NODISCARD RCRE_LdaOpts rcre_lda_default_opts(size_t num_topics);
+RCRE_API RCRE_NODISCARD RCRE_LdaOpts rcre_lda_default_opts(size_t num_topics);
 
 /**
  * @brief Fits Latent Dirichlet Allocation via deterministic PCG64 Collapsed
  *        Gibbs Sampling in flat arena count tables (zero malloc).
  */
-RCRE_NODISCARD int rcre_lda_fit(
+RCRE_API RCRE_NODISCARD int rcre_lda_fit(
     RCRE_LdaModel* model,
     const RCRE_Slice* docs,
     size_t num_docs,
@@ -499,7 +499,7 @@ RCRE_NODISCARD int rcre_lda_fit(
  * @brief Infers normalized topic distribution out_theta[num_topics] for a new
  *        unseen document using fixed phi and deterministic fold-in Gibbs sweeps.
  */
-RCRE_NODISCARD int rcre_lda_infer(
+RCRE_API RCRE_NODISCARD int rcre_lda_infer(
     const RCRE_LdaModel* model,
     RCRE_Slice doc,
     size_t num_iters,
@@ -525,7 +525,7 @@ typedef struct RCRE_NaiveBayesModel {
  * @brief Trains Multinomial or Complement Naive Bayes directly on RCRE_CSRMatrix
  *        in a single O(nnz) linear pass (zero dense matrix materialization).
  */
-RCRE_NODISCARD int rcre_nlp_nb_fit(
+RCRE_API RCRE_NODISCARD int rcre_nlp_nb_fit(
     RCRE_NaiveBayesModel* model,
     const RCRE_CSRMatrix* X_csr,
     const uint32_t* labels,
@@ -540,7 +540,7 @@ RCRE_NODISCARD int rcre_nlp_nb_fit(
  * @brief Predicts class labels (and optional calibrated softmax probs [N*C])
  *        directly on RCRE_CSRMatrix rows.
  */
-RCRE_NODISCARD int rcre_nlp_nb_predict(
+RCRE_API RCRE_NODISCARD int rcre_nlp_nb_predict(
     const RCRE_NaiveBayesModel* model,
     const RCRE_CSRMatrix* X_csr,
     uint32_t* out_labels,
@@ -561,13 +561,13 @@ typedef struct RCRE_SparseLinearClf {
     float* bias;          /* [num_classes]                                   */
 } RCRE_SparseLinearClf;
 
-RCRE_NODISCARD RCRE_SparseClfOpts rcre_sparse_clf_default_opts(void);
+RCRE_API RCRE_NODISCARD RCRE_SparseClfOpts rcre_sparse_clf_default_opts(void);
 
 /**
  * @brief Trains an L2-regularized multi-class Softmax classifier directly on
  *        RCRE_CSRMatrix via PCG64-shuffled sparse SGD (O(epochs * nnz)).
  */
-RCRE_NODISCARD int rcre_nlp_sparse_clf_fit(
+RCRE_API RCRE_NODISCARD int rcre_nlp_sparse_clf_fit(
     RCRE_SparseLinearClf* clf,
     const RCRE_CSRMatrix* X_csr,
     const uint32_t* labels,
@@ -577,7 +577,7 @@ RCRE_NODISCARD int rcre_nlp_sparse_clf_fit(
     RCRE_Arena* scratch
 );
 
-RCRE_NODISCARD int rcre_nlp_sparse_clf_predict(
+RCRE_API RCRE_NODISCARD int rcre_nlp_sparse_clf_predict(
     const RCRE_SparseLinearClf* clf,
     const RCRE_CSRMatrix* X_csr,
     uint32_t* out_labels,
@@ -593,8 +593,8 @@ typedef struct RCRE_SentIter {
     size_t     pos;
 } RCRE_SentIter;
 
-RCRE_NODISCARD RCRE_SentIter rcre_nlp_sent_iter_init(RCRE_Slice text);
-RCRE_NODISCARD bool rcre_nlp_sent_iter_next(RCRE_SentIter* it, RCRE_Slice* out_sent);
+RCRE_API RCRE_NODISCARD RCRE_SentIter rcre_nlp_sent_iter_init(RCRE_Slice text);
+RCRE_API RCRE_NODISCARD bool rcre_nlp_sent_iter_next(RCRE_SentIter* it, RCRE_Slice* out_sent);
 
 typedef struct RCRE_SummarizeOpts {
     float  damping;         /* PageRank damping factor (default 0.85)        */
@@ -609,13 +609,13 @@ typedef struct RCRE_SummarySent {
     RCRE_Slice sentence;    /* Zero-copy slice into source document          */
 } RCRE_SummarySent;
 
-RCRE_NODISCARD RCRE_SummarizeOpts rcre_summarize_default_opts(void);
+RCRE_API RCRE_NODISCARD RCRE_SummarizeOpts rcre_summarize_default_opts(void);
 
 /**
  * @brief Extractive text summarization via TF-IDF sentence graph + LexRank
  *        PageRank power iteration + MMR diversity, returned in document order.
  */
-RCRE_NODISCARD int rcre_nlp_summarize_extractive(
+RCRE_API RCRE_NODISCARD int rcre_nlp_summarize_extractive(
     RCRE_Slice text,
     size_t top_k,
     const RCRE_SummarizeOpts* opts,
@@ -633,7 +633,7 @@ typedef struct RCRE_Keyword {
  * @brief Extracts top-k keywords via sliding-window word co-occurrence
  *        TextRank graph (built-in English stopword filtering, zero malloc).
  */
-RCRE_NODISCARD int rcre_nlp_extract_keywords(
+RCRE_API RCRE_NODISCARD int rcre_nlp_extract_keywords(
     RCRE_Slice text,
     size_t top_k,
     size_t window_size,
@@ -651,7 +651,7 @@ RCRE_NODISCARD int rcre_nlp_extract_keywords(
  * @brief Exact O(nnz_a + nnz_b) cosine similarity between two sorted CSR rows.
  *        Zero allocations.
  */
-RCRE_NODISCARD float rcre_nlp_csr_row_cosine(
+RCRE_API RCRE_NODISCARD float rcre_nlp_csr_row_cosine(
     const RCRE_CSRMatrix* csr_a, size_t row_a,
     const RCRE_CSRMatrix* csr_b, size_t row_b
 );

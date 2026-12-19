@@ -5,6 +5,7 @@
 
 #include "rcre.h"
 #include "test_framework.h"
+#include <stdatomic.h>
 
 #define EPSILON 1e-4f
 

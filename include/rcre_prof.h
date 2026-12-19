@@ -29,6 +29,7 @@
 #ifndef RCRE_PROF_H
 #define RCRE_PROF_H
 
+#include "rcre_core.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -44,25 +45,25 @@ struct RCRE_Arena;
 /* ========================================================================= */
 
 /** Monotonic wall clock in nanoseconds (CLOCK_MONOTONIC epoch). */
-uint64_t rcre_prof_now_ns(void);
+RCRE_API uint64_t rcre_prof_now_ns(void);
 
 /** Hardware cycle counter (0 = unsupported platform). */
-uint64_t rcre_prof_cycles(void);
+RCRE_API uint64_t rcre_prof_cycles(void);
 
 /** Cycle counter frequency in Hz (0 = unsupported/unknown). */
-uint64_t rcre_prof_cycles_freq(void);
+RCRE_API uint64_t rcre_prof_cycles_freq(void);
 
 /* ---- OS probes (public for tests and for host-side dashboards) ---- */
 
 /** Process CPU time (user + system) in nanoseconds (getrusage). */
-void rcre_prof_cpu_time_ns(uint64_t* user_ns, uint64_t* sys_ns);
+RCRE_API void rcre_prof_cpu_time_ns(uint64_t* user_ns, uint64_t* sys_ns);
 
 /** Process disk I/O bytes since start; returns 0 where the OS hides them
  *  (macOS under strict C23 — use rcre_prof_io_record for engine I/O). */
-int  rcre_prof_disk_io_bytes(uint64_t* read_bytes, uint64_t* write_bytes);
+RCRE_API int  rcre_prof_disk_io_bytes(uint64_t* read_bytes, uint64_t* write_bytes);
 
 /** Process resident set size in bytes. */
-uint64_t rcre_prof_rss_bytes(void);
+RCRE_API uint64_t rcre_prof_rss_bytes(void);
 
 /* ========================================================================= */
 /* Scoped zones (handle-based: balance every begin with an end)               */
@@ -76,13 +77,13 @@ typedef struct {
 } RCRE_ProfScope;
 
 /** Starts a zone. Cost: one cycle-counter read (~0.4 ns on ARM64). */
-RCRE_ProfScope rcre_prof_scope_begin(struct RCRE_ProfContext* ctx, const char* name);
+RCRE_API RCRE_ProfScope rcre_prof_scope_begin(struct RCRE_ProfContext* ctx, const char* name);
 
 /** Ends a zone; returns duration in nanoseconds (emits the X event if ctx). */
-uint64_t rcre_prof_scope_end(RCRE_ProfScope* scope);
+RCRE_API uint64_t rcre_prof_scope_end(RCRE_ProfScope* scope);
 
 /** Converts a duration in the active timer unit to nanoseconds. */
-double rcre_prof_to_ns(uint64_t duration);
+RCRE_API double rcre_prof_to_ns(uint64_t duration);
 
 /* ========================================================================= */
 /* Profiler context (event ring + live counters)                              */
@@ -126,41 +127,41 @@ typedef struct RCRE_ProfContext {
 } RCRE_ProfContext;
 
 /** Creates a profiler with a ring buffer of `capacity` events (power of 2). */
-RCRE_ProfContext* rcre_prof_init(size_t capacity);
-void rcre_prof_free(RCRE_ProfContext* ctx);
+RCRE_API RCRE_ProfContext* rcre_prof_init(size_t capacity);
+RCRE_API void rcre_prof_free(RCRE_ProfContext* ctx);
 
 /** Optional process-wide context so engine-internal call sites (guarded by
  *  RCRE_ENABLE_PROFILING) can record without API changes. NULL by default. */
-RCRE_ProfContext* rcre_prof_global(void);
-void rcre_prof_set_global(RCRE_ProfContext* ctx);
+RCRE_API RCRE_ProfContext* rcre_prof_global(void);
+RCRE_API void rcre_prof_set_global(RCRE_ProfContext* ctx);
 
 /** Records a counter (C) event, e.g. GFLOPS, RSS_KB, ARENA_HWM_KB. */
-void rcre_prof_mark(RCRE_ProfContext* ctx, const char* name, double value);
+RCRE_API void rcre_prof_mark(RCRE_ProfContext* ctx, const char* name, double value);
 
 /** Samples OS memory (RSS); updates ctx->rss_peak; emits an RSS_KB counter. */
-void rcre_prof_sample_rss(RCRE_ProfContext* ctx);
+RCRE_API void rcre_prof_sample_rss(RCRE_ProfContext* ctx);
 
 /** Samples arena telemetry (byte-exact watermarks); emits ARENA_HWM_KB. */
-void rcre_prof_sample_arena(RCRE_ProfContext* ctx, struct RCRE_Arena* arena);
+RCRE_API void rcre_prof_sample_arena(RCRE_ProfContext* ctx, struct RCRE_Arena* arena);
 
 /** Records engine file I/O (application layer, exact, cross-platform). */
-void rcre_prof_io_record(RCRE_ProfContext* ctx, bool is_write, uint64_t bytes);
+RCRE_API void rcre_prof_io_record(RCRE_ProfContext* ctx, bool is_write, uint64_t bytes);
 
 /** Samples OS-level disk I/O (Linux: /proc/self/io; macOS strict C23: none). */
-void rcre_prof_sample_io(RCRE_ProfContext* ctx);
+RCRE_API void rcre_prof_sample_io(RCRE_ProfContext* ctx);
 
 /* ========================================================================= */
 /* Exporters                                                                  */
 /* ========================================================================= */
 
 /** ANSI terminal report: per-scope aggregates + TOTAL CPU / RAM / Storage. */
-void rcre_prof_print_summary(RCRE_ProfContext* ctx, FILE* out);
+RCRE_API void rcre_prof_print_summary(RCRE_ProfContext* ctx, FILE* out);
 
 /** Chrome Tracing / Perfetto JSON (ui.perfetto.dev compatible). */
-bool rcre_prof_export_perfetto_json(RCRE_ProfContext* ctx, const char* filepath);
+RCRE_API bool rcre_prof_export_perfetto_json(RCRE_ProfContext* ctx, const char* filepath);
 
 /** Self-contained HTML dashboard (CPU / RAM / Storage cards + scope bars). */
-bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath);
+RCRE_API bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath);
 
 /* ========================================================================= */
 /* Ergonomic macros (GCC-safe: no `auto`, no C23 attributes)                  */

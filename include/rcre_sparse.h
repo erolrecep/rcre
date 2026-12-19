@@ -15,7 +15,7 @@
 #ifndef RCRE_SPARSE_H
 #define RCRE_SPARSE_H
 
-#include "rcre.h"
+#include "rcre_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,7 +87,7 @@ typedef struct RCRE_SparsityStats {
  * @param arena Memory arena to allocate sparse arrays.
  * @return Newly constructed RCRE_CSRMatrix (arena-allocated).
  */
-RCRE_NODISCARD RCRE_CSRMatrix rcre_sparse_csr_from_dense(
+RCRE_API RCRE_NODISCARD RCRE_CSRMatrix rcre_sparse_csr_from_dense(
     const RCRE_Tensor* dense,
     float threshold,
     RCRE_Arena* arena
@@ -100,7 +100,7 @@ RCRE_NODISCARD RCRE_CSRMatrix rcre_sparse_csr_from_dense(
  * @param dst Output tensor of shape [rows, cols] (F32).
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_sparse_csr_to_dense(
+RCRE_API RCRE_NODISCARD int rcre_sparse_csr_to_dense(
     const RCRE_CSRMatrix* csr,
     RCRE_Arena* arena,
     RCRE_Tensor* dst
@@ -113,7 +113,7 @@ RCRE_NODISCARD int rcre_sparse_csr_to_dense(
  * @param arena Memory arena (values array is 64-byte aligned).
  * @return Newly constructed RCRE_BCSR4Matrix.
  */
-RCRE_NODISCARD RCRE_BCSR4Matrix rcre_sparse_bcsr4_from_dense(
+RCRE_API RCRE_NODISCARD RCRE_BCSR4Matrix rcre_sparse_bcsr4_from_dense(
     const RCRE_Tensor* dense,
     float threshold,
     RCRE_Arena* arena
@@ -126,7 +126,7 @@ RCRE_NODISCARD RCRE_BCSR4Matrix rcre_sparse_bcsr4_from_dense(
  * @param dst Output tensor of shape [rows, cols] (F32).
  * @return RCRE_OK on success, error code otherwise.
  */
-RCRE_NODISCARD int rcre_sparse_bcsr4_to_dense(
+RCRE_API RCRE_NODISCARD int rcre_sparse_bcsr4_to_dense(
     const RCRE_BCSR4Matrix* bcsr,
     RCRE_Arena* arena,
     RCRE_Tensor* dst
@@ -143,7 +143,7 @@ RCRE_NODISCARD int rcre_sparse_bcsr4_to_dense(
  * @param y Output dense vector of length M (F32).
  * @return RCRE_OK on success.
  */
-RCRE_NODISCARD int rcre_sparse_csr_spmv(
+RCRE_API RCRE_NODISCARD int rcre_sparse_csr_spmv(
     const RCRE_CSRMatrix* A,
     const float* x,
     float* y
@@ -157,7 +157,7 @@ RCRE_NODISCARD int rcre_sparse_csr_spmv(
  * @param y Output dense vector of length M (F32).
  * @return RCRE_OK on success.
  */
-RCRE_NODISCARD int rcre_sparse_bcsr4_spmv(
+RCRE_API RCRE_NODISCARD int rcre_sparse_bcsr4_spmv(
     const RCRE_BCSR4Matrix* A,
     const float* x,
     float* y
@@ -175,7 +175,7 @@ RCRE_NODISCARD int rcre_sparse_bcsr4_spmv(
  * @param scratch Transient memory arena for sorting/histogram computation.
  * @return RCRE_OK on success.
  */
-RCRE_NODISCARD int rcre_sparse_prune_scalar(
+RCRE_API RCRE_NODISCARD int rcre_sparse_prune_scalar(
     RCRE_Tensor* tensor,
     float target_sparsity,
     float* out_threshold,
@@ -191,7 +191,7 @@ RCRE_NODISCARD int rcre_sparse_prune_scalar(
  * @param scratch Transient memory arena.
  * @return RCRE_OK on success.
  */
-RCRE_NODISCARD int rcre_sparse_prune_block4(
+RCRE_API RCRE_NODISCARD int rcre_sparse_prune_block4(
     RCRE_Tensor* tensor,
     float target_block_sparsity,
     float* out_threshold,
@@ -204,7 +204,7 @@ RCRE_NODISCARD int rcre_sparse_prune_block4(
  * @param threshold Magnitude threshold for scalar non-zeros.
  * @return Sparsity statistics including dense vs sparse memory footprint.
  */
-RCRE_NODISCARD RCRE_SparsityStats rcre_sparse_analyze_tensor(
+RCRE_API RCRE_NODISCARD RCRE_SparsityStats rcre_sparse_analyze_tensor(
     const RCRE_Tensor* tensor,
     float threshold
 );
@@ -219,7 +219,7 @@ RCRE_NODISCARD RCRE_SparsityStats rcre_sparse_analyze_tensor(
  * @param filepath Destination binary file path.
  * @return RCRE_OK on success, RCRE_ERR_IO on failure.
  */
-RCRE_NODISCARD int rcre_sparse_bcsr4_save(
+RCRE_API RCRE_NODISCARD int rcre_sparse_bcsr4_save(
     const RCRE_BCSR4Matrix* bcsr,
     const char* filepath
 );
@@ -231,7 +231,7 @@ RCRE_NODISCARD int rcre_sparse_bcsr4_save(
  * @param out_bcsr Pointer to receive loaded matrix.
  * @return RCRE_OK on success, RCRE_ERR_IO or RCRE_ERR_OUT_OF_MEMORY on failure.
  */
-RCRE_NODISCARD int rcre_sparse_bcsr4_load(
+RCRE_API RCRE_NODISCARD int rcre_sparse_bcsr4_load(
     const char* filepath,
     RCRE_Arena* arena,
     RCRE_BCSR4Matrix* out_bcsr

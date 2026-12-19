@@ -7,7 +7,8 @@
  */
 
 #include "rcre_autograd.h"
-#include "rcre_rng.h"
+#include "rcre_io.h"
+#include "rng_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

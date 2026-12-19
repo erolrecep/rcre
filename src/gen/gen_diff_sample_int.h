@@ -18,7 +18,7 @@
 #define RCRE_GEN_DIFF_SAMPLE_INT_H
 
 #include "rcre_gen.h"
-#include "rcre_rng.h"
+#include "rng_internal.h"
 #include <math.h>
 
 typedef RCRE_Tensor* (*gen_diff_fwd_fn)(const void* model, RCRE_TensorTape* tape,
