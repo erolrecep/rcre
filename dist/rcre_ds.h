@@ -7,9 +7,13 @@
 /**
  * @file rcre.h
  * @brief RCRE: Recep's Code Run Everywhere - Unified C23 CV & ML Engine
- * @version 1.0.0
- * 
+ *
  * Strict ISO C23 compliant, zero external dependencies.
+ *
+ * The library and ABI versions are defined solely by the RCRE_VERSION_* and
+ * RCRE_ABI_VERSION macros below (single source of truth). This comment
+ * intentionally does not repeat a version number so the two can never drift
+ * apart again.
  */
 
 #ifndef RCRE_H
@@ -5306,7 +5310,7 @@ static inline float rcre_rand_f32(uint64_t* state) {
 #define EM_MIN_SLAB_ROWS     64               /* don't split chunks below this     */
 #define EM_MAX_EPOCHS        16               /* fixed recipe array                 */
 #define EM_MAX_T             16.0f            /* nepochs cap (16 whole passes)      */
-#define EM_MAX_N             ((size_t)1 << 32)/* uint32 permutation cap             */
+#define EM_MAX_N             ((uint64_t)1ULL << 32)/* uint32 permutation cap          */
 
 /* ========================================================================= */
 /* State                                                                     */

@@ -58,6 +58,10 @@ jobs:
           make -C "${{ steps.locate.outputs.rcre_dir }}" clean
           make -C "${{ steps.locate.outputs.rcre_dir }}" -j"$NPROC" all
 
+      - name: Run Test-Wiring Audit
+        run: |
+          make -C "${{ steps.locate.outputs.rcre_dir }}" audit-tests
+
       - name: Run Unit Tests
         run: |
           NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4)

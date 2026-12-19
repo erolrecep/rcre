@@ -37,6 +37,15 @@ else
     AVX2_FLAGS ?=
 endif
 
+# Objective-C flag for the camera/GUI backend translation units (the .m files
+# are macOS-only). Kept as a variable so the sanitizer loop below can reuse it
+# instead of repeating a platform ifeq at every call site.
+ifeq ($(UNAME_S),Darwin)
+    CAM_ARC_FLAG = -fobjc-arc
+else
+    CAM_ARC_FLAG =
+endif
+
 # --- Zarr v3 zstd codec (H5): auto-detect libzstd (infra-immune) ----------
 # When zstd.h is found (probe: system include paths + both Homebrew
 # prefixes + user ZSTD_CFLAGS), src/core/zarr_zstd.c is compiled with
@@ -49,12 +58,18 @@ HAVE_ZSTD := $(shell $(CC) -E -x c /dev/null -include zstd.h \
     >/dev/null 2>&1 && echo 1)
 ifeq ($(HAVE_ZSTD),1)
     ZSTD_SRC = src/core/zarr_zstd.c
+    ZSTD_OBJ = src/core/zarr_zstd.o
     ZSTD_CFLAGS += -I/opt/homebrew/include -I/usr/local/include
-    # The bridge object is linked EXPLICITLY (not left to archive
-    # extraction): its only outward action is a C constructor that
+    # The bridge object is linked EXPLICITLY BEFORE $(LIB) (not left to
+    # archive extraction): its only outward action is a C constructor that
     # installs the ensure hook, so no other object references a symbol
-    # defined in it and the linker would never pull it from librcre.a.
-    ZSTD_LDFLAGS = src/core/zarr_zstd.o -L/opt/homebrew/lib -L/usr/local/lib -lzstd
+    # defined in it. Placing $(ZSTD_OBJ) before $(LIB) and $(ZSTD_LIBS)
+    # after $(LIB) resolves symbols in a single pass on GNU ld.bfd without
+    # repeating $(LIB) (zero duplicate-library warnings on macOS ld64).
+    ZSTD_LIBS = -L/opt/homebrew/lib -L/usr/local/lib -lzstd
+else
+    ZSTD_OBJ =
+    ZSTD_LIBS =
 endif
 
 # ---------------------------------------------------------------------------
@@ -73,12 +88,12 @@ HAVE_CUDA := $(shell test -n "$(NVCC_PATH)" && "$(NVCC_PATH)" --version >/dev/nu
 ifeq ($(HAVE_CUDA),1)
     GPU_CUDA_OBJS = src/extras/gpu_cuda.o src/extras/gpu_kernels.o
     CUDA_CFLAGS = -I$(CUDA_HOME)/include
-    CUDA_LDFLAGS = $(GPU_CUDA_OBJS) -L$(CUDA_HOME)/lib64 -lcudart -lstdc++
+    CUDA_LIBS = -L$(CUDA_HOME)/lib64 -lcudart -lstdc++
     NVCC = $(NVCC_PATH)
     NVCC_FLAGS = -O3 -std=c++17 -arch=$(CUDA_ARCH) -Xcompiler -fPIC
 else
     GPU_CUDA_OBJS =
-    CUDA_LDFLAGS =
+    CUDA_LIBS =
 endif
 
 # ---------------------------------------------------------------------------
@@ -210,8 +225,12 @@ TSAN_LIB = lib/librcre_tsan.a
 # targets, which validate the no-zstd no-op hook path).
 ifeq ($(HAVE_ZSTD),1)
 ZARR_ASAN_LD := -L/opt/homebrew/lib -L/usr/local/lib -lzstd
+ZARR_ASAN_SRC := src/core/zarr_zstd.c
+ZARR_ASAN_DEF := -DRCRE_WITH_ZSTD
 else
 ZARR_ASAN_LD :=
+ZARR_ASAN_SRC :=
+ZARR_ASAN_DEF :=
 endif
 
 # The zstd codec TU gets RCRE_WITH_ZSTD only for its own object (the rest of
@@ -225,7 +244,18 @@ LIB = lib/librcre.a
 DYLIB = lib/librcre.dylib
 AMALGAMATED_HEADER = dist/rcre.h
 
-TESTS = test_arena test_slice test_str test_nlp test_tensor_strides test_adapt_spec test_threadpool test_cv_filters test_fft test_nn test_ml_linear test_hal test_cluster test_emeans test_gbdt test_hnsw test_cam test_amalgamated test_autograd_scalar test_autograd_tensor test_nn_train test_gen test_merger_report test_transformer_nn test_transformer_kv_cache test_transformer_bpe test_transformer_merge test_cv_geom test_cv_features test_cv_homography test_cv_optical_flow test_profiler test_sparse test_io test_df test_stat test_metric test_sota test_linalg test_rng test_fft_f64 test_direct test_h4 test_zarr test_pde test_nbody test_mcmc test_stream test_h8 test_h9 test_gpu
+# ---------------------------------------------------------------------------
+# Test discovery (single source of truth)
+# ---------------------------------------------------------------------------
+# Every tests/test_*.c is auto-wired into the unit & sanitizer gates, so a new
+# test file can never sit un-built or un-run again. Tests that need a
+# non-standard build — extra non-library sources, an external toolchain
+# (mpicc), or a Python fixture — are listed in TESTS_SPECIAL and built by
+# their own dedicated target instead; they are excluded from the generic loop
+# so their special flags are never lost.
+TESTS_SPECIAL := test_http test_mpi2 test_zarr_conformance test_flux test_flux_lora
+TESTS := $(basename $(notdir $(wildcard tests/test_*.c)))
+TESTS := $(filter-out $(TESTS_SPECIAL),$(TESTS))
 TEST_BINS = $(addprefix bin/,$(TESTS))
 SAN_BINS = $(addprefix bin/,$(addsuffix _asan,$(TESTS)))
 
@@ -234,7 +264,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all bench bench_h5 bench_io conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
 
 default: help
 
@@ -257,7 +287,7 @@ $(LIB): $(ALL_OBJS)
 
 $(DYLIB): $(ALL_OBJS)
 	@mkdir -p lib
-	$(CC) -shared $(CFLAGS) $^ $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) -lm -lpthread -o $@
+	$(CC) -shared $(CFLAGS) $^ $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 	@echo "✅ Built $@"
 
 $(OBJS): include/rcre.h include/rcre_str.h include/rcre_nlp.h
@@ -308,11 +338,11 @@ src/extras/%.o: src/extras/%.m
 # cpu backend always; cuda gates run only when the backend is linked in.
 bin/test_gpu: tests/test_gpu.c $(LIB) $(GPU_CUDA_OBJS)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(CUDA_LDFLAGS) $(LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
 
 bin/bench_h6: benchmarks/bench_h6.c $(LIB) $(GPU_CUDA_OBJS)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(CUDA_LDFLAGS) $(LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
 
 bin/test_amalgamated: tests/test_amalgamated.c $(AMALGAMATED_HEADER)
 	@mkdir -p bin
@@ -320,11 +350,11 @@ bin/test_amalgamated: tests/test_amalgamated.c $(AMALGAMATED_HEADER)
 
 bin/test_%: tests/test_%.c $(LIB)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(if $(CAM_LDFLAGS)$(ZSTD_LDFLAGS),$(LIB),) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
 bin/%: examples/%.c $(LIB)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(if $(CAM_LDFLAGS)$(ZSTD_LDFLAGS),$(LIB),) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
 examples: $(EXAMPLE_BINS)
 	@echo "✅ Built all RCRE examples in bin/"
@@ -558,11 +588,11 @@ bin/bench_hal: benchmarks/bench_hal.c $(LIB)
 
 bin/bench_io: benchmarks/bench_io.c $(LIB)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
 bin/bench_roofline: benchmarks/bench_roofline.c $(LIB)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
 bin/bench_linalg: benchmarks/bench_linalg.c $(LIB)
 	@mkdir -p bin
@@ -598,7 +628,7 @@ bench_h4: bin/bench_h4
 
 bin/bench_h5: benchmarks/bench_h5.c $(LIB)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
 bench_h5: bin/bench_h5
 	@bin/bench_h5
@@ -655,7 +685,7 @@ conformance-zarr:
 
 bin/test_zarr_conformance: tests/test_zarr_conformance.c $(LIB)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
 bench_io: bin/bench_io
 	@bin/bench_io
@@ -696,7 +726,7 @@ test-fuzz: $(ASAN_LIB) $(ASAN_GPU_OBJ)
 test-http: $(LIB) $(ASAN_LIB) $(ASAN_GPU_OBJ)
 	@mkdir -p bin
 	@echo "🌐 Running RCRE Extras HTTP/1.1 Reactor Tests (Release + ASan/UBSan)..."
-	$(CC) $(CFLAGS) tests/test_http.c src/extras/http_server.c $(LIB) $(CAM_LDFLAGS) $(ZSTD_LDFLAGS) $(if $(CAM_LDFLAGS)$(ZSTD_LDFLAGS),$(LIB),) -lm -lpthread -o bin/test_http
+	$(CC) $(CFLAGS) tests/test_http.c src/extras/http_server.c $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o bin/test_http
 	@bin/test_http
 	$(CC) $(SANITIZER_FLAGS) tests/test_http.c src/extras/http_server.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_http_asan
 	@bin/test_http_asan
@@ -737,183 +767,72 @@ test-portable: $(AMALGAMATED_HEADER)
 # Verification & Testing Suites
 # =============================================================================
 
+# Run every discovered test binary. The list is derived from the filesystem
+# (see TESTS above), so a new tests/test_*.c is built and run automatically —
+# the build list and the run list can never drift apart again.
 test: $(LIB) $(AMALGAMATED_HEADER) $(TEST_BINS)
 	@echo "🚀 Running RCRE Full Unit Test Suite (Core, Camera & Amalgamated)..."
-	@bin/test_arena
-	@bin/test_slice
-	@bin/test_str
-	@bin/test_nlp
-	@bin/test_tensor_strides
-	@bin/test_adapt_spec
-	@bin/test_threadpool
-	@bin/test_cv_filters
-	@bin/test_fft
-	@bin/test_nn
-	@bin/test_ml_linear
-	@bin/test_hal
-	@bin/test_cluster
-	@bin/test_emeans
-	@bin/test_gbdt
-	@bin/test_hnsw
-	@bin/test_gpu
-	@bin/test_cam
-	@bin/test_amalgamated
-	@bin/test_autograd_scalar
-	@bin/test_autograd_tensor
-	@bin/test_nn_train
-	@bin/test_merger_report
-	@bin/test_transformer_nn
-	@bin/test_transformer_kv_cache
-	@bin/test_transformer_bpe
-	@bin/test_transformer_merge
-	@bin/test_cv_geom
-	@bin/test_cv_features
-	@bin/test_cv_homography
-	@bin/test_cv_optical_flow
-	@bin/test_profiler
-	@bin/test_sparse
-	@bin/test_io
-	@bin/test_df
-	@bin/test_stat
-	@bin/test_metric
-	@bin/test_sota
-	@bin/test_linalg
-	@bin/test_rng
-	@bin/test_fft_f64
-	@bin/test_direct
-	@bin/test_h4
-	@bin/test_zarr
-	@bin/test_pde
-	@bin/test_nbody
-	@bin/test_mcmc
-	@bin/test_stream
-	@bin/test_h8
-	@bin/test_h9
+	@for t in $(TESTS); do \
+	  printf '  ▶ %s\n' "$$t"; \
+	  "bin/$$t" || exit 1; \
+	done
 	@echo "🎉 All RCRE Unit Tests Passed!"
 
 
+# Compile and run every discovered test under ASan/UBSan. The generic link line
+# covers the vast majority; the case below carries the handful of tests that need
+# non-standard translation units (the camera/GUI backends, the zstd codec
+# bridge) or that run without the library at all (the standalone amalgamation
+# check). The test list is derived from the filesystem (see TESTS above), so
+# the sanitizer gate can never drift from the unit gate again.
 test-sanitizers: $(AMALGAMATED_HEADER) $(ASAN_LIB) $(ASAN_GPU_OBJ)
 	@mkdir -p bin
 	@echo "🛡️ Compiling and running tests with AddressSanitizer & UBSan..."
-	$(CC) $(SANITIZER_FLAGS) tests/test_arena.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_arena_asan
-	@bin/test_arena_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_slice.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_slice_asan
-	@bin/test_slice_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_str.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_str_asan
-	@bin/test_str_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_nlp.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nlp_asan
-	@bin/test_nlp_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_tensor_strides.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_tensor_strides_asan
-	@bin/test_tensor_strides_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_adapt_spec.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_adapt_spec_asan
-	@bin/test_adapt_spec_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_threadpool.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_threadpool_asan
-	@bin/test_threadpool_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_cv_filters.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_filters_asan
-	@bin/test_cv_filters_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_fft.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_fft_asan
-	@bin/test_fft_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_nn.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nn_asan
-	@bin/test_nn_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_ml_linear.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_ml_linear_asan
-	@bin/test_ml_linear_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_hal.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_hal_asan
-	@bin/test_hal_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_cluster.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cluster_asan
-	@bin/test_cluster_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_emeans.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_emeans_asan
-	@bin/test_emeans_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_gbdt.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_gbdt_asan
-	@bin/test_gbdt_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_hnsw.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_hnsw_asan
-	@bin/test_hnsw_asan
-ifeq ($(UNAME_S),Darwin)
-	$(CC) $(SANITIZER_FLAGS) tests/test_cam.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) -lm -lpthread -o bin/test_cam_asan
-else
-	$(CC) $(SANITIZER_FLAGS) tests/test_cam.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras $(CAM_LDFLAGS) -lm -lpthread -o bin/test_cam_asan
-endif
-	@bin/test_cam_asan
-	# H6: bridge registry + cpu backend under ASan (cuda backend absent on
-	# this platform; the cpu path exercises alloc/free/h2d/d2h/op dispatch)
-	$(CC) $(SANITIZER_FLAGS) tests/test_gpu.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_gpu_asan
-	@bin/test_gpu_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_amalgamated.c -lm -lpthread -o bin/test_amalgamated_asan
-	@bin/test_amalgamated_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_autograd_scalar.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_autograd_scalar_asan
-	@bin/test_autograd_scalar_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_autograd_tensor.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_autograd_tensor_asan
-	@bin/test_autograd_tensor_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_gen.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_gen_asan
-	@bin/test_gen_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_nn_train.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nn_train_asan
-	@bin/test_nn_train_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_merger_report.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_merger_report_asan
-	@bin/test_merger_report_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_nn.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_nn_asan
-	@bin/test_transformer_nn_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_kv_cache.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_kv_cache_asan
-	@bin/test_transformer_kv_cache_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_bpe.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_bpe_asan
-	@bin/test_transformer_bpe_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_transformer_merge.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_transformer_merge_asan
-	@bin/test_transformer_merge_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_cv_geom.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_geom_asan
-	@bin/test_cv_geom_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_cv_features.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_features_asan
-	@bin/test_cv_features_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_cv_homography.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_homography_asan
-	@bin/test_cv_homography_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_cv_optical_flow.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_cv_optical_flow_asan
-	@bin/test_cv_optical_flow_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_profiler.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_profiler_asan
-	@bin/test_profiler_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_sparse.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_sparse_asan
-	@bin/test_sparse_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_io.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_io_asan
-	@bin/test_io_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_df.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_df_asan
-	@bin/test_df_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_stat.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_stat_asan
-	@bin/test_stat_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_metric.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_metric_asan
-	@bin/test_metric_asan
-ifeq ($(UNAME_S),Darwin)
-	$(CC) $(SANITIZER_FLAGS) tests/test_sota.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras -fobjc-arc $(CAM_LDFLAGS) -lm -lpthread -o bin/test_sota_asan
-else
-	$(CC) $(SANITIZER_FLAGS) tests/test_sota.c $(CAM_SRCS) $(ASAN_LIB) -Isrc/extras $(CAM_LDFLAGS) -lm -lpthread -o bin/test_sota_asan
-endif
-	@bin/test_sota_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_linalg.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_linalg_asan
-	@bin/test_linalg_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_rng.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_rng_asan
-	@bin/test_rng_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_fft_f64.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_fft_f64_asan
-	@bin/test_fft_f64_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_direct.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_direct_asan
-	@bin/test_direct_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_h4.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_h4_asan
-	@bin/test_h4_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_pde.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_pde_asan
-	@bin/test_pde_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_nbody.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_nbody_asan
-	@bin/test_nbody_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_mcmc.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_mcmc_asan
-	@bin/test_mcmc_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_stream.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_stream_asan
-	@bin/test_stream_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_h8.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_h8_asan
-	@bin/test_h8_asan
-	$(CC) $(SANITIZER_FLAGS) tests/test_h9.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_h9_asan
-	@bin/test_h9_asan
-	# zstd codec under ASan: bridge TU is compiled with RCRE_WITH_ZSTD when
-	# libzstd is present and libzstd is linked explicitly.
-ifeq ($(HAVE_ZSTD),1)
-	$(CC) $(SANITIZER_FLAGS) $(ZSTD_CFLAGS) -DRCRE_WITH_ZSTD tests/test_zarr.c src/core/zarr_zstd.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread $(ZARR_ASAN_LD) -o bin/test_zarr_asan
-else
-	$(CC) $(SANITIZER_FLAGS) tests/test_zarr.c $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o bin/test_zarr_asan
-endif
-	@bin/test_zarr_asan
+	@set -e; \
+	for t in $(TESTS); do \
+	  src="tests/$$t.c"; \
+	  bin="bin/$${t}_asan"; \
+	  printf '  ▶ %s_asan\n' "$$t"; \
+	  case "$$t" in \
+	    test_amalgamated) \
+	      $(CC) $(SANITIZER_FLAGS) $$src -lm -lpthread -o $$bin ;; \
+	    test_cam|test_sota) \
+	      $(CC) $(SANITIZER_FLAGS) $$src $(CAM_SRCS) -Isrc/extras $(CAM_ARC_FLAG) $(ASAN_LIB) $(CAM_LDFLAGS) -lm -lpthread -o $$bin ;; \
+	    test_zarr) \
+	      $(CC) $(SANITIZER_FLAGS) $(ZSTD_CFLAGS) $(ZARR_ASAN_DEF) $$src $(ZARR_ASAN_SRC) $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread $(ZARR_ASAN_LD) -o $$bin ;; \
+	    *) \
+	      $(CC) $(SANITIZER_FLAGS) $$src $(ASAN_GPU_OBJ) $(ASAN_LIB) -lm -lpthread -o $$bin ;; \
+	  esac; \
+	  "$$bin"; \
+	done
 	@echo "🎉 Zero Memory Leaks & Zero Undefined Behavior Detected!"
+
+# ---------------------------------------------------------------------------
+# Test-wiring audit (regression guard)
+# ---------------------------------------------------------------------------
+# Two-way consistency check between the test tree and the build wiring:
+#   1. every tests/test_*.c is referenced by TESTS or TESTS_SPECIAL (no test
+#      file can be added and silently left un-built / un-run);
+#   2. every name in TESTS_SPECIAL still has a test file on disk (no stale
+#      exclusion left behind after a test is removed or renamed).
+# The generic TESTS list is derived from the filesystem, so check (1) also
+# guards any future change to the discovery logic.
+audit-tests:
+	@missing=0; \
+	for f in tests/test_*.c; do \
+	  b=$$(basename "$$f" .c); \
+	  case " $(TESTS) $(TESTS_SPECIAL) " in \
+	    *" $$b "*) ;; \
+	    *) echo "  ✗ NOT WIRED: $$f (add it to TESTS or TESTS_SPECIAL)"; missing=1 ;; \
+	  esac; \
+	done; \
+	for s in $(TESTS_SPECIAL); do \
+	  if [ ! -f "tests/$$s.c" ]; then \
+	    echo "  ✗ STALE: TESTS_SPECIAL references tests/$$s.c but it does not exist"; missing=1; \
+	  fi; \
+	done; \
+	if [ $$missing -ne 0 ]; then exit 1; fi
+	@echo "✅ Test-wiring audit: $(words $(TESTS)) generic + $(words $(TESTS_SPECIAL)) special tests, all wired"
 
 test-parity: $(DYLIB)
 	@echo "🐍 Running Python Parity Tests against OpenCV & Scikit-Learn..."
@@ -921,10 +840,10 @@ test-parity: $(DYLIB)
 	@echo "🐍 Running Python FFI Bindings Test..."
 	uv run --with numpy python tests/test_python_bindings.py
 
-test-all: test test-sanitizers test-parity
+test-all: audit-tests test test-sanitizers test-parity
 	@echo ""
 	@echo "=================================================================="
-	@echo "🎉 ALL VERIFICATION LAYERS (Units, Sanitizers, Parity) PASSED!  "
+	@echo "🎉 ALL VERIFICATION LAYERS (Wiring, Units, Sanitizers, Parity) PASSED!"
 	@echo "=================================================================="
 
 clean:
@@ -998,7 +917,8 @@ help:
 	@echo "  make clean              Remove all build artifacts and libraries"
 	@echo ""
 	@echo "Verification & Quality Gates:"
-	@echo "  make test               Run full 27-test unit test suite"
+	@echo "  make test               Run full unit test suite (all discovered tests)"
+	@echo "  make audit-tests        Verify every tests/test_*.c is wired into a gate"
 	@echo "  make test-portable      Verify amalgamated dist/rcre.h standalone portability"
 	@echo "  make test-sanitizers    Run AddressSanitizer & UndefinedBehaviorSanitizer"
 	@echo "  make test-parity        Run Python OpenCV/Scikit-Learn parity tests"

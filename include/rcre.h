@@ -1,9 +1,13 @@
 /**
  * @file rcre.h
  * @brief RCRE: Recep's Code Run Everywhere - Unified C23 CV & ML Engine
- * @version 1.0.0
- * 
+ *
  * Strict ISO C23 compliant, zero external dependencies.
+ *
+ * The library and ABI versions are defined solely by the RCRE_VERSION_* and
+ * RCRE_ABI_VERSION macros below (single source of truth). This comment
+ * intentionally does not repeat a version number so the two can never drift
+ * apart again.
  */
 
 #ifndef RCRE_H
