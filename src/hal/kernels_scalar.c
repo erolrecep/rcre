@@ -325,6 +325,96 @@ void rcre_scalar_gemm_f64(size_t M, size_t N, size_t K, double alpha,
     }
 }
 
+void rcre_scalar_gemm_f32_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, float alpha,
+                             const float* A, size_t lda,
+                             const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc,
+                             RCRE_Arena* scratch) {
+    (void)scratch;
+    if (M == 0 || N == 0) return;
+    if (!transA && !transB) {
+        rcre_scalar_gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+        return;
+    }
+
+    if (beta == 0.0f) {
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                C[i * ldc + j] = 0.0f;
+    } else if (beta != 1.0f) {
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                C[i * ldc + j] *= beta;
+    }
+    if (alpha == 0.0f || K == 0) return;
+
+    const size_t MB = 64, NB = 64, KB = 64;
+    for (size_t ii = 0; ii < M; ii += MB) {
+        size_t i_end = (ii + MB < M) ? ii + MB : M;
+        for (size_t kk = 0; kk < K; kk += KB) {
+            size_t k_end = (kk + KB < K) ? kk + KB : K;
+            for (size_t jj = 0; jj < N; jj += NB) {
+                size_t j_end = (jj + NB < N) ? jj + NB : N;
+                for (size_t i = ii; i < i_end; ++i) {
+                    for (size_t k = kk; k < k_end; ++k) {
+                        float a_val = alpha * (transA ? A[k * lda + i] : A[i * lda + k]);
+                        for (size_t j = jj; j < j_end; ++j) {
+                            float b_val = transB ? B[j * ldb + k] : B[k * ldb + j];
+                            C[i * ldc + j] += a_val * b_val;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void rcre_scalar_gemm_f64_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, double alpha,
+                             const double* A, size_t lda,
+                             const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc,
+                             RCRE_Arena* scratch) {
+    (void)scratch;
+    if (M == 0 || N == 0) return;
+    if (!transA && !transB) {
+        rcre_scalar_gemm_f64(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+        return;
+    }
+
+    if (beta == 0.0) {
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                C[i * ldc + j] = 0.0;
+    } else if (beta != 1.0) {
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                C[i * ldc + j] *= beta;
+    }
+    if (alpha == 0.0 || K == 0) return;
+
+    const size_t MB = 128, NB = 128, KB = 128;
+    for (size_t ii = 0; ii < M; ii += MB) {
+        size_t i_end = (ii + MB < M) ? ii + MB : M;
+        for (size_t kk = 0; kk < K; kk += KB) {
+            size_t k_end = (kk + KB < K) ? kk + KB : K;
+            for (size_t jj = 0; jj < N; jj += NB) {
+                size_t j_end = (jj + NB < N) ? jj + NB : N;
+                for (size_t i = ii; i < i_end; ++i) {
+                    for (size_t k = kk; k < k_end; ++k) {
+                        double a_val = alpha * (transA ? A[k * lda + i] : A[i * lda + k]);
+                        for (size_t j = jj; j < j_end; ++j) {
+                            double b_val = transB ? B[j * ldb + k] : B[k * ldb + j];
+                            C[i * ldc + j] += a_val * b_val;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* ========================================================================= */
 /* STR-REQ-05: Scalar Reference String & UTF-8 Micro-Kernels                 */
 /* ========================================================================= */

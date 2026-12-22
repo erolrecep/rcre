@@ -51,13 +51,11 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
     else { free(w_f32); return RCRE_ERR_INVALID_ARG; }
 
     rcre_hal_init();
-    for (size_t m = 0; m < M; ++m) {
-        const float* xm = X + m * K;
-        float* ym = Y + m * N;
-        for (size_t n = 0; n < N; ++n) {
-            float acc = rcre_hal.dot_f32(xm, w_f32 + n * K, K);
-            if (bias) acc += bias[n];
-            ym[n] = acc;
+    rcre_linalg_gemm_f32_ex(false, true, M, N, K, 1.0f, X, K, w_f32, K, 0.0f, Y, N, nullptr);
+    if (bias) {
+        for (size_t m = 0; m < M; ++m) {
+            float* ym = Y + m * N;
+            for (size_t n = 0; n < N; ++n) ym[n] += bias[n];
         }
     }
     free(w_f32);
@@ -71,7 +69,16 @@ RCRE_NODISCARD int rcre_gpu_gemm_nt_f32(
     const float* bias,
     float* C
 ) {
-    return rcre_gpu_linear_quant(M, N, K, A, B, RCRE_GGML_TYPE_F32, bias, C);
+    if (!A || !B || !C || M == 0 || N == 0 || K == 0) return RCRE_ERR_INVALID_ARG;
+    rcre_hal_init();
+    rcre_linalg_gemm_f32_ex(false, true, M, N, K, 1.0f, A, K, B, K, 0.0f, C, N, nullptr);
+    if (bias) {
+        for (size_t m = 0; m < M; ++m) {
+            float* cm = C + m * N;
+            for (size_t n = 0; n < N; ++n) cm[n] += bias[n];
+        }
+    }
+    return RCRE_OK;
 }
 
 RCRE_NODISCARD int rcre_gpu_flash_attention(
@@ -120,13 +127,8 @@ RCRE_NODISCARD int rcre_gpu_gemm_tn_f32(
     float alpha, const float* A, const float* B, float beta, float* C)
 {
     if (!A || !B || !C || M == 0 || N == 0 || K == 0) return RCRE_ERR_INVALID_ARG;
-    for (size_t i = 0; i < M; ++i) {
-        for (size_t j = 0; j < N; ++j) {
-            double acc = 0.0;
-            for (size_t k = 0; k < K; ++k) acc += (double)A[k * M + i] * (double)B[k * N + j];
-            C[i * N + j] = alpha * (float)acc + (beta != 0.0f ? beta * C[i * N + j] : 0.0f);
-        }
-    }
+    rcre_hal_init();
+    rcre_linalg_gemm_f32_ex(true, false, M, N, K, alpha, A, M, B, N, beta, C, N, nullptr);
     return RCRE_OK;
 }
 

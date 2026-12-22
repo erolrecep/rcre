@@ -4,7 +4,9 @@
  */
 
 #include "rcre.h"
+#include "hal_internal.h"
 #include "test_framework.h"
+#include <math.h>
 
 #define EPSILON 1e-4f
 
@@ -235,12 +237,225 @@ static void test_hal_concurrent_init_and_dispatch(void) {
     rcre_threadpool_destroy(pool);
 }
 
+static void test_hal_gemm_f32_ex_and_edge_cases(void) {
+    struct { size_t M, N, K; } shapes[] = {
+        {1, 1, 1}, {3, 5, 7}, {7, 11, 13}, {8, 12, 16}, {9, 13, 17},
+        {37, 43, 29}, {65, 73, 131}, {129, 97, 65},
+    };
+    RCRE_Arena* big_arena = rcre_arena_create(2 * 1024 * 1024);
+    RCRE_Arena* tiny_arena = rcre_arena_create(128);
+    ASSERT_NOT_NULL(big_arena);
+    ASSERT_NOT_NULL(tiny_arena);
+
+    for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); ++s) {
+        size_t M = shapes[s].M, N = shapes[s].N, K = shapes[s].K;
+        for (int transA = 0; transA < 2; ++transA) {
+            for (int transB = 0; transB < 2; ++transB) {
+                size_t a_rows = transA ? K : M, a_cols = transA ? M : K;
+                size_t b_rows = transB ? N : K, b_cols = transB ? K : N;
+                size_t lda = a_cols + 3, ldb = b_cols + 2, ldc = N + 5;
+                float* A = (float*)malloc(a_rows * lda * sizeof(float));
+                float* B = (float*)malloc(b_rows * ldb * sizeof(float));
+                float* C0 = (float*)malloc(M * ldc * sizeof(float));
+                float* C_ref = (float*)malloc(M * ldc * sizeof(float));
+                float* C_stk = (float*)malloc(M * ldc * sizeof(float));
+                float* C_arn = (float*)malloc(M * ldc * sizeof(float));
+                float* C_tny = (float*)malloc(M * ldc * sizeof(float));
+                ASSERT_TRUE(A && B && C0 && C_ref && C_stk && C_arn && C_tny);
+
+                for (size_t i = 0; i < a_rows * lda; ++i) A[i] = (float)((int)(i % 19) - 9) * 0.1f;
+                for (size_t i = 0; i < b_rows * ldb; ++i) B[i] = (float)((int)(i % 17) - 8) * 0.1f;
+                for (size_t i = 0; i < M * ldc; ++i) C0[i] = (float)((int)(i % 11) - 5) * 0.2f;
+
+                /* General alpha/beta */
+                float alpha = -1.5f, beta = 0.5f;
+                memcpy(C_ref, C0, M * ldc * sizeof(float));
+                memcpy(C_stk, C0, M * ldc * sizeof(float));
+                memcpy(C_arn, C0, M * ldc * sizeof(float));
+                memcpy(C_tny, C0, M * ldc * sizeof(float));
+
+                size_t off_before = big_arena->offset;
+                rcre_scalar_gemm_f32_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_ref, ldc, nullptr);
+                rcre_linalg_gemm_f32_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_stk, ldc, nullptr);
+                rcre_linalg_gemm_f32_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_arn, ldc, big_arena);
+                rcre_linalg_gemm_f32_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_tny, ldc, tiny_arena);
+                ASSERT_UINT_EQ(off_before, big_arena->offset);
+
+                float tol = 1e-3f * (float)(K > 16 ? (double)K / 16.0 : 1.0);
+                for (size_t i = 0; i < M; ++i) {
+                    for (size_t j = 0; j < N; ++j) {
+                        size_t idx = i * ldc + j;
+                        ASSERT_TRUE(fabsf(C_stk[idx] - C_ref[idx]) <= tol);
+                        ASSERT_TRUE(fabsf(C_arn[idx] - C_ref[idx]) <= tol);
+                        ASSERT_TRUE(fabsf(C_tny[idx] - C_ref[idx]) <= tol);
+                    }
+                }
+
+                /* NaN-safe beta == 0 */
+                for (size_t i = 0; i < M * ldc; ++i) C_stk[i] = NAN;
+                rcre_linalg_gemm_f32_ex(transA != 0, transB != 0, M, N, K, 1.0f, A, lda, B, ldb, 0.0f, C_stk, ldc, nullptr);
+                for (size_t i = 0; i < M; ++i) {
+                    for (size_t j = 0; j < N; ++j) {
+                        ASSERT_TRUE(!isnan(C_stk[i * ldc + j]));
+                    }
+                }
+
+                /* alpha == 0 */
+                memcpy(C_stk, C0, M * ldc * sizeof(float));
+                rcre_linalg_gemm_f32_ex(transA != 0, transB != 0, M, N, K, 0.0f, A, lda, B, ldb, 0.5f, C_stk, ldc, nullptr);
+                for (size_t i = 0; i < M; ++i)
+                    for (size_t j = 0; j < N; ++j)
+                        ASSERT_TRUE(C_stk[i * ldc + j] == C0[i * ldc + j] * 0.5f);
+
+                /* K == 0 */
+                memcpy(C_stk, C0, M * ldc * sizeof(float));
+                rcre_linalg_gemm_f32_ex(transA != 0, transB != 0, M, N, 0, 2.0f, A, lda, B, ldb, 0.0f, C_stk, ldc, nullptr);
+                for (size_t i = 0; i < M; ++i)
+                    for (size_t j = 0; j < N; ++j)
+                        ASSERT_TRUE(C_stk[i * ldc + j] == 0.0f);
+
+                free(A); free(B); free(C0); free(C_ref); free(C_stk); free(C_arn); free(C_tny);
+            }
+        }
+    }
+
+    /* Bitwise run-to-run determinism check */
+    {
+        const size_t M = 73, N = 85, K = 69;
+        float* A = (float*)malloc(M * K * sizeof(float));
+        float* B = (float*)malloc(K * N * sizeof(float));
+        float* C1 = (float*)malloc(M * N * sizeof(float));
+        float* C2 = (float*)malloc(M * N * sizeof(float));
+        for (size_t i = 0; i < M * K; ++i) A[i] = (float)((int)(i % 23) - 11) * 0.05f;
+        for (size_t i = 0; i < K * N; ++i) B[i] = (float)((int)(i % 29) - 14) * 0.05f;
+        rcre_hal.gemm_f32(M, N, K, 1.0f, A, K, B, N, 0.0f, C1, N);
+        rcre_hal.gemm_f32(M, N, K, 1.0f, A, K, B, N, 0.0f, C2, N);
+        ASSERT_MEM_EQ(C1, C2, M * N * sizeof(float));
+        free(A); free(B); free(C1); free(C2);
+    }
+
+    rcre_arena_destroy(big_arena);
+    rcre_arena_destroy(tiny_arena);
+}
+
+static void test_hal_gemm_i8_and_bf16(void) {
+    const size_t sizes[] = {1, 2, 3, 7, 8, 9, 15, 16, 17, 33, 64, 71};
+    const size_t ns = sizeof(sizes) / sizeof(sizes[0]);
+
+    for (size_t s = 0; s < ns; ++s) {
+        size_t M = sizes[s];
+        size_t N = sizes[(s + 3) % ns];
+        size_t K = sizes[(s + 5) % ns];
+        size_t lda = K + 3, ldb = N + 2, ldc = N + 4;
+
+        /* INT8 exact int32 parity (including full -128..127 extremes) */
+        int8_t* A8 = (int8_t*)malloc(M * lda);
+        int8_t* B8 = (int8_t*)malloc(K * ldb);
+        int32_t* C8 = (int32_t*)malloc(M * ldc * sizeof(int32_t));
+        int32_t* C8_ref = (int32_t*)malloc(M * ldc * sizeof(int32_t));
+        ASSERT_TRUE(A8 && B8 && C8 && C8_ref);
+        for (size_t i = 0; i < M * lda; ++i) A8[i] = (int8_t)((int)(i * 37) % 256 - 128);
+        for (size_t i = 0; i < K * ldb; ++i) B8[i] = (int8_t)((int)(i * 53) % 256 - 128);
+        memset(C8, 0x5A, M * ldc * sizeof(int32_t));
+        memset(C8_ref, 0xA5, M * ldc * sizeof(int32_t));
+        rcre_hal.gemm_i8(M, N, K, A8, lda, B8, ldb, C8, ldc);
+        rcre_scalar_gemm_i8(M, N, K, A8, lda, B8, ldb, C8_ref, ldc);
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                ASSERT_INT_EQ(C8_ref[i * ldc + j], C8[i * ldc + j]);
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        rcre_neon_gemm_i8(M, N, K, A8, lda, B8, ldb, C8, ldc);
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                ASSERT_INT_EQ(C8_ref[i * ldc + j], C8[i * ldc + j]);
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+        if (rcre_cpu_get_features() & RCRE_CPU_FEAT_ARM_DOTPROD) {
+            rcre_neon_gemm_i8_sdot(M, N, K, A8, lda, B8, ldb, C8, ldc);
+            for (size_t i = 0; i < M; ++i)
+                for (size_t j = 0; j < N; ++j)
+                    ASSERT_INT_EQ(C8_ref[i * ldc + j], C8[i * ldc + j]);
+        }
+#endif
+#endif
+        free(A8); free(B8); free(C8); free(C8_ref);
+
+        /* BF16 parity against scalar (beta=0 NaN-safe + beta=-0.5) */
+        uint16_t* Abf = (uint16_t*)malloc(M * lda * sizeof(uint16_t));
+        uint16_t* Bbf = (uint16_t*)malloc(K * ldb * sizeof(uint16_t));
+        float* fA = (float*)malloc(M * lda * sizeof(float));
+        float* fB = (float*)malloc(K * ldb * sizeof(float));
+        float* Cbf = (float*)malloc(M * ldc * sizeof(float));
+        float* Cbf_ref = (float*)malloc(M * ldc * sizeof(float));
+        ASSERT_TRUE(Abf && Bbf && fA && fB && Cbf && Cbf_ref);
+        for (size_t i = 0; i < M * lda; ++i) fA[i] = (float)((int)(i % 13) - 6) * 0.25f;
+        for (size_t i = 0; i < K * ldb; ++i) fB[i] = (float)((int)(i % 11) - 5) * 0.25f;
+        rcre_f32_to_bf16(fA, Abf, M * lda);
+        rcre_f32_to_bf16(fB, Bbf, K * ldb);
+
+        /* beta = 0 with NaN-filled C */
+        for (size_t i = 0; i < M * ldc; ++i) Cbf[i] = NAN;
+        for (size_t i = 0; i < M * ldc; ++i) Cbf_ref[i] = 0.0f;
+        rcre_hal.gemm_bf16(M, N, K, 1.5f, Abf, lda, Bbf, ldb, 0.0f, Cbf, ldc);
+        rcre_scalar_gemm_bf16(M, N, K, 1.5f, Abf, lda, Bbf, ldb, 0.0f, Cbf_ref, ldc);
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                float ref = Cbf_ref[i * ldc + j];
+                float got = Cbf[i * ldc + j];
+                ASSERT_TRUE(!isnan(got));
+                ASSERT_TRUE(fabsf(got - ref) <= 1e-4f * (fabsf(ref) + 1.0f));
+            }
+        }
+
+        /* beta = -0.5 */
+        for (size_t i = 0; i < M * ldc; ++i) Cbf[i] = Cbf_ref[i] = (float)((int)(i % 9) - 4) * 0.5f;
+        rcre_hal.gemm_bf16(M, N, K, 1.5f, Abf, lda, Bbf, ldb, -0.5f, Cbf, ldc);
+        rcre_scalar_gemm_bf16(M, N, K, 1.5f, Abf, lda, Bbf, ldb, -0.5f, Cbf_ref, ldc);
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                float ref = Cbf_ref[i * ldc + j];
+                float got = Cbf[i * ldc + j];
+                ASSERT_TRUE(fabsf(got - ref) <= 1e-4f * (fabsf(ref) + 1.0f));
+            }
+        }
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+        /* Explicitly test BFMMLA kernel even on Apple Silicon (where widen+8x12 is dispatched) */
+        if (rcre_cpu_get_features() & RCRE_CPU_FEAT_ARM_BF16) {
+            for (size_t i = 0; i < M * ldc; ++i) Cbf[i] = NAN;
+            rcre_neon_gemm_bf16_bfmmla(M, N, K, 1.5f, Abf, lda, Bbf, ldb, 0.0f, Cbf, ldc);
+            rcre_scalar_gemm_bf16(M, N, K, 1.5f, Abf, lda, Bbf, ldb, 0.0f, Cbf_ref, ldc);
+            for (size_t i = 0; i < M; ++i) {
+                for (size_t j = 0; j < N; ++j) {
+                    float ref = Cbf_ref[i * ldc + j];
+                    float got = Cbf[i * ldc + j];
+                    ASSERT_TRUE(!isnan(got));
+                    ASSERT_TRUE(fabsf(got - ref) <= 1e-4f * (fabsf(ref) + 1.0f));
+                }
+            }
+        }
+#endif
+
+        free(Abf); free(Bbf); free(fA); free(fB); free(Cbf); free(Cbf_ref);
+    }
+
+    /* Check runtime ARM64 feature flags on Apple Silicon */
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    uint32_t feats = rcre_cpu_get_features();
+    ASSERT_TRUE(feats & RCRE_CPU_FEAT_NEON);
+    ASSERT_TRUE(feats & RCRE_CPU_FEAT_ARM_DOTPROD);
+    ASSERT_TRUE(feats & RCRE_CPU_FEAT_ARM_BF16);
+    ASSERT_TRUE(feats & RCRE_CPU_FEAT_ARM_I8MM);
+#endif
+}
+
 int main(void) {
     test_suite_begin("RCRE Hardware Abstraction Layer & SIMD (HAL-REQ-01 to 04)");
     TEST_RUN(test_cpu_probe_and_backend);
     TEST_RUN(test_hal_dot_f32);
     TEST_RUN(test_hal_axpy_f32);
     TEST_RUN(test_hal_gemm_f32);
+    TEST_RUN(test_hal_gemm_f32_ex_and_edge_cases);
+    TEST_RUN(test_hal_gemm_i8_and_bf16);
     TEST_RUN(test_hal_rgb_to_gray_u8);
     TEST_RUN(test_hal_simd_byte_scanners);
     TEST_RUN(test_cpu_topology_and_pressure);

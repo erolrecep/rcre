@@ -1244,7 +1244,10 @@ typedef enum {
     RCRE_CPU_FEAT_AVX512F     = (1 << 4),
     RCRE_CPU_FEAT_WASM_SIMD   = (1 << 5),
     RCRE_CPU_FEAT_ARM_SVE2    = (1 << 6),
-    RCRE_CPU_FEAT_ARM_DOTPROD = (1 << 7)
+    RCRE_CPU_FEAT_ARM_DOTPROD = (1 << 7),
+    RCRE_CPU_FEAT_ARM_BF16    = (1 << 8),
+    RCRE_CPU_FEAT_ARM_I8MM    = (1 << 9),
+    RCRE_CPU_FEAT_AVX512_BF16 = (1 << 10)
 } RCRE_CpuFeatures;
 
 typedef void (*rcre_gemm_fn)(size_t M, size_t N, size_t K, float alpha, 
@@ -1275,12 +1278,24 @@ typedef void (*rcre_axpy_fn)(size_t n, float alpha, const float* x, float* y);
 /* ---- H0 (2.1.0): 64-bit doubles + the HPC op matrix ---------------------
  * F64 is the scientific substrate: every algorithm that needs double
  * precision calls the dispatched f64 op and transparently gets scalar /
- * NEON (4-wide) / AVX2 (4-wide) / AVX-512 (8-wide) on the host. f32 gets
+ * NEON (2-wide) / AVX2 (4-wide) / AVX-512 (8-wide) on the host. f32 gets
  * the same gemv/scale/sum cells so the op matrix is complete. */
 typedef void (*rcre_gemm_f64_fn)(size_t M, size_t N, size_t K, double alpha,
                                  const double* A, size_t lda,
                                  const double* B, size_t ldb,
                                  double beta, double* C, size_t ldc);
+typedef void (*rcre_gemm_f32_ex_fn)(bool transA, bool transB,
+                                    size_t M, size_t N, size_t K, float alpha,
+                                    const float* A, size_t lda,
+                                    const float* B, size_t ldb,
+                                    float beta, float* C, size_t ldc,
+                                    RCRE_Arena* scratch);
+typedef void (*rcre_gemm_f64_ex_fn)(bool transA, bool transB,
+                                    size_t M, size_t N, size_t K, double alpha,
+                                    const double* A, size_t lda,
+                                    const double* B, size_t ldb,
+                                    double beta, double* C, size_t ldc,
+                                    RCRE_Arena* scratch);
 typedef double (*rcre_dot_f64_fn)(const double* x, const double* y, size_t n);
 typedef void (*rcre_axpy_f64_fn)(size_t n, double alpha, const double* x, double* y);
 typedef void (*rcre_gemv_f64_fn)(size_t M, size_t N, double alpha,
@@ -1339,6 +1354,9 @@ typedef struct RCRE_HalDispatch {
     rcre_find_substr_fn    find_substr;
     rcre_ascii_case_fn     ascii_to_lower;
     rcre_ascii_case_fn     ascii_to_upper;
+    /* BLIS-style packed & transposed GEMM extensions (ABI-appended) */
+    rcre_gemm_f32_ex_fn    gemm_f32_ex;
+    rcre_gemm_f64_ex_fn    gemm_f64_ex;
 } RCRE_HalDispatch;
 
 extern RCRE_HalDispatch rcre_hal;
@@ -1453,6 +1471,25 @@ void rcre_linalg_gemm_f64(size_t M, size_t N, size_t K, double alpha,
 void rcre_linalg_gemm_blocked_f64(size_t M, size_t N, size_t K, double alpha,
                                   const double* A, size_t lda, const double* B, size_t ldb,
                                   double beta, double* C, size_t ldc);
+/**
+ * @brief Transposed & arena-scratch-capable BLIS-style GEMM, f32.
+ *
+ * Computes C = alpha * op(A) * op(B) + beta * C (row-major).
+ * When scratch is non-NULL, uses L2-sized panels from the caller's arena
+ * (restored via rcre_arena_temp_end before returning). When scratch is NULL
+ * or insufficient, falls back transparently to bounded stack scratch (zero malloc).
+ */
+void rcre_linalg_gemm_f32_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, float alpha,
+                             const float* A, size_t lda, const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc, RCRE_Arena* scratch);
+/**
+ * @brief Transposed & arena-scratch-capable BLIS-style GEMM, f64.
+ */
+void rcre_linalg_gemm_f64_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, double alpha,
+                             const double* A, size_t lda, const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc, RCRE_Arena* scratch);
 /** y = alpha*A*x + beta*y, f32 (A is MxN row-major). */
 void rcre_linalg_gemv_f32(size_t M, size_t N, float alpha,
                           const float* A, size_t lda, const float* x,

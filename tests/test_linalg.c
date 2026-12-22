@@ -513,6 +513,73 @@ static void test_trsm_triangular(void) {
     }
 }
 
+static void test_gemm_f64_ex_and_edge_cases(void) {
+    struct { size_t M, N, K; } shapes[] = {
+        {1, 1, 1}, {3, 5, 7}, {7, 11, 13}, {8, 12, 16},
+        {37, 43, 29}, {65, 73, 101}, {100, 68, 70},
+    };
+    RCRE_Arena* big_arena = rcre_arena_create(2 * 1024 * 1024);
+    RCRE_Arena* tiny_arena = rcre_arena_create(128);
+    ASSERT_NOT_NULL(big_arena);
+    ASSERT_NOT_NULL(tiny_arena);
+
+    for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); ++s) {
+        size_t M = shapes[s].M, N = shapes[s].N, K = shapes[s].K;
+        for (int transA = 0; transA < 2; ++transA) {
+            for (int transB = 0; transB < 2; ++transB) {
+                size_t a_rows = transA ? K : M, a_cols = transA ? M : K;
+                size_t b_rows = transB ? N : K, b_cols = transB ? K : N;
+                size_t lda = a_cols + 3, ldb = b_cols + 2, ldc = N + 4;
+                double* A = (double*)malloc(a_rows * lda * sizeof(double));
+                double* B = (double*)malloc(b_rows * ldb * sizeof(double));
+                double* C0 = (double*)malloc(M * ldc * sizeof(double));
+                double* C_ref = (double*)malloc(M * ldc * sizeof(double));
+                double* C_stk = (double*)malloc(M * ldc * sizeof(double));
+                double* C_arn = (double*)malloc(M * ldc * sizeof(double));
+                double* C_tny = (double*)malloc(M * ldc * sizeof(double));
+                ASSERT_TRUE(A && B && C0 && C_ref && C_stk && C_arn && C_tny);
+                fill_rand(A, a_rows * lda, 0x1000 + s * 17 + (size_t)(transA * 2 + transB));
+                fill_rand(B, b_rows * ldb, 0x2000 + s * 17 + (size_t)(transA * 2 + transB));
+                fill_rand(C0, M * ldc, 0x3000 + s * 17 + (size_t)(transA * 2 + transB));
+
+                memcpy(C_ref, C0, M * ldc * sizeof(double));
+                memcpy(C_stk, C0, M * ldc * sizeof(double));
+                memcpy(C_arn, C0, M * ldc * sizeof(double));
+                memcpy(C_tny, C0, M * ldc * sizeof(double));
+                const double alpha = -1.5, beta = 0.5;
+                size_t off_before = big_arena->offset;
+                rcre_scalar_gemm_f64_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_ref, ldc, nullptr);
+                rcre_linalg_gemm_f64_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_stk, ldc, nullptr);
+                rcre_linalg_gemm_f64_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_arn, ldc, big_arena);
+                rcre_linalg_gemm_f64_ex(transA != 0, transB != 0, M, N, K, alpha, A, lda, B, ldb, beta, C_tny, ldc, tiny_arena);
+                ASSERT_UINT_EQ(off_before, big_arena->offset);
+
+                double tol = 1e-12 * (double)(K > 1 ? K : 1);
+                for (size_t i = 0; i < M; ++i) {
+                    for (size_t j = 0; j < N; ++j) {
+                        size_t idx = i * ldc + j;
+                        ASSERT_TRUE(fabs(C_stk[idx] - C_ref[idx]) <= tol);
+                        ASSERT_TRUE(fabs(C_arn[idx] - C_ref[idx]) <= tol);
+                        ASSERT_TRUE(fabs(C_tny[idx] - C_ref[idx]) <= tol);
+                    }
+                }
+
+                /* NaN-safe beta == 0 */
+                for (size_t i = 0; i < M * ldc; ++i) C_stk[i] = NAN;
+                rcre_linalg_gemm_f64_ex(transA != 0, transB != 0, M, N, K, 1.0, A, lda, B, ldb, 0.0, C_stk, ldc, nullptr);
+                for (size_t i = 0; i < M; ++i)
+                    for (size_t j = 0; j < N; ++j)
+                        ASSERT_TRUE(!isnan(C_stk[i * ldc + j]));
+
+                free(A); free(B); free(C0); free(C_ref); free(C_stk); free(C_arn); free(C_tny);
+            }
+        }
+    }
+
+    rcre_arena_destroy(big_arena);
+    rcre_arena_destroy(tiny_arena);
+}
+
 int main(void) {
     test_suite_begin("RCRE HPC Numerical Layer (H0/H2, 2.1.0/2.2.0)");
     TEST_RUN(test_f64_dispatch_available);
@@ -528,6 +595,7 @@ int main(void) {
     TEST_RUN(test_sf_digamma);
     TEST_RUN(test_sf_logsumexp_expit_norm);
     TEST_RUN(test_gemm_blocked_vs_reference);
+    TEST_RUN(test_gemm_f64_ex_and_edge_cases);
     TEST_RUN(test_trsm_triangular);
     return test_suite_report();
 }

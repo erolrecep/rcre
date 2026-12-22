@@ -180,6 +180,19 @@ void rcre_wasm_gemm_f32(size_t M, size_t N, size_t K, float alpha,
     }
 }
 
+void rcre_wasm_gemm_f32_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, float alpha,
+                           const float* A, size_t lda,
+                           const float* B, size_t ldb,
+                           float beta, float* C, size_t ldc,
+                           RCRE_Arena* scratch) {
+    if (!transA && !transB) {
+        rcre_wasm_gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+        return;
+    }
+    rcre_scalar_gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
+}
+
 void rcre_wasm_rgb_to_gray_u8(const uint8_t* rgb, uint8_t* gray, size_t num_pixels) {
     const v128_t r_coeff = wasm_i32x4_splat(9798);
     const v128_t g_coeff = wasm_i32x4_splat(19235);

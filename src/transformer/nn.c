@@ -18,53 +18,7 @@ void rcre_transformer_gemm(
     float beta,
     float *C, size_t ldc
 ) {
-    /* Fast path: Direct HAL dispatch when no transpositions are requested */
-    if (!transA && !transB) {
-        rcre_hal.gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-        return;
-    }
-
-    /* Initialize or scale C */
-    if (beta == 0.0f) {
-        for (size_t i = 0; i < M; ++i) {
-            for (size_t j = 0; j < N; ++j) {
-                C[i * ldc + j] = 0.0f;
-            }
-        }
-    } else if (beta != 1.0f) {
-        for (size_t i = 0; i < M; ++i) {
-            for (size_t j = 0; j < N; ++j) {
-                C[i * ldc + j] *= beta;
-            }
-        }
-    }
-
-    if (alpha == 0.0f) return;
-
-    /* Cache-blocked GEMM: 64x64x64 tiles */
-    const size_t MB = 64;
-    const size_t NB = 64;
-    const size_t KB = 64;
-
-    for (size_t ii = 0; ii < M; ii += MB) {
-        size_t m_end = (ii + MB < M) ? ii + MB : M;
-        for (size_t kk = 0; kk < K; kk += KB) {
-            size_t k_end = (kk + KB < K) ? kk + KB : K;
-            for (size_t jj = 0; jj < N; jj += NB) {
-                size_t j_end = (jj + NB < N) ? jj + NB : N;
-
-                for (size_t i = ii; i < m_end; ++i) {
-                    for (size_t k = kk; k < k_end; ++k) {
-                        float a_val = alpha * (transA ? A[k * lda + i] : A[i * lda + k]);
-                        for (size_t j = jj; j < j_end; ++j) {
-                            float b_val = transB ? B[j * ldb + k] : B[k * ldb + j];
-                            C[i * ldc + j] += a_val * b_val;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    rcre_linalg_gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, nullptr);
 }
 
 /* ========================================================================= */

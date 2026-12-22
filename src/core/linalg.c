@@ -94,34 +94,21 @@ void rcre_linalg_gemm_blocked_f64(size_t M, size_t N, size_t K, double alpha,
                                   const double* A, size_t lda, const double* B, size_t ldb,
                                   double beta, double* C, size_t ldc) {
     if (M == 0 || N == 0) return;
-    /* K == 0: C = beta*C only */
-    if (K == 0) {
-        for (size_t i = 0; i < M; ++i)
-            for (size_t j = 0; j < N; ++j)
-                C[i * ldc + j] *= beta;
-        return;
-    }
-    const size_t BM = 64, BN = 64, BK = 64;
+    rcre_hal.gemm_f64(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+}
 
-    for (size_t i0 = 0; i0 < M; i0 += BM) {
-        const size_t im = (i0 + BM < M) ? BM : M - i0;
-        for (size_t k0 = 0; k0 < K; k0 += BK) {
-            const size_t kk = (k0 + BK < K) ? BK : K - k0;
-            const double* a_panel = A + i0 * lda + k0;
-            /* alpha multiplies every panel (alpha*sum_k A_k B_k);
-             * beta applies only to the first panel (preserves beta*C0). */
-            const double panel_beta = (k0 == 0) ? beta : 1.0;
-            for (size_t j0 = 0; j0 < N; j0 += BN) {
-                const size_t jm = (j0 + BN < N) ? BN : N - j0;
-                /* C(i0:i0+im, j0:j0+jm) += A_panel @ B(k0:k0+kk, j0:j0+jm) */
-                rcre_hal.gemm_f64(im, jm, kk, alpha,
-                                  a_panel, lda,
-                                  B + k0 * ldb + j0, ldb,
-                                  panel_beta,
-                                  C + i0 * ldc + j0, ldc);
-            }
-        }
-    }
+void rcre_linalg_gemm_f32_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, float alpha,
+                             const float* A, size_t lda, const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc, RCRE_Arena* scratch) {
+    rcre_hal.gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
+}
+
+void rcre_linalg_gemm_f64_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, double alpha,
+                             const double* A, size_t lda, const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc, RCRE_Arena* scratch) {
+    rcre_hal.gemm_f64_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
 }
 
 /*

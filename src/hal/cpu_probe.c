@@ -16,6 +16,8 @@
 #include <sys/sysctl.h>
 #elif defined(__linux__) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__))
 #include <cpuid.h>
+#elif defined(__linux__) && defined(__aarch64__) && !defined(RCRE_FREESTANDING)
+#include <sys/auxv.h>
 #endif
 
 static atomic_bool s_probed = false;
@@ -116,8 +118,58 @@ static void probe_cpu(void) {
 #if defined(__ARM_FEATURE_DOTPROD)
     feats |= RCRE_CPU_FEAT_ARM_DOTPROD;
 #endif
+#if defined(__ARM_FEATURE_BF16)
+    feats |= RCRE_CPU_FEAT_ARM_BF16;
+#endif
+#if defined(__ARM_FEATURE_MATMUL_INT8)
+    feats |= RCRE_CPU_FEAT_ARM_I8MM;
+#endif
 #if defined(__ARM_FEATURE_SVE2)
     feats |= RCRE_CPU_FEAT_ARM_SVE2;
+#endif
+
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    {
+        int val = 0;
+        size_t sz = sizeof(val);
+        if (sysctlbyname("hw.optional.arm.FEAT_DotProd", &val, &sz, nullptr, 0) == 0 && val) {
+            feats |= RCRE_CPU_FEAT_ARM_DOTPROD;
+        }
+        val = 0; sz = sizeof(val);
+        if (sysctlbyname("hw.optional.arm.FEAT_BF16", &val, &sz, nullptr, 0) == 0 && val) {
+            feats |= RCRE_CPU_FEAT_ARM_BF16;
+        }
+        val = 0; sz = sizeof(val);
+        if (sysctlbyname("hw.optional.arm.FEAT_I8MM", &val, &sz, nullptr, 0) == 0 && val) {
+            feats |= RCRE_CPU_FEAT_ARM_I8MM;
+        }
+    }
+#elif defined(__linux__) && defined(__aarch64__) && !defined(RCRE_FREESTANDING)
+    {
+        #ifndef HWCAP_ASIMDDP
+        #define RCRE_HWCAP_ASIMDDP (1UL << 20)
+        #else
+        #define RCRE_HWCAP_ASIMDDP HWCAP_ASIMDDP
+        #endif
+        #ifndef HWCAP2_I8MM
+        #define RCRE_HWCAP2_I8MM (1UL << 13)
+        #else
+        #define RCRE_HWCAP2_I8MM HWCAP2_I8MM
+        #endif
+        #ifndef HWCAP2_BF16
+        #define RCRE_HWCAP2_BF16 (1UL << 14)
+        #else
+        #define RCRE_HWCAP2_BF16 HWCAP2_BF16
+        #endif
+        unsigned long hwcap = getauxval(AT_HWCAP);
+        unsigned long hwcap2 = getauxval(AT_HWCAP2);
+        if (hwcap & RCRE_HWCAP_ASIMDDP) feats |= RCRE_CPU_FEAT_ARM_DOTPROD;
+        if (hwcap2 & RCRE_HWCAP2_BF16)  feats |= RCRE_CPU_FEAT_ARM_BF16;
+        if (hwcap2 & RCRE_HWCAP2_I8MM)  feats |= RCRE_CPU_FEAT_ARM_I8MM;
+        #undef RCRE_HWCAP_ASIMDDP
+        #undef RCRE_HWCAP2_I8MM
+        #undef RCRE_HWCAP2_BF16
+    }
 #endif
 
 #if defined(__wasm_simd128__)
@@ -138,11 +190,17 @@ static void probe_cpu(void) {
         }
     }
     if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+        unsigned int max_leaf7 = eax;
         if (ebx & (1 << 5)) {
             feats |= RCRE_CPU_FEAT_AVX2;
         }
         if (ebx & (1 << 16)) {
             feats |= RCRE_CPU_FEAT_AVX512F;
+        }
+        if (max_leaf7 >= 1 && __get_cpuid_count(7, 1, &eax, &ebx, &ecx, &edx)) {
+            if (eax & (1 << 5)) {
+                feats |= RCRE_CPU_FEAT_AVX512_BF16;
+            }
         }
     }
 

@@ -19,7 +19,7 @@ exists for **f32 and f64** and resolves at runtime through the existing
 
 | op        | scalar | NEON (128-bit) | AVX2 (256-bit) | AVX-512 (512-bit) |
 |-----------|:------:|:--------------:|:--------------:|:-----------------:|
-| `gemm`    |  ✓ (8×8 blocked) | ✓ (4×2 micro-kernel) | ✓ (4×2) | ✓ (8×8) |
+| `gemm`    |  ✓ (8×8 blocked) | ✓ (packed BLIS: F32 8×12, F64 6×8) | ✓ (packed BLIS: F32 6×16, F64 6×8) | ✓ (packed BLIS: F32 12×32, F64 8×16) |
 | `gemv`    |  ✓     | ✓              | ✓              | ✓                 |
 | `dot`     |  ✓     | ✓              | ✓              | ✓                 |
 | `axpy`    |  ✓     | ✓              | ✓              | ✓                 |
@@ -88,21 +88,26 @@ constant. And the prefactor must not be computed as
 
 ### 1.4 Measured performance bars (Apple M5 Max, 18 cores)
 
-512×512×512 GEMM, single-threaded, dispatched vs scalar:
+512×512×512 GEMM, single-threaded, dispatched vs scalar (after BLIS-style packed microkernel upgrade; previous H0 bars in parentheses):
 
 ```
-F32: NEON  54.2 GFLOP/s (2.4× scalar 22.6)
-F64: NEON  21.9 GFLOP/s (0.64× scalar 34.1)  ← honest: 2-wide F64 NEON
-                                               loses to M5's scalar OOO engine;
-                                               the 8-wide AVX-512 path is the
-                                               expected F64 win (x86)
+F32 (bench_linalg): NEON 117.1 GFLOP/s (was  64.9; 5.0× scalar 23.5)
+F64 (bench_linalg): NEON  55.1 GFLOP/s (was  21.7; 1.92× scalar 28.6)
+BF16 (bench_roofline): NEON widen+8×12 105.5 GFLOP/s (was 44.0 scalar;
+                       M5 Max vbfmmlaq_f32 microkernel measured 61.8 GF/s,
+                       so Apple Silicon dispatches widen+8×12 while non-Apple
+                       ARMv8.6+ dispatches BFMMLA)
+INT8 (bench_roofline): NEON I8MM 326.1 GIOP/s (was 36.8 naive; SDOT 280.3 GIOP/s)
+SGEMM MT (bench_roofline, 18 cores): 486.2 GFLOP/s (was 342.0; 1T 103.6 GF/s)
 ```
 
-BLAS-1 at 2²⁰ doubles: dot 37.7 GB/s (vector) vs 28.4 (scalar);
-sum 30.3 vs 13.8 GB/s. (F64 memory traffic dominates — these are
+With caller-supplied `RCRE_Arena*` scratch (`rcre_linalg_gemm_f32_ex` / `_f64_ex`, L2-sized panels, zero `malloc`), 512³ reaches **118.2–124.6 GFLOP/s** F32 (NN/NT) and **58.0 GFLOP/s** F64. Transposed modes (`NT`, `TN`, `TT`) share the exact same packed microkernels.
+
+BLAS-1 at 2²⁰ doubles: dot 43.3 GB/s (vector) vs 32.9 (scalar);
+sum 32.3 vs 17.2 GB/s. (F64 memory traffic dominates — these are
 bandwidth-bound, not flop-bound.)
 
-These are the published bars for H0. x86/AVX-512 numbers will be added
+These are the published bars for Apple M5 Max. x86/AVX-512 numbers will be added
 when validated on an 8-wide machine (see §4, H9).
 
 ---
@@ -284,19 +289,16 @@ run for n ≤ 4096).
 
 ### 5.2 Blocked GEMM (`rcre_linalg_gemm_blocked_f64`)
 
-One-sided (A-panel) 64×64×64 blocking over the HAL micro-kernel:
-loop order (i-block, kk-slab, j-block) keeps the 32 KB A micropanel
-resident while B/C tiles stream. Deterministic (fixed loop order);
-the K accumulation order differs from the unblocked path, so the two
-agree in the float determinism class (a few ulps), not bit-exactly.
+Delegates directly to `rcre_hal.gemm_f64`, which now uses the shared 5-loop
+BLIS-style packed driver (`src/hal/gemm_blis.h`) with bounded zero-`malloc`
+stack scratch (and L2-sized arena scratch via `rcre_linalg_gemm_f64_ex`).
+The redundant H2 64³ outer re-blocking wrapper has been removed. Deterministic
+(fixed loop order; size-aware tiny/packed threshold depends solely on
+`(M, N, K)`).
 
-**Measured (Apple M5 Max, Apple Clang 21, -O3):** the blocked path is
-**1.00×** the unblocked path (0.98–1.00× across 512³…2048³). Honest
-reason: the H0 unblocked kernel already carries 64³ internal blocking,
-so the H2 wrapper re-blocks an already-blocked kernel. The blocked API
-is kept because it is the stable composition point for staged
-(transposed-microkernel) BLIS-style designs in later phases and for
-future panel-level caching; it is published at parity, not above it.
+**Measured (Apple M5 Max, Apple Clang 21, -O3 -ffp-contract=off):** blocked and
+unblocked run at parity (**1.00–1.01×** across 512³…2048³), up from
+15.8–20.0 GF/s to **47.1–56.4 GF/s** single-threaded (~2.8–3.2× faster).
 
 ### 5.3 Triangular solve (`rcre_linalg_trsm_f64` / `_trsv_f64`)
 
@@ -324,8 +326,8 @@ beta = −0.5, K = 0, and the single-K-block unblocked-vs-blocked check).
 
 | Operation | Result |
 |---|---|
-| GEMM 512³ / 1024³ / 2048³ (unblocked) | 21.7 / 20.4 / 16.2 GF/s |
-| GEMM blocked vs unblocked | 0.98–1.00× (parity — see §5.2) |
+| GEMM 512³ / 1024³ / 2048³ (F64 packed NEON 6×8) | 47.1 / 56.4 / 50.6 GF/s (was 17.6 / 20.0 / 15.8) |
+| GEMM blocked vs unblocked | 1.00–1.01× (parity — see §5.2) |
 | FFT 2^20 (power of two) | 8.0 Mpts/s (796.8 Mflop/s at ~5n·log2 n) |
 | FFT 1e6 (2^6·5^6, mixed-radix) | 7.8 Mpts/s (779.6 Mflop/s) |
 | FFT 1,048,573 (2^20+1, Bluestein) | 1.3 Mpts/s (125.6 Mflop/s) |

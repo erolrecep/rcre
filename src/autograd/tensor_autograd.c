@@ -39,44 +39,7 @@ static void rcre_ag_gemm(bool transA, bool transB, size_t M, size_t N, size_t K,
                 B, (int)ldb,
                 beta, C, (int)ldc);
 #else
-    if (!transA && !transB) {
-        rcre_hal.gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-        return;
-    }
-
-    #define BLOCK_M 64
-    #define BLOCK_N 64
-    #define BLOCK_K 64
-
-    for (size_t i = 0; i < M; ++i) {
-        for (size_t j = 0; j < N; ++j) {
-            if (beta == 0.0f) {
-                C[i * ldc + j] = 0.0f;
-            } else {
-                C[i * ldc + j] *= beta;
-            }
-        }
-    }
-
-    for (size_t ii = 0; ii < M; ii += BLOCK_M) {
-        size_t m_end = (ii + BLOCK_M < M) ? ii + BLOCK_M : M;
-        for (size_t kk = 0; kk < K; kk += BLOCK_K) {
-            size_t k_end = (kk + BLOCK_K < K) ? kk + BLOCK_K : K;
-            for (size_t jj = 0; jj < N; jj += BLOCK_N) {
-                size_t j_end = (jj + BLOCK_N < N) ? jj + BLOCK_N : N;
-
-                for (size_t i = ii; i < m_end; ++i) {
-                    for (size_t k = kk; k < k_end; ++k) {
-                        float a_val = alpha * (transA ? A[k * lda + i] : A[i * lda + k]);
-                        for (size_t j = jj; j < j_end; ++j) {
-                            float b_val = transB ? B[j * ldb + k] : B[k * ldb + j];
-                            C[i * ldc + j] += a_val * b_val;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    rcre_linalg_gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, nullptr);
 #endif
 }
 

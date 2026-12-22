@@ -7,6 +7,7 @@
  */
 
 #include "hal_internal.h"
+#include "gemm_blis.h"
 
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
 #include <immintrin.h>
@@ -76,163 +77,195 @@ void rcre_avx2_axpy_f32(size_t n, float alpha, const float* x, float* y) {
     }
 }
 
-/* 4x16 register-blocked GEMM micro-kernel on AVX2 + FMA (8 YMM accumulators) */
-static void avx2_gemm_microkernel_4x16(size_t K, float alpha,
-                                       const float* A, size_t lda,
-                                       const float* B, size_t ldb,
-                                       float beta, float* C, size_t ldc) {
-    __m256 c00 = _mm256_setzero_ps();
-    __m256 c01 = _mm256_setzero_ps();
-    __m256 c10 = _mm256_setzero_ps();
-    __m256 c11 = _mm256_setzero_ps();
-    __m256 c20 = _mm256_setzero_ps();
-    __m256 c21 = _mm256_setzero_ps();
-    __m256 c30 = _mm256_setzero_ps();
-    __m256 c31 = _mm256_setzero_ps();
+/* 6x16 register-blocked packed GEMM micro-kernel on AVX2 + FMA (12 YMM accs) */
+static void avx2_gemm_f32_ukernel_6x16(size_t kc, float alpha,
+                                       const float* restrict packA,
+                                       const float* restrict packB,
+                                       float beta, float* restrict C, size_t ldc) {
+    __m256 c00 = _mm256_setzero_ps(), c01 = _mm256_setzero_ps();
+    __m256 c10 = _mm256_setzero_ps(), c11 = _mm256_setzero_ps();
+    __m256 c20 = _mm256_setzero_ps(), c21 = _mm256_setzero_ps();
+    __m256 c30 = _mm256_setzero_ps(), c31 = _mm256_setzero_ps();
+    __m256 c40 = _mm256_setzero_ps(), c41 = _mm256_setzero_ps();
+    __m256 c50 = _mm256_setzero_ps(), c51 = _mm256_setzero_ps();
 
-    for (size_t k = 0; k < K; ++k) {
-        __m256 b0 = _mm256_loadu_ps(&B[k * ldb + 0]);
-        __m256 b1 = _mm256_loadu_ps(&B[k * ldb + 8]);
+    const float* pa = packA;
+    const float* pb = packB;
+    #define RCRE_AVX2_F32_STEP() do { \
+        __m256 b0 = _mm256_loadu_ps(pb + 0); \
+        __m256 b1 = _mm256_loadu_ps(pb + 8); \
+        __m256 a; \
+        a = _mm256_set1_ps(pa[0]); c00 = _mm256_fmadd_ps(a, b0, c00); c01 = _mm256_fmadd_ps(a, b1, c01); \
+        a = _mm256_set1_ps(pa[1]); c10 = _mm256_fmadd_ps(a, b0, c10); c11 = _mm256_fmadd_ps(a, b1, c11); \
+        a = _mm256_set1_ps(pa[2]); c20 = _mm256_fmadd_ps(a, b0, c20); c21 = _mm256_fmadd_ps(a, b1, c21); \
+        a = _mm256_set1_ps(pa[3]); c30 = _mm256_fmadd_ps(a, b0, c30); c31 = _mm256_fmadd_ps(a, b1, c31); \
+        a = _mm256_set1_ps(pa[4]); c40 = _mm256_fmadd_ps(a, b0, c40); c41 = _mm256_fmadd_ps(a, b1, c41); \
+        a = _mm256_set1_ps(pa[5]); c50 = _mm256_fmadd_ps(a, b0, c50); c51 = _mm256_fmadd_ps(a, b1, c51); \
+        pa += 6; \
+        pb += 16; \
+    } while (0)
 
-        __m256 a0 = _mm256_set1_ps(A[0 * lda + k]);
-        c00 = _mm256_fmadd_ps(a0, b0, c00);
-        c01 = _mm256_fmadd_ps(a0, b1, c01);
-
-        __m256 a1 = _mm256_set1_ps(A[1 * lda + k]);
-        c10 = _mm256_fmadd_ps(a1, b0, c10);
-        c11 = _mm256_fmadd_ps(a1, b1, c11);
-
-        __m256 a2 = _mm256_set1_ps(A[2 * lda + k]);
-        c20 = _mm256_fmadd_ps(a2, b0, c20);
-        c21 = _mm256_fmadd_ps(a2, b1, c21);
-
-        __m256 a3 = _mm256_set1_ps(A[3 * lda + k]);
-        c30 = _mm256_fmadd_ps(a3, b0, c30);
-        c31 = _mm256_fmadd_ps(a3, b1, c31);
+    size_t k = 0;
+    for (; k + 2 <= kc; k += 2) {
+        RCRE_AVX2_F32_STEP();
+        RCRE_AVX2_F32_STEP();
     }
+    if (k < kc) {
+        RCRE_AVX2_F32_STEP();
+    }
+    #undef RCRE_AVX2_F32_STEP
 
-    __m256 a_vec = _mm256_set1_ps(alpha);
-    __m256 b_vec = _mm256_set1_ps(beta);
-
-    #define STORE_ROW_AVX2_16(row, acc0, acc1) do { \
-        __m256 old0 = (beta == 0.0f) ? _mm256_setzero_ps() : _mm256_loadu_ps(&C[(row) * ldc + 0]); \
-        __m256 old1 = (beta == 0.0f) ? _mm256_setzero_ps() : _mm256_loadu_ps(&C[(row) * ldc + 8]); \
-        __m256 out0 = _mm256_fmadd_ps(acc0, a_vec, _mm256_mul_ps(old0, b_vec)); \
-        __m256 out1 = _mm256_fmadd_ps(acc1, a_vec, _mm256_mul_ps(old1, b_vec)); \
-        _mm256_storeu_ps(&C[(row) * ldc + 0], out0); \
-        _mm256_storeu_ps(&C[(row) * ldc + 8], out1); \
-    } while(0)
-
-    STORE_ROW_AVX2_16(0, c00, c01);
-    STORE_ROW_AVX2_16(1, c10, c11);
-    STORE_ROW_AVX2_16(2, c20, c21);
-    STORE_ROW_AVX2_16(3, c30, c31);
-    #undef STORE_ROW_AVX2_16
+    __m256 valpha = _mm256_set1_ps(alpha);
+    if (beta == 0.0f) {
+        #define RCRE_AVX2_F32_ST0(r, v0, v1) do { \
+            float* row = C + (r) * ldc; \
+            _mm256_storeu_ps(row + 0, _mm256_mul_ps((v0), valpha)); \
+            _mm256_storeu_ps(row + 8, _mm256_mul_ps((v1), valpha)); \
+        } while (0)
+        RCRE_AVX2_F32_ST0(0, c00, c01);
+        RCRE_AVX2_F32_ST0(1, c10, c11);
+        RCRE_AVX2_F32_ST0(2, c20, c21);
+        RCRE_AVX2_F32_ST0(3, c30, c31);
+        RCRE_AVX2_F32_ST0(4, c40, c41);
+        RCRE_AVX2_F32_ST0(5, c50, c51);
+        #undef RCRE_AVX2_F32_ST0
+    } else if (beta == 1.0f) {
+        #define RCRE_AVX2_F32_ST1(r, v0, v1) do { \
+            float* row = C + (r) * ldc; \
+            _mm256_storeu_ps(row + 0, _mm256_fmadd_ps((v0), valpha, _mm256_loadu_ps(row + 0))); \
+            _mm256_storeu_ps(row + 8, _mm256_fmadd_ps((v1), valpha, _mm256_loadu_ps(row + 8))); \
+        } while (0)
+        RCRE_AVX2_F32_ST1(0, c00, c01);
+        RCRE_AVX2_F32_ST1(1, c10, c11);
+        RCRE_AVX2_F32_ST1(2, c20, c21);
+        RCRE_AVX2_F32_ST1(3, c30, c31);
+        RCRE_AVX2_F32_ST1(4, c40, c41);
+        RCRE_AVX2_F32_ST1(5, c50, c51);
+        #undef RCRE_AVX2_F32_ST1
+    } else {
+        __m256 vbeta = _mm256_set1_ps(beta);
+        #define RCRE_AVX2_F32_STB(r, v0, v1) do { \
+            float* row = C + (r) * ldc; \
+            _mm256_storeu_ps(row + 0, _mm256_fmadd_ps((v0), valpha, _mm256_mul_ps(_mm256_loadu_ps(row + 0), vbeta))); \
+            _mm256_storeu_ps(row + 8, _mm256_fmadd_ps((v1), valpha, _mm256_mul_ps(_mm256_loadu_ps(row + 8), vbeta))); \
+        } while (0)
+        RCRE_AVX2_F32_STB(0, c00, c01);
+        RCRE_AVX2_F32_STB(1, c10, c11);
+        RCRE_AVX2_F32_STB(2, c20, c21);
+        RCRE_AVX2_F32_STB(3, c30, c31);
+        RCRE_AVX2_F32_STB(4, c40, c41);
+        RCRE_AVX2_F32_STB(5, c50, c51);
+        #undef RCRE_AVX2_F32_STB
+    }
 }
 
-/* 4x8 register-blocked GEMM micro-kernel fallback for narrower column blocks */
-static void avx2_gemm_microkernel_4x8(size_t K, float alpha,
-                                      const float* A, size_t lda,
-                                      const float* B, size_t ldb,
-                                      float beta, float* C, size_t ldc) {
-    __m256 c0 = _mm256_setzero_ps();
-    __m256 c1 = _mm256_setzero_ps();
-    __m256 c2 = _mm256_setzero_ps();
-    __m256 c3 = _mm256_setzero_ps();
-
-    for (size_t k = 0; k < K; ++k) {
-        __m256 b0 = _mm256_loadu_ps(&B[k * ldb + 0]);
-
-        c0 = _mm256_fmadd_ps(_mm256_set1_ps(A[0 * lda + k]), b0, c0);
-        c1 = _mm256_fmadd_ps(_mm256_set1_ps(A[1 * lda + k]), b0, c1);
-        c2 = _mm256_fmadd_ps(_mm256_set1_ps(A[2 * lda + k]), b0, c2);
-        c3 = _mm256_fmadd_ps(_mm256_set1_ps(A[3 * lda + k]), b0, c3);
-    }
-
-    __m256 a_vec = _mm256_set1_ps(alpha);
-    __m256 b_vec = _mm256_set1_ps(beta);
-
-    #define STORE_ROW_AVX2_8(row, acc) do { \
-        __m256 old = (beta == 0.0f) ? _mm256_setzero_ps() : _mm256_loadu_ps(&C[(row) * ldc + 0]); \
-        __m256 out = _mm256_fmadd_ps(acc, a_vec, _mm256_mul_ps(old, b_vec)); \
-        _mm256_storeu_ps(&C[(row) * ldc + 0], out); \
-    } while(0)
-
-    STORE_ROW_AVX2_8(0, c0);
-    STORE_ROW_AVX2_8(1, c1);
-    STORE_ROW_AVX2_8(2, c2);
-    STORE_ROW_AVX2_8(3, c3);
-    #undef STORE_ROW_AVX2_8
+void rcre_avx2_gemm_f32_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, float alpha,
+                           const float* A, size_t lda,
+                           const float* B, size_t ldb,
+                           float beta, float* C, size_t ldc,
+                           RCRE_Arena* scratch) {
+    rcre_blis_gemm_f32_driver(transA, transB, M, N, K, alpha, A, lda, B, ldb,
+                              beta, C, ldc, scratch,
+                              avx2_gemm_f32_ukernel_6x16, 6, 16);
 }
 
-void rcre_avx2_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
-                        const float* A, size_t lda, 
-                        const float* B, size_t ldb, 
+void rcre_avx2_gemm_f32(size_t M, size_t N, size_t K, float alpha,
+                        const float* A, size_t lda,
+                        const float* B, size_t ldb,
                         float beta, float* C, size_t ldc) {
-    /* Cache-blocked driver: MB x NB x KB blocks */
-    const size_t MB = 64;
-    const size_t NB = 64;
-    const size_t KB = 64;
+    rcre_avx2_gemm_f32_ex(false, false, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, nullptr);
+}
 
-    /* Initialize C with beta scaling if needed */
-    if (beta != 1.0f) {
-        for (size_t i = 0; i < M; ++i) {
-            for (size_t j = 0; j < N; ++j) {
-                C[i * ldc + j] = (beta == 0.0f) ? 0.0f : C[i * ldc + j] * beta;
-            }
-        }
+static inline float avx2_bf16_u16_to_f32(uint16_t b) {
+    uint32_t u = ((uint32_t)b) << 16;
+    float f = 0.0f;
+    __builtin_memcpy(&f, &u, sizeof(float));
+    return f;
+}
+
+void rcre_avx2_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
+                         const uint16_t* A, size_t lda,
+                         const uint16_t* B, size_t ldb,
+                         float beta, float* C, size_t ldc) {
+    if (M == 0 || N == 0) return;
+    if (K == 0 || alpha == 0.0f) {
+        rcre_blis_scale_c_f32(M, N, beta, C, ldc);
+        return;
     }
 
-    if (alpha == 0.0f) return;
+    enum { MR = 6, NR = 16 };
+    _Alignas(64) float stack_buf[RCRE_BLIS_STACK_F32_CAP];
+    _Alignas(64) float c_tmp[MR * NR];
+    const size_t MC = (RCRE_BLIS_STACK_F32_MC / MR) * MR;
+    const size_t NC = (RCRE_BLIS_STACK_F32_NC / NR) * NR;
+    const size_t KC = RCRE_BLIS_STACK_F32_KC;
+    float* packA = stack_buf;
+    float* packB = stack_buf + MC * KC;
 
-    for (size_t ii = 0; ii < M; ii += MB) {
-        size_t i_end = (ii + MB < M) ? ii + MB : M;
+    for (size_t jc = 0; jc < N; jc += NC) {
+        size_t nc = rcre_blis_min_sz(NC, N - jc);
+        for (size_t pc = 0; pc < K; pc += KC) {
+            size_t kc = rcre_blis_min_sz(KC, K - pc);
+            float beta_cur = (pc == 0) ? beta : 1.0f;
 
-        for (size_t jj = 0; jj < N; jj += NB) {
-            size_t j_end = (jj + NB < N) ? jj + NB : N;
-
-            for (size_t kk = 0; kk < K; kk += KB) {
-                size_t k_end = (kk + KB < K) ? kk + KB : K;
-                size_t sub_K = k_end - kk;
-
-                /* 4x16 and 4x8 tiled blocks */
-                size_t i = ii;
-                for (; i + 3 < i_end; i += 4) {
-                    size_t j = jj;
-                    for (; j + 15 < j_end; j += 16) {
-                        avx2_gemm_microkernel_4x16(sub_K, alpha,
-                                                   &A[i * lda + kk], lda,
-                                                   &B[kk * ldb + j], ldb,
-                                                   1.0f, /* C pre-scaled by beta */
-                                                   &C[i * ldc + j], ldc);
-                    }
-                    for (; j + 7 < j_end; j += 8) {
-                        avx2_gemm_microkernel_4x8(sub_K, alpha,
-                                                  &A[i * lda + kk], lda,
-                                                  &B[kk * ldb + j], ldb,
-                                                  1.0f,
-                                                  &C[i * ldc + j], ldc);
-                    }
-                    /* Remainder columns in 4-row block */
-                    for (; j < j_end; ++j) {
-                        for (size_t r = 0; r < 4; ++r) {
-                            float acc = 0.0f;
-                            for (size_t k = kk; k < k_end; ++k) {
-                                acc += A[(i + r) * lda + k] * B[k * ldb + j];
-                            }
-                            C[(i + r) * ldc + j] += alpha * acc;
+            for (size_t jr = 0; jr < nc; jr += NR) {
+                size_t nr = rcre_blis_min_sz(NR, nc - jr);
+                float* dst = packB + jr * kc;
+                for (size_t k = 0; k < kc; ++k) {
+                    const uint16_t* src = B + (pc + k) * ldb + (jc + jr);
+                    float* d = dst + k * NR;
+                    size_t c = 0;
+                    if (nr == NR) {
+                        for (; c + 8 <= NR; c += 8) {
+                            __m128i u16 = _mm_loadu_si128((const __m128i*)(src + c));
+                            __m256i u32 = _mm256_slli_epi32(_mm256_cvtepu16_epi32(u16), 16);
+                            _mm256_storeu_ps(d + c, _mm256_castsi256_ps(u32));
                         }
+                    }
+                    for (; c < nr; ++c) d[c] = avx2_bf16_u16_to_f32(src[c]);
+                    for (; c < NR; ++c) d[c] = 0.0f;
+                }
+            }
+
+            for (size_t ic = 0; ic < M; ic += MC) {
+                size_t mc = rcre_blis_min_sz(MC, M - ic);
+                for (size_t ir = 0; ir < mc; ir += MR) {
+                    size_t mr = rcre_blis_min_sz(MR, mc - ir);
+                    float* dst = packA + ir * kc;
+                    for (size_t k = 0; k < kc; ++k) {
+                        float* d = dst + k * MR;
+                        size_t r = 0;
+                        for (; r < mr; ++r) d[r] = avx2_bf16_u16_to_f32(A[(ic + ir + r) * lda + (pc + k)]);
+                        for (; r < MR; ++r) d[r] = 0.0f;
                     }
                 }
 
-                /* Remainder rows */
-                for (; i < i_end; ++i) {
-                    for (size_t j = jj; j < j_end; ++j) {
-                        float acc = 0.0f;
-                        for (size_t k = kk; k < k_end; ++k) {
-                            acc += A[i * lda + k] * B[k * ldb + j];
+                for (size_t jr = 0; jr < nc; jr += NR) {
+                    size_t nr = rcre_blis_min_sz(NR, nc - jr);
+                    const float* b_strip = packB + jr * kc;
+                    for (size_t ir = 0; ir < mc; ir += MR) {
+                        size_t mr = rcre_blis_min_sz(MR, mc - ir);
+                        const float* a_strip = packA + ir * kc;
+                        float* ct = C + (ic + ir) * ldc + (jc + jr);
+                        if (mr == MR && nr == NR) {
+                            avx2_gemm_f32_ukernel_6x16(kc, alpha, a_strip, b_strip, beta_cur, ct, ldc);
+                        } else {
+                            avx2_gemm_f32_ukernel_6x16(kc, alpha, a_strip, b_strip, 0.0f, c_tmp, NR);
+                            if (beta_cur == 0.0f) {
+                                for (size_t r = 0; r < mr; ++r)
+                                    for (size_t c = 0; c < nr; ++c)
+                                        ct[r * ldc + c] = c_tmp[r * NR + c];
+                            } else if (beta_cur == 1.0f) {
+                                for (size_t r = 0; r < mr; ++r)
+                                    for (size_t c = 0; c < nr; ++c)
+                                        ct[r * ldc + c] += c_tmp[r * NR + c];
+                            } else {
+                                for (size_t r = 0; r < mr; ++r)
+                                    for (size_t c = 0; c < nr; ++c)
+                                        ct[r * ldc + c] = beta_cur * ct[r * ldc + c] + c_tmp[r * NR + c];
+                            }
                         }
-                        C[i * ldc + j] += alpha * acc;
                     }
                 }
             }
@@ -403,97 +436,221 @@ int32_t rcre_avx2_dot_i8(const int8_t* x, const int8_t* y, size_t n) {
     return sum;
 }
 
+static void avx2_gemm_i8_ukernel_4x16(size_t kc2,
+                                      const int16_t* restrict packA,
+                                      const int16_t* restrict packB,
+                                      bool overwrite, int32_t* restrict C, size_t ldc) {
+    __m256i c00 = _mm256_setzero_si256(), c01 = _mm256_setzero_si256();
+    __m256i c10 = _mm256_setzero_si256(), c11 = _mm256_setzero_si256();
+    __m256i c20 = _mm256_setzero_si256(), c21 = _mm256_setzero_si256();
+    __m256i c30 = _mm256_setzero_si256(), c31 = _mm256_setzero_si256();
+
+    const int32_t* pa = (const int32_t*)packA;
+    const __m256i* pb = (const __m256i*)packB;
+    for (size_t k = 0; k < kc2; k += 2) {
+        __m256i b0 = _mm256_loadu_si256(pb + 0);
+        __m256i b1 = _mm256_loadu_si256(pb + 1);
+        __m256i a;
+        a = _mm256_set1_epi32(pa[0]); c00 = _mm256_add_epi32(c00, _mm256_madd_epi16(a, b0)); c01 = _mm256_add_epi32(c01, _mm256_madd_epi16(a, b1));
+        a = _mm256_set1_epi32(pa[1]); c10 = _mm256_add_epi32(c10, _mm256_madd_epi16(a, b0)); c11 = _mm256_add_epi32(c11, _mm256_madd_epi16(a, b1));
+        a = _mm256_set1_epi32(pa[2]); c20 = _mm256_add_epi32(c20, _mm256_madd_epi16(a, b0)); c21 = _mm256_add_epi32(c21, _mm256_madd_epi16(a, b1));
+        a = _mm256_set1_epi32(pa[3]); c30 = _mm256_add_epi32(c30, _mm256_madd_epi16(a, b0)); c31 = _mm256_add_epi32(c31, _mm256_madd_epi16(a, b1));
+        pa += 4;
+        pb += 2;
+    }
+
+    #define RCRE_AVX2_I8_ST(r, v0, v1) do { \
+        int32_t* row = C + (r) * ldc; \
+        if (overwrite) { \
+            _mm256_storeu_si256((__m256i*)(row + 0), (v0)); \
+            _mm256_storeu_si256((__m256i*)(row + 8), (v1)); \
+        } else { \
+            _mm256_storeu_si256((__m256i*)(row + 0), _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(row + 0)), (v0))); \
+            _mm256_storeu_si256((__m256i*)(row + 8), _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(row + 8)), (v1))); \
+        } \
+    } while (0)
+    RCRE_AVX2_I8_ST(0, c00, c01);
+    RCRE_AVX2_I8_ST(1, c10, c11);
+    RCRE_AVX2_I8_ST(2, c20, c21);
+    RCRE_AVX2_I8_ST(3, c30, c31);
+    #undef RCRE_AVX2_I8_ST
+}
+
 void rcre_avx2_gemm_i8(size_t M, size_t N, size_t K,
                        const int8_t* A, size_t lda,
                        const int8_t* B, size_t ldb,
                        int32_t* C, size_t ldc) {
-    for (size_t i = 0; i < M; ++i) {
-        for (size_t j = 0; j < N; ++j) C[i * ldc + j] = 0;
+    if (M == 0 || N == 0) return;
+    if (K == 0) {
+        for (size_t i = 0; i < M; ++i)
+            for (size_t j = 0; j < N; ++j)
+                C[i * ldc + j] = 0;
+        return;
     }
-    for (size_t i = 0; i < M; ++i) {
-        for (size_t k = 0; k < K; ++k) {
-            __m256i va = _mm256_set1_epi32((int32_t)A[i * lda + k]);
-            size_t j = 0;
-            for (; j + 7 < N; j += 8) {
-                __m128i b8 = _mm_loadl_epi64((const __m128i*)&B[k * ldb + j]);
-                __m256i vb = _mm256_cvtepi8_epi32(b8);
-                __m256i vc = _mm256_loadu_si256((const __m256i*)&C[i * ldc + j]);
-                vc = _mm256_add_epi32(vc, _mm256_mullo_epi32(va, vb));
-                _mm256_storeu_si256((__m256i*)&C[i * ldc + j], vc);
+
+    enum { MC = 48, NC = 64, KC = 128 };
+    _Alignas(64) int16_t packA[MC * KC];
+    _Alignas(64) int16_t packB[KC * NC];
+    _Alignas(64) int32_t c_tmp[4 * 16];
+
+    for (size_t jc = 0; jc < N; jc += NC) {
+        size_t nc = (jc + NC < N) ? NC : N - jc;
+        for (size_t pc = 0; pc < K; pc += KC) {
+            size_t kc = (pc + KC < K) ? KC : K - pc;
+            size_t kc2 = (kc + 1U) & ~(size_t)1U;
+            bool overwrite = (pc == 0);
+
+            for (size_t jr = 0; jr < nc; jr += 16) {
+                size_t nr = (jr + 16 < nc) ? 16 : nc - jr;
+                int16_t* dst = packB + jr * kc2;
+                for (size_t k = 0; k < kc2; k += 2) {
+                    int16_t* blk = dst + k * 16;
+                    for (size_t c = 0; c < 16; ++c) {
+                        size_t j_idx = jc + jr + c;
+                        blk[c * 2 + 0] = (c < nr && k < kc) ? (int16_t)B[(pc + k) * ldb + j_idx] : 0;
+                        blk[c * 2 + 1] = (c < nr && (k + 1) < kc) ? (int16_t)B[(pc + k + 1) * ldb + j_idx] : 0;
+                    }
+                }
             }
-            for (; j < N; ++j) {
-                C[i * ldc + j] += (int32_t)A[i * lda + k] * (int32_t)B[k * ldb + j];
+
+            for (size_t ic = 0; ic < M; ic += MC) {
+                size_t mc = (ic + MC < M) ? MC : M - ic;
+                for (size_t ir = 0; ir < mc; ir += 4) {
+                    size_t mr = (ir + 4 < mc) ? 4 : mc - ir;
+                    int16_t* dst = packA + ir * kc2;
+                    for (size_t k = 0; k < kc2; k += 2) {
+                        int16_t* blk = dst + k * 4;
+                        for (size_t r = 0; r < 4; ++r) {
+                            size_t i_idx = ic + ir + r;
+                            blk[r * 2 + 0] = (r < mr && k < kc) ? (int16_t)A[i_idx * lda + (pc + k)] : 0;
+                            blk[r * 2 + 1] = (r < mr && (k + 1) < kc) ? (int16_t)A[i_idx * lda + (pc + k + 1)] : 0;
+                        }
+                    }
+                }
+
+                for (size_t jr = 0; jr < nc; jr += 16) {
+                    size_t nr = (jr + 16 < nc) ? 16 : nc - jr;
+                    for (size_t ir = 0; ir < mc; ir += 4) {
+                        size_t mr = (ir + 4 < mc) ? 4 : mc - ir;
+                        int32_t* ct = C + (ic + ir) * ldc + (jc + jr);
+                        if (mr == 4 && nr == 16) {
+                            avx2_gemm_i8_ukernel_4x16(kc2, packA + ir * kc2, packB + jr * kc2, overwrite, ct, ldc);
+                        } else {
+                            avx2_gemm_i8_ukernel_4x16(kc2, packA + ir * kc2, packB + jr * kc2, true, c_tmp, 16);
+                            if (overwrite) {
+                                for (size_t r = 0; r < mr; ++r)
+                                    for (size_t c = 0; c < nr; ++c)
+                                        ct[r * ldc + c] = c_tmp[r * 16 + c];
+                            } else {
+                                for (size_t r = 0; r < mr; ++r)
+                                    for (size_t c = 0; c < nr; ++c)
+                                        ct[r * ldc + c] += c_tmp[r * 16 + c];
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-/* H0 (2.1.0): F64 cells — AVX2 256-bit / 4-wide doubles                     */
-/* =========================================================================
- * Same 4x4 micro-kernel shape as NEON; __m256d holds 4 doubles. _mm256_fmadd_pd
- * (FMA3) for the micro-kernel, mul+add for the vectorless tail. Determinism:
- * same k-outer order as the scalar baseline; gated at ISA-parity tolerance.
- * ========================================================================= */
+/* H0 (2.1.0) + BLIS Packed Upgrade: F64 GEMM — AVX2 256-bit (4-wide, 6x8)   */
+static void avx2_gemm_f64_ukernel_6x8(size_t kc, double alpha,
+                                      const double* restrict packA,
+                                      const double* restrict packB,
+                                      double beta, double* restrict C, size_t ldc) {
+    __m256d c00 = _mm256_setzero_pd(), c01 = _mm256_setzero_pd();
+    __m256d c10 = _mm256_setzero_pd(), c11 = _mm256_setzero_pd();
+    __m256d c20 = _mm256_setzero_pd(), c21 = _mm256_setzero_pd();
+    __m256d c30 = _mm256_setzero_pd(), c31 = _mm256_setzero_pd();
+    __m256d c40 = _mm256_setzero_pd(), c41 = _mm256_setzero_pd();
+    __m256d c50 = _mm256_setzero_pd(), c51 = _mm256_setzero_pd();
 
-static void avx2_gemm64_microkernel_4x4(size_t K, double alpha,
-                                        const double* A, size_t lda,
-                                        const double* B, size_t ldb,
-                                        double* C, size_t ldc) {
-    __m256d acc[4];
-    for (size_t i = 0; i < 4; ++i) acc[i] = _mm256_loadu_pd(&C[i * ldc]);
-    for (size_t k = 0; k < K; ++k) {
-        __m256d b = _mm256_loadu_pd(&B[k * ldb]);
-        for (size_t i = 0; i < 4; ++i) {
-            __m256d a = _mm256_set1_pd(A[i * lda + k] * alpha);
-            acc[i] = _mm256_fmadd_pd(a, b, acc[i]);
-        }
+    const double* pa = packA;
+    const double* pb = packB;
+    #define RCRE_AVX2_F64_STEP() do { \
+        __m256d b0 = _mm256_loadu_pd(pb + 0); \
+        __m256d b1 = _mm256_loadu_pd(pb + 4); \
+        __m256d a; \
+        a = _mm256_set1_pd(pa[0]); c00 = _mm256_fmadd_pd(a, b0, c00); c01 = _mm256_fmadd_pd(a, b1, c01); \
+        a = _mm256_set1_pd(pa[1]); c10 = _mm256_fmadd_pd(a, b0, c10); c11 = _mm256_fmadd_pd(a, b1, c11); \
+        a = _mm256_set1_pd(pa[2]); c20 = _mm256_fmadd_pd(a, b0, c20); c21 = _mm256_fmadd_pd(a, b1, c21); \
+        a = _mm256_set1_pd(pa[3]); c30 = _mm256_fmadd_pd(a, b0, c30); c31 = _mm256_fmadd_pd(a, b1, c31); \
+        a = _mm256_set1_pd(pa[4]); c40 = _mm256_fmadd_pd(a, b0, c40); c41 = _mm256_fmadd_pd(a, b1, c41); \
+        a = _mm256_set1_pd(pa[5]); c50 = _mm256_fmadd_pd(a, b0, c50); c51 = _mm256_fmadd_pd(a, b1, c51); \
+        pa += 6; \
+        pb += 8; \
+    } while (0)
+
+    size_t k = 0;
+    for (; k + 2 <= kc; k += 2) {
+        RCRE_AVX2_F64_STEP();
+        RCRE_AVX2_F64_STEP();
     }
-    for (size_t i = 0; i < 4; ++i) _mm256_storeu_pd(&C[i * ldc], acc[i]);
+    if (k < kc) {
+        RCRE_AVX2_F64_STEP();
+    }
+    #undef RCRE_AVX2_F64_STEP
+
+    __m256d valpha = _mm256_set1_pd(alpha);
+    if (beta == 0.0) {
+        #define RCRE_AVX2_F64_ST0(r, v0, v1) do { \
+            double* row = C + (r) * ldc; \
+            _mm256_storeu_pd(row + 0, _mm256_mul_pd((v0), valpha)); \
+            _mm256_storeu_pd(row + 4, _mm256_mul_pd((v1), valpha)); \
+        } while (0)
+        RCRE_AVX2_F64_ST0(0, c00, c01);
+        RCRE_AVX2_F64_ST0(1, c10, c11);
+        RCRE_AVX2_F64_ST0(2, c20, c21);
+        RCRE_AVX2_F64_ST0(3, c30, c31);
+        RCRE_AVX2_F64_ST0(4, c40, c41);
+        RCRE_AVX2_F64_ST0(5, c50, c51);
+        #undef RCRE_AVX2_F64_ST0
+    } else if (beta == 1.0) {
+        #define RCRE_AVX2_F64_ST1(r, v0, v1) do { \
+            double* row = C + (r) * ldc; \
+            _mm256_storeu_pd(row + 0, _mm256_fmadd_pd((v0), valpha, _mm256_loadu_pd(row + 0))); \
+            _mm256_storeu_pd(row + 4, _mm256_fmadd_pd((v1), valpha, _mm256_loadu_pd(row + 4))); \
+        } while (0)
+        RCRE_AVX2_F64_ST1(0, c00, c01);
+        RCRE_AVX2_F64_ST1(1, c10, c11);
+        RCRE_AVX2_F64_ST1(2, c20, c21);
+        RCRE_AVX2_F64_ST1(3, c30, c31);
+        RCRE_AVX2_F64_ST1(4, c40, c41);
+        RCRE_AVX2_F64_ST1(5, c50, c51);
+        #undef RCRE_AVX2_F64_ST1
+    } else {
+        __m256d vbeta = _mm256_set1_pd(beta);
+        #define RCRE_AVX2_F64_STB(r, v0, v1) do { \
+            double* row = C + (r) * ldc; \
+            _mm256_storeu_pd(row + 0, _mm256_fmadd_pd((v0), valpha, _mm256_mul_pd(_mm256_loadu_pd(row + 0), vbeta))); \
+            _mm256_storeu_pd(row + 4, _mm256_fmadd_pd((v1), valpha, _mm256_mul_pd(_mm256_loadu_pd(row + 4), vbeta))); \
+        } while (0)
+        RCRE_AVX2_F64_STB(0, c00, c01);
+        RCRE_AVX2_F64_STB(1, c10, c11);
+        RCRE_AVX2_F64_STB(2, c20, c21);
+        RCRE_AVX2_F64_STB(3, c30, c31);
+        RCRE_AVX2_F64_STB(4, c40, c41);
+        RCRE_AVX2_F64_STB(5, c50, c51);
+        #undef RCRE_AVX2_F64_STB
+    }
+}
+
+void rcre_avx2_gemm_f64_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, double alpha,
+                           const double* A, size_t lda,
+                           const double* B, size_t ldb,
+                           double beta, double* C, size_t ldc,
+                           RCRE_Arena* scratch) {
+    rcre_blis_gemm_f64_driver(transA, transB, M, N, K, alpha, A, lda, B, ldb,
+                              beta, C, ldc, scratch,
+                              avx2_gemm_f64_ukernel_6x8, 6, 8);
 }
 
 void rcre_avx2_gemm_f64(size_t M, size_t N, size_t K, double alpha,
                         const double* A, size_t lda, const double* B, size_t ldb,
                         double beta, double* C, size_t ldc) {
-    if (beta != 1.0) {
-        for (size_t i = 0; i < M; ++i)
-            for (size_t j = 0; j < N; ++j)
-                C[i * ldc + j] = (beta == 0.0) ? 0.0 : C[i * ldc + j] * beta;
-    }
-    if (alpha == 0.0 || M == 0 || N == 0 || K == 0) return;
-
-    const size_t MB = 64, NB = 64, KB = 64;
-    for (size_t ii = 0; ii < M; ii += MB) {
-        size_t i_end = (ii + MB < M) ? ii + MB : M;
-        for (size_t jj = 0; jj < N; jj += NB) {
-            size_t j_end = (jj + NB < N) ? jj + NB : N;
-            for (size_t kk = 0; kk < K; kk += KB) {
-                size_t k_end = (kk + KB < K) ? kk + KB : K;
-                size_t i = ii;
-                for (; i + 3 < i_end; i += 4) {
-                    size_t j = jj;
-                    for (; j + 3 < j_end; j += 4)
-                        avx2_gemm64_microkernel_4x4(k_end - kk, alpha,
-                                                    &A[i * lda + kk], lda,
-                                                    &B[kk * ldb + j], ldb,
-                                                    &C[i * ldc + j], ldc);
-                    for (; j < j_end; ++j)
-                        for (size_t r = 0; r < 4; ++r) {
-                            double acc = 0.0;
-                            for (size_t k = kk; k < k_end; ++k)
-                                acc += (A[(i + r) * lda + k] * alpha) * B[k * ldb + j];
-                            C[(i + r) * ldc + j] += acc;
-                        }
-                }
-                for (; i < i_end; ++i)
-                    for (size_t j = jj; j < j_end; ++j) {
-                        double acc = 0.0;
-                        for (size_t k = kk; k < k_end; ++k)
-                            acc += (A[i * lda + k] * alpha) * B[k * ldb + j];
-                        C[i * ldc + j] += acc;
-                    }
-            }
-        }
-    }
+    rcre_avx2_gemm_f64_ex(false, false, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, nullptr);
 }
 
 double rcre_avx2_dot_f64(const double* x, const double* y, size_t n) {

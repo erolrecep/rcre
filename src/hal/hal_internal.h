@@ -52,6 +52,18 @@ void rcre_scalar_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
 void rcre_scalar_gemm_f64(size_t M, size_t N, size_t K, double alpha,
                           const double* A, size_t lda, const double* B, size_t ldb,
                           double beta, double* C, size_t ldc);
+void rcre_scalar_gemm_f32_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, float alpha,
+                             const float* A, size_t lda,
+                             const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc,
+                             RCRE_Arena* scratch);
+void rcre_scalar_gemm_f64_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, double alpha,
+                             const double* A, size_t lda,
+                             const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc,
+                             RCRE_Arena* scratch);
 double rcre_scalar_dot_f64(const double* x, const double* y, size_t n);
 void rcre_scalar_axpy_f64(size_t n, double alpha, const double* x, double* y);
 void rcre_scalar_gemv_f32(size_t M, size_t N, float alpha, const float* A, size_t lda,
@@ -97,10 +109,44 @@ size_t rcre_neon_find_substr(const uint8_t* hay, size_t hay_len,
 void rcre_neon_ascii_to_lower(const uint8_t* src, uint8_t* dst, size_t len);
 void rcre_neon_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
 
-/* H0 (2.1.0): F64 cells — NEON doubles are 128-bit / 4-wide */
+/* H0 (2.1.0): F64 cells — NEON doubles are 128-bit / 2-wide */
 void rcre_neon_gemm_f64(size_t M, size_t N, size_t K, double alpha,
                         const double* A, size_t lda, const double* B, size_t ldb,
                         double beta, double* C, size_t ldc);
+void rcre_neon_gemm_f32_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, float alpha,
+                           const float* A, size_t lda,
+                           const float* B, size_t ldb,
+                           float beta, float* C, size_t ldc,
+                           RCRE_Arena* scratch);
+void rcre_neon_gemm_f64_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, double alpha,
+                           const double* A, size_t lda,
+                           const double* B, size_t ldb,
+                           double beta, double* C, size_t ldc,
+                           RCRE_Arena* scratch);
+void rcre_neon_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
+                         const uint16_t* A, size_t lda,
+                         const uint16_t* B, size_t ldb,
+                         float beta, float* C, size_t ldc);
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+void rcre_neon_gemm_bf16_bfmmla(size_t M, size_t N, size_t K, float alpha,
+                                const uint16_t* A, size_t lda,
+                                const uint16_t* B, size_t ldb,
+                                float beta, float* C, size_t ldc);
+#endif
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+void rcre_neon_gemm_i8_sdot(size_t M, size_t N, size_t K,
+                            const int8_t* A, size_t lda,
+                            const int8_t* B, size_t ldb,
+                            int32_t* C, size_t ldc);
+#endif
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+void rcre_neon_gemm_i8_i8mm(size_t M, size_t N, size_t K,
+                            const int8_t* A, size_t lda,
+                            const int8_t* B, size_t ldb,
+                            int32_t* C, size_t ldc);
+#endif
 double rcre_neon_dot_f64(const double* x, const double* y, size_t n);
 void rcre_neon_axpy_f64(size_t n, double alpha, const double* x, double* y);
 void rcre_neon_gemv_f64(size_t M, size_t N, double alpha, const double* A, size_t lda,
@@ -116,6 +162,22 @@ double rcre_neon_sum_f64(const double* x, size_t n);
 void rcre_avx2_gemm_f64(size_t M, size_t N, size_t K, double alpha,
                         const double* A, size_t lda, const double* B, size_t ldb,
                         double beta, double* C, size_t ldc);
+void rcre_avx2_gemm_f32_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, float alpha,
+                           const float* A, size_t lda,
+                           const float* B, size_t ldb,
+                           float beta, float* C, size_t ldc,
+                           RCRE_Arena* scratch);
+void rcre_avx2_gemm_f64_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, double alpha,
+                           const double* A, size_t lda,
+                           const double* B, size_t ldb,
+                           double beta, double* C, size_t ldc,
+                           RCRE_Arena* scratch);
+void rcre_avx2_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
+                         const uint16_t* A, size_t lda,
+                         const uint16_t* B, size_t ldb,
+                         float beta, float* C, size_t ldc);
 double rcre_avx2_dot_f64(const double* x, const double* y, size_t n);
 void rcre_avx2_axpy_f64(size_t n, double alpha, const double* x, double* y);
 void rcre_avx2_gemv_f64(size_t M, size_t N, double alpha, const double* A, size_t lda,
@@ -128,6 +190,26 @@ double rcre_avx2_sum_f64(const double* x, size_t n);
 void rcre_avx512_gemm_f64(size_t M, size_t N, size_t K, double alpha,
                           const double* A, size_t lda, const double* B, size_t ldb,
                           double beta, double* C, size_t ldc);
+void rcre_avx512_gemm_f32_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, float alpha,
+                             const float* A, size_t lda,
+                             const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc,
+                             RCRE_Arena* scratch);
+void rcre_avx512_gemm_f64_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, double alpha,
+                             const double* A, size_t lda,
+                             const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc,
+                             RCRE_Arena* scratch);
+void rcre_avx512_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
+                           const uint16_t* A, size_t lda,
+                           const uint16_t* B, size_t ldb,
+                           float beta, float* C, size_t ldc);
+void rcre_avx512_gemm_bf16_hw(size_t M, size_t N, size_t K, float alpha,
+                              const uint16_t* A, size_t lda,
+                              const uint16_t* B, size_t ldb,
+                              float beta, float* C, size_t ldc);
 double rcre_avx512_dot_f64(const double* x, const double* y, size_t n);
 void rcre_avx512_axpy_f64(size_t n, double alpha, const double* x, double* y);
 void rcre_avx512_gemv_f64(size_t M, size_t N, double alpha, const double* A, size_t lda,
@@ -166,17 +248,6 @@ size_t rcre_avx2_find_substr(const uint8_t* hay, size_t hay_len,
                              const uint8_t* needle, size_t needle_len);
 void rcre_avx2_ascii_to_lower(const uint8_t* src, uint8_t* dst, size_t len);
 void rcre_avx2_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
-
-/* H0 (2.1.0): F64 cells — AVX2 doubles are 256-bit / 4-wide */
-void rcre_avx2_gemm_f64(size_t M, size_t N, size_t K, double alpha,
-                        const double* A, size_t lda, const double* B, size_t ldb,
-                        double beta, double* C, size_t ldc);
-double rcre_avx2_dot_f64(const double* x, const double* y, size_t n);
-void rcre_avx2_axpy_f64(size_t n, double alpha, const double* x, double* y);
-void rcre_avx2_gemv_f64(size_t M, size_t N, double alpha, const double* A, size_t lda,
-                        const double* x, double beta, double* y);
-void rcre_avx2_scale_f64(size_t n, double alpha, double* x);
-double rcre_avx2_sum_f64(const double* x, size_t n);
 #endif
 
 /* x86 AVX-512 512-bit Micro-Kernels */
@@ -201,6 +272,12 @@ void rcre_wasm_gemm_f32(size_t M, size_t N, size_t K, float alpha,
                         const float* A, size_t lda, 
                         const float* B, size_t ldb, 
                         float beta, float* C, size_t ldc);
+void rcre_wasm_gemm_f32_ex(bool transA, bool transB,
+                           size_t M, size_t N, size_t K, float alpha,
+                           const float* A, size_t lda,
+                           const float* B, size_t ldb,
+                           float beta, float* C, size_t ldc,
+                           RCRE_Arena* scratch);
 
 void rcre_wasm_gemv_f32(size_t M, size_t K, float alpha,
                         const float* A, size_t lda,
