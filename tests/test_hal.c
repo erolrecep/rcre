@@ -7,6 +7,9 @@
 #include "hal_internal.h"
 #include "test_framework.h"
 #include <math.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 #define EPSILON 1e-4f
 
@@ -469,8 +472,18 @@ static void test_hal_gemm_i8_and_bf16(void) {
     uint32_t feats = rcre_cpu_get_features();
     ASSERT_TRUE(feats & RCRE_CPU_FEAT_NEON);
     ASSERT_TRUE(feats & RCRE_CPU_FEAT_ARM_DOTPROD);
-    ASSERT_TRUE(feats & RCRE_CPU_FEAT_ARM_BF16);
-    ASSERT_TRUE(feats & RCRE_CPU_FEAT_ARM_I8MM);
+    /* BF16 and I8MM are ARMv8.6 features: present on M2 and later, absent on
+     * M1. The probe must mirror what the OS reports, not assume a chip
+     * generation. */
+    {
+        int has_bf16 = 0, has_i8mm = 0;
+        size_t sz = sizeof(int);
+        if (sysctlbyname("hw.optional.arm.FEAT_BF16", &has_bf16, &sz, nullptr, 0) != 0) has_bf16 = 0;
+        sz = sizeof(int);
+        if (sysctlbyname("hw.optional.arm.FEAT_I8MM", &has_i8mm, &sz, nullptr, 0) != 0) has_i8mm = 0;
+        ASSERT_TRUE(((feats & RCRE_CPU_FEAT_ARM_BF16) != 0) == (has_bf16 != 0));
+        ASSERT_TRUE(((feats & RCRE_CPU_FEAT_ARM_I8MM) != 0) == (has_i8mm != 0));
+    }
 #endif
 }
 
