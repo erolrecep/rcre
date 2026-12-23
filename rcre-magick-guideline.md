@@ -54,7 +54,7 @@ flowchart LR
 | [`src/rm_ops_filter.c`](projects/rcre-magick/src/rm_ops_filter.c) | SIMD 3×3 & general odd `K×K` convolve, true separable H→V Gaussian blur, sharpen, unsharp, O(r) separable morphology |
 | [`src/rm_ops_geom.c`](projects/rcre-magick/src/rm_ops_geom.c) | Parallel 16-filter GM-exact continuous resampler, crop, flip, flop, rotate90/arbitrary, trim, extent, border, flatten, composite, append, montage |
 | [`src/rm_ops_palette.c`](projects/rcre-magick/src/rm_ops_palette.c) | Optimal k-color palette quantization via `rcre_ml_emeans_fit_ex` + `rcre_ml_emeans_assign` |
-| [`src/rm_pipeline.c`](projects/rcre-magick/src/rm_pipeline.c) | Strip-streaming DAG executor with exact cumulative halo padding and top/bottom edge re-clamping |
+| [`src/rm_pipeline.c`](projects/rcre-magick/src/rm_pipeline.c) | Strip-streaming DAG adapter delegating fused segments directly to core `src/cv/strip_pipeline.c` (`rcre_cv_strip_pipeline_run`) |
 | [`src/rm_codec.c`](projects/rcre-magick/src/rm_codec.c) | `null:` sink, 8/16-bit PNM, RCRE zero-dep BMP/PNG/JPEG, opt-in `libpng`/`libjpeg`/`libtiff`/`libwebp` delegates |
 | [`src/rm_exif.c`](projects/rcre-magick/src/rm_exif.c) | Bounds-checked standalone TIFF (LE/BE) & JPEG APP1 EXIF parser (IFD0, ExifIFD, GPSIFD) |
 | [`src/rm_qr.c`](projects/rcre-magick/src/rm_qr.c) | ISO/IEC 18004 byte-mode QR code generator (versions 1–10, ECC L/M/Q/H, N1–N4 mask penalty selection) |

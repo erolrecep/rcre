@@ -35,6 +35,7 @@ emcc -std=c2x -D_GNU_SOURCE -DRCRE_NO_CODEC -O3 -msimd128 -ffp-contract=off \
   "$RCRE_DIR/src/core/slice.c" \
   "$RCRE_DIR/src/core/str.c" \
   "$RCRE_DIR/src/core/threadpool.c" \
+  "$RCRE_DIR/src/cv/strip_pipeline.c" \
   "$RCRE_DIR/src/ml/e_means.c" \
   "$RCRE_DIR/src/hal/cpu_probe.c" \
   "$RCRE_DIR/src/hal/hal_dispatch.c" \

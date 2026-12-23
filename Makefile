@@ -145,6 +145,7 @@ SRCS = src/core/arena.c \
        src/cv/color.c \
        src/cv/geom.c \
        src/cv/resize_gm.c \
+       src/cv/strip_pipeline.c \
        src/cv/filter.c \
        src/cv/fft.c \
        src/cv/features.c \
@@ -264,7 +265,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
 
 default: help
 
@@ -276,7 +277,7 @@ all: $(LIB) $(DYLIB) $(AMALGAMATED_HEADER) $(EXAMPLE_BINS)
 
 dist: $(AMALGAMATED_HEADER)
 
-$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h src/hal/gemm_blis.h scripts/amalgamate.py
+$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h include/rcre_transformer.h include/extras/rcre_gpu.h src/hal/gemm_blis.h scripts/amalgamate.py
 	@mkdir -p dist
 	python3 scripts/amalgamate.py
 
@@ -313,7 +314,10 @@ $(TSAN_LIB): $(TSAN_BASE_OBJS)
 
 # H6 CUDA backend: host side compiles with the C compiler (+ CUDA includes),
 # kernels with nvcc. Only exist when HAVE_CUDA=1.
-src/extras/gpu_cuda.o: src/extras/gpu_cuda.c
+src/extras/gpu_ctx.o: src/extras/gpu_ctx.c include/extras/rcre_gpu.h include/rcre.h
+	$(CC) $(CFLAGS) -Isrc/extras -c $< -o $@
+
+src/extras/gpu_cuda.o: src/extras/gpu_cuda.c include/extras/rcre_gpu.h include/rcre.h
 	$(CC) $(CFLAGS) -I$(CUDA_HOME)/include -fPIC -c $< -o $@
 
 src/extras/gpu_kernels.o: src/extras/gpu_kernels.cu
@@ -596,6 +600,13 @@ bin/bench_roofline: benchmarks/bench_roofline.c $(LIB)
 
 RCRE_BENCH_OUT ?= build/bench_regression_latest.json
 BENCH_BASELINE ?=
+
+bin/bench_kv_cache: benchmarks/bench_kv_cache.c $(LIB)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< $(LIB) -lm -lpthread -o $@
+
+bench_kv_cache: bin/bench_kv_cache
+	@bin/bench_kv_cache
 
 bin/bench_regression: benchmarks/bench_regression.c $(LIB)
 	@mkdir -p bin

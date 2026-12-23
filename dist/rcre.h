@@ -590,6 +590,91 @@ RCRE_NODISCARD int rcre_cv_filter_emboss(RCRE_Tensor* kernel, RCRE_Arena* arena)
  */
 RCRE_NODISCARD int rcre_cv_filter_highpass(RCRE_Tensor* kernel, RCRE_Arena* arena);
 
+/* --- Bounded Strip-Streaming CV DAG Pipeline (Zero-Alloc Per-Strip) --- */
+
+#define RCRE_CV_STRIP_MAX_STAGES 32
+
+typedef enum {
+    RCRE_CV_MORPH_ERODE  = 0,
+    RCRE_CV_MORPH_DILATE = 1,
+    RCRE_CV_MORPH_OPEN   = 2,
+    RCRE_CV_MORPH_CLOSE  = 3
+} RCRE_CV_MorphOp;
+
+/**
+ * @brief Custom stage callback for strip-streaming CV pipelines.
+ *        Processes contiguous [buf_height, width, channels] float32 HWC data.
+ *        `aux` is a pre-allocated scratch buffer of identical byte size.
+ */
+typedef void (*rcre_cv_strip_stage_fn)(float* dst, const float* src, float* aux,
+                                       size_t width, size_t buf_height,
+                                       size_t channels, void* user_data);
+
+typedef enum {
+    RCRE_CV_STAGE_SCALE_SHIFT = 0,
+    RCRE_CV_STAGE_CLAMP,
+    RCRE_CV_STAGE_GAMMA,
+    RCRE_CV_STAGE_CONTRAST,
+    RCRE_CV_STAGE_NEGATE,
+    RCRE_CV_STAGE_THRESHOLD,
+    RCRE_CV_STAGE_RGB_TO_GRAY,
+    RCRE_CV_STAGE_CONVOLVE_2D,
+    RCRE_CV_STAGE_GAUSSIAN_BLUR,
+    RCRE_CV_STAGE_SHARPEN,
+    RCRE_CV_STAGE_SOBEL_MAG,
+    RCRE_CV_STAGE_MORPHOLOGY,
+    RCRE_CV_STAGE_CUSTOM
+} RCRE_CV_StripStageType;
+
+typedef struct RCRE_CV_StripStage {
+    RCRE_CV_StripStageType type;
+    union {
+        struct { int channel; float scale; float shift; } scale_shift;
+        struct { float min_val; float max_val; } clamp;
+        struct { float gamma; bool preserve_alpha; } gamma;
+        struct { float amount; bool preserve_alpha; } contrast;
+        struct { bool preserve_alpha; } negate;
+        struct { float thresh; bool preserve_alpha; } threshold;
+        struct { bool preserve_alpha; } rgb_to_gray;
+        struct { float k[49]; int ksize; bool auto_norm; bool clamp_01; bool preserve_alpha; } convolve;
+        struct { float sigma; bool preserve_alpha; } blur;
+        struct { float sigma; float amount; bool clamp_01; bool preserve_alpha; } sharpen;
+        struct { bool preserve_alpha; } sobel;
+        struct { RCRE_CV_MorphOp op; int radius; bool preserve_alpha; } morph;
+        struct { rcre_cv_strip_stage_fn fn; void* user_data; int halo_radius; } custom;
+    } p;
+} RCRE_CV_StripStage;
+
+typedef struct RCRE_CV_StripPipeline {
+    RCRE_CV_StripStage stages[RCRE_CV_STRIP_MAX_STAGES];
+    size_t count;
+    size_t strip_height; /* Default: 64 rows when 0 */
+} RCRE_CV_StripPipeline;
+
+typedef struct RCRE_CV_StripStats {
+    size_t peak_scratch_bytes;   /* Per-worker strip arena bytes */
+    size_t total_scratch_bytes;  /* Aggregate scratch bytes across workers */
+    size_t eager_equiv_bytes;    /* Total intermediate bytes if materialized eagerly */
+    size_t strips_processed;
+    int    cumulative_halo;
+    double elapsed_ms;
+} RCRE_CV_StripStats;
+
+void rcre_cv_strip_pipeline_init(RCRE_CV_StripPipeline* p);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_add(RCRE_CV_StripPipeline* p, RCRE_CV_StripStage stage);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_halo(const RCRE_CV_StripPipeline* p);
+RCRE_NODISCARD size_t rcre_cv_strip_pipeline_scratch_bytes(const RCRE_CV_StripPipeline* p,
+                                                           size_t width, size_t channels,
+                                                           size_t num_workers);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_run(const RCRE_CV_StripPipeline* p,
+                                              const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                              RCRE_ThreadPool* pool, RCRE_Arena* scratch,
+                                              RCRE_CV_StripStats* stats);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_run_eager(const RCRE_CV_StripPipeline* p,
+                                                    const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                                    RCRE_Arena* scratch,
+                                                    RCRE_CV_StripStats* stats);
+
 /* --- Feature Detection, Descriptors & Matching --- */
 
 typedef struct RCRE_CV_Point {
@@ -3515,14 +3600,31 @@ typedef struct {
     bool owns_heap;
 } RCRE_GPTActs;
 
+/* Storage precision for the inference Key-Value (KV) Cache */
+typedef enum {
+    RCRE_KV_F32 = 0,   /* Full 32-bit float (default, exact parity)         */
+    RCRE_KV_F16 = 1,   /* IEEE-754 half precision (2x memory reduction)     */
+    RCRE_KV_Q8  = 2    /* Per-(layer,head,pos) int8 + f32 scale (~3.6-4x)   */
+} RCRE_KVDType;
+
 /* Inference Key-Value (KV) Cache for O(1) Token Generation */
 typedef struct {
-    float *k;          /* Key cache: (L, H, max_T, d_k)                      */
-    float *v;          /* Value cache: (L, H, max_T, d_k)                    */
+    float *k;          /* F32 Key cache view (NULL for F16/Q8)               */
+    float *v;          /* F32 Value cache view (NULL for F16/Q8)             */
     int max_seq_len;
     int current_pos;
     RCRE_Arena *arena;
     bool owns_heap;
+    /* Extended precision / metadata fields (appended for compatibility) */
+    RCRE_KVDType dtype;
+    int num_layers;
+    int num_heads;
+    int head_dim;
+    void *k_data;      /* Raw K storage: [L, H, max_T, d_k]                  */
+    void *v_data;      /* Raw V storage: [L, H, max_T, d_k]                  */
+    float *k_scales;   /* Per-slot scales for RCRE_KV_Q8: [L, H, max_T]      */
+    float *v_scales;   /* Per-slot scales for RCRE_KV_Q8: [L, H, max_T]      */
+    size_t storage_bytes; /* Total K + V (+ scales) backing bytes            */
 } RCRE_KVCache;
 
 /* AdamW Optimizer Configuration for Transformers */
@@ -3658,11 +3760,16 @@ void rcre_gpt_backward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inpu
 
 /* KV-Cache Functions */
 RCRE_NODISCARD RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena);
+RCRE_NODISCARD RCRE_KVCache* rcre_kv_cache_create_ex(RCRE_GPTConfig config, RCRE_KVDType dtype, RCRE_Arena *arena);
 void rcre_kv_cache_reset(RCRE_KVCache *cache);
 void rcre_kv_cache_free(RCRE_KVCache *cache);
 /* Returns false on invalid pos/token or allocation failure (out_logits
  * left unchanged). */
 bool rcre_gpt_forward_token(RCRE_GPTModel *model, RCRE_KVCache *cache, int token, int pos, float *out_logits);
+/* Batched prefill / chunked forward pass writing tokens[0..num_tokens-1]
+ * starting at start_pos into cache. If out_last_logits is non-NULL, runs
+ * final LayerNorm + LM head on the last token only. */
+bool rcre_gpt_forward_tokens(RCRE_GPTModel *model, RCRE_KVCache *cache, const int *tokens, int num_tokens, int start_pos, float *out_last_logits);
 
 /* ========================================================================= */
 /* Tokenization Subsystems                                                   */
@@ -6896,6 +7003,8 @@ RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
 typedef struct RCRE_GpuCtx RCRE_GpuCtx;
 /** Opaque device buffer. */
 typedef struct RCRE_GpuBuf RCRE_GpuBuf;
+/** Opaque reusable asynchronous command batch. */
+typedef struct RCRE_GpuBatch RCRE_GpuBatch;
 
 
 /* ========================================================================= */
@@ -6930,6 +7039,26 @@ typedef struct RCRE_GpuBackend {
     int (*dot_f64)(RCRE_GpuCtx*, size_t n, RCRE_GpuBuf*, RCRE_GpuBuf*, RCRE_GpuBuf*);
     int (*philox_fill)(RCRE_GpuCtx*, size_t n, uint64_t c0, uint64_t key,
                        RCRE_GpuBuf*);
+    /* Optional lifecycle, async transfer, device-resident CG, and event hooks
+     * (appended for ABI compatibility; NULL entries fall back cleanly). */
+    int (*open_ctx)(RCRE_GpuCtx* ctx);
+    void (*close_ctx)(RCRE_GpuCtx* ctx);
+    int (*h2d_async)(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, const void* src, size_t bytes);
+    int (*d2h_async)(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes);
+    int (*d2d)(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, RCRE_GpuBuf* src, size_t bytes);
+    int (*xpby_f64)(RCRE_GpuCtx* ctx, size_t n, double b, RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+    int (*mul_f64)(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* a, RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+    int (*cg_update_xr_f64)(RCRE_GpuCtx* ctx, size_t n,
+                            RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_den,
+                            RCRE_GpuBuf* p, RCRE_GpuBuf* w,
+                            RCRE_GpuBuf* x, RCRE_GpuBuf* r);
+    int (*cg_update_p_f64)(RCRE_GpuCtx* ctx, size_t n,
+                           RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_gam_new,
+                           RCRE_GpuBuf* z, RCRE_GpuBuf* p);
+    void* (*event_create)(RCRE_GpuCtx* ctx);
+    void (*event_destroy)(RCRE_GpuCtx* ctx, void* ev);
+    int (*event_record)(RCRE_GpuCtx* ctx, void* ev);
+    int (*event_wait)(RCRE_GpuCtx* ctx, void* ev);
 } RCRE_GpuBackend;
 
 /**
@@ -6951,7 +7080,8 @@ RCRE_NODISCARD RCRE_GpuCtx* rcre_gpu_open_named(const char* backend);
  * user code treats both as opaque). */
 struct RCRE_GpuCtx {
     struct RCRE_GpuBackend* be;
-    void* priv;   /* backend-private state (device handle, ...) */
+    void* priv;   /* backend-private state (device handle, stream, ...) */
+    RCRE_GpuBuf* host_scratch[3]; /* reusable grow-only staging buffers */
 };
 struct RCRE_GpuBuf {
     RCRE_GpuCtx* ctx;
@@ -6981,6 +7111,15 @@ RCRE_NODISCARD int rcre_gpu_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
                                 const void* src, size_t bytes);
 /** Device -> host copy (up to buf->bytes). */
 RCRE_NODISCARD int rcre_gpu_d2h(RCRE_GpuCtx* ctx, void* dst,
+                                RCRE_GpuBuf* src, size_t bytes);
+/** Asynchronous host -> device copy (stream-ordered; falls back to sync). */
+RCRE_NODISCARD int rcre_gpu_h2d_async(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
+                                      const void* src, size_t bytes);
+/** Asynchronous device -> host copy (stream-ordered; falls back to sync). */
+RCRE_NODISCARD int rcre_gpu_d2h_async(RCRE_GpuCtx* ctx, void* dst,
+                                      RCRE_GpuBuf* src, size_t bytes);
+/** Device -> device copy (stream-ordered, zero host bounce). */
+RCRE_NODISCARD int rcre_gpu_d2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
                                 RCRE_GpuBuf* src, size_t bytes);
 /** @brief Flush pending work. No-op on the CPU backend. */
 RCRE_NODISCARD int rcre_gpu_synchronize(RCRE_GpuCtx* ctx);
@@ -7039,6 +7178,103 @@ RCRE_NODISCARD int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n,
 RCRE_NODISCARD int rcre_gpu_dot_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
                                         RCRE_GpuBuf* x, RCRE_GpuBuf* y,
                                         RCRE_GpuBuf* out);
+
+/** y = x + b * y (f64, device-resident). */
+RCRE_NODISCARD int rcre_gpu_xpby_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                         double b, RCRE_GpuBuf* x,
+                                         RCRE_GpuBuf* y);
+/** y = a * x (elementwise f64, device-resident; Jacobi preconditioner apply). */
+RCRE_NODISCARD int rcre_gpu_mul_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                        RCRE_GpuBuf* a, RCRE_GpuBuf* x,
+                                        RCRE_GpuBuf* y);
+/** Device-resident CG update: alpha = (*d_gam)/(*d_den); x += alpha*p; r -= alpha*w. */
+RCRE_NODISCARD int rcre_gpu_cg_update_xr_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                                 RCRE_GpuBuf* d_gam,
+                                                 RCRE_GpuBuf* d_den,
+                                                 RCRE_GpuBuf* p,
+                                                 RCRE_GpuBuf* w,
+                                                 RCRE_GpuBuf* x,
+                                                 RCRE_GpuBuf* r);
+/** Device-resident CG update: beta = (*d_gam_new)/(*d_gam); p = z + beta*p.
+ *  Does NOT mutate *d_gam (caller issues d2d(d_gam, d_gam_new, 8) afterward). */
+RCRE_NODISCARD int rcre_gpu_cg_update_p_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                                RCRE_GpuBuf* d_gam,
+                                                RCRE_GpuBuf* d_gam_new,
+                                                RCRE_GpuBuf* z,
+                                                RCRE_GpuBuf* p);
+
+/* ---- explicit async command batch API ------------------------------------ */
+
+RCRE_NODISCARD RCRE_GpuBatch* rcre_gpu_batch_begin(RCRE_GpuCtx* ctx);
+void rcre_gpu_batch_reset(RCRE_GpuBatch* batch);
+RCRE_NODISCARD size_t rcre_gpu_batch_len(const RCRE_GpuBatch* batch);
+RCRE_NODISCARD int rcre_gpu_batch_submit(RCRE_GpuBatch* batch);
+RCRE_NODISCARD int rcre_gpu_batch_wait(RCRE_GpuBatch* batch);
+void rcre_gpu_batch_end(RCRE_GpuBatch* batch);
+
+RCRE_NODISCARD int rcre_gpu_batch_h2d(RCRE_GpuBatch* batch, RCRE_GpuBuf* dst,
+                                      const void* src, size_t bytes);
+RCRE_NODISCARD int rcre_gpu_batch_d2h(RCRE_GpuBatch* batch, void* dst,
+                                      RCRE_GpuBuf* src, size_t bytes);
+RCRE_NODISCARD int rcre_gpu_batch_d2d(RCRE_GpuBatch* batch, RCRE_GpuBuf* dst,
+                                      RCRE_GpuBuf* src, size_t bytes);
+RCRE_NODISCARD int rcre_gpu_batch_gemm_f32(RCRE_GpuBatch* batch,
+                                           size_t m, size_t n, size_t k,
+                                           float alpha,
+                                           RCRE_GpuBuf* A, size_t lda,
+                                           RCRE_GpuBuf* B, size_t ldb,
+                                           float beta,
+                                           RCRE_GpuBuf* C, size_t ldc);
+RCRE_NODISCARD int rcre_gpu_batch_gemm_f64(RCRE_GpuBatch* batch,
+                                           size_t m, size_t n, size_t k,
+                                           double alpha,
+                                           RCRE_GpuBuf* A, size_t lda,
+                                           RCRE_GpuBuf* B, size_t ldb,
+                                           double beta,
+                                           RCRE_GpuBuf* C, size_t ldc);
+RCRE_NODISCARD int rcre_gpu_batch_spmv_f32(RCRE_GpuBatch* batch, size_t rows,
+                                           RCRE_GpuBuf* row_ptr,
+                                           RCRE_GpuBuf* col_idx,
+                                           RCRE_GpuBuf* values,
+                                           RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_spmv_f64(RCRE_GpuBatch* batch, size_t rows,
+                                           RCRE_GpuBuf* row_ptr,
+                                           RCRE_GpuBuf* col_idx,
+                                           RCRE_GpuBuf* values,
+                                           RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_axpy_f32(RCRE_GpuBatch* batch, size_t n,
+                                           float a, RCRE_GpuBuf* x,
+                                           RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_axpy_f64(RCRE_GpuBatch* batch, size_t n,
+                                           double a, RCRE_GpuBuf* x,
+                                           RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_dot_f32(RCRE_GpuBatch* batch, size_t n,
+                                          RCRE_GpuBuf* x, RCRE_GpuBuf* y,
+                                          RCRE_GpuBuf* out);
+RCRE_NODISCARD int rcre_gpu_batch_dot_f64(RCRE_GpuBatch* batch, size_t n,
+                                          RCRE_GpuBuf* x, RCRE_GpuBuf* y,
+                                          RCRE_GpuBuf* out);
+RCRE_NODISCARD int rcre_gpu_batch_xpby_f64(RCRE_GpuBatch* batch, size_t n,
+                                           double b, RCRE_GpuBuf* x,
+                                           RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_mul_f64(RCRE_GpuBatch* batch, size_t n,
+                                          RCRE_GpuBuf* a, RCRE_GpuBuf* x,
+                                          RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_cg_update_xr_f64(RCRE_GpuBatch* batch, size_t n,
+                                                   RCRE_GpuBuf* d_gam,
+                                                   RCRE_GpuBuf* d_den,
+                                                   RCRE_GpuBuf* p,
+                                                   RCRE_GpuBuf* w,
+                                                   RCRE_GpuBuf* x,
+                                                   RCRE_GpuBuf* r);
+RCRE_NODISCARD int rcre_gpu_batch_cg_update_p_f64(RCRE_GpuBatch* batch, size_t n,
+                                                  RCRE_GpuBuf* d_gam,
+                                                  RCRE_GpuBuf* d_gam_new,
+                                                  RCRE_GpuBuf* z,
+                                                  RCRE_GpuBuf* p);
+RCRE_NODISCARD int rcre_gpu_batch_philox4x32_fill(RCRE_GpuBatch* batch, size_t n,
+                                                  uint64_t counter0, uint64_t key,
+                                                  RCRE_GpuBuf* out);
 
 /** out[j] = philox4x32(counter0 + j/4, key)[j%4] (n uint32 words).
  *  Bit-identical to rcre_rng_philox4x32_fill on every backend
@@ -9490,13 +9726,13 @@ void rcre_transformer_gemm(
 /* ========================================================================= */
 /*
  * Arena-resident models checkpoint their arena (one bump per step, zero
- * steady-state heap); heap models use checked malloc/free. 15 blocks is the
- * design maximum for any single call.
+ * steady-state heap); heap models use checked malloc/free. 24 blocks covers
+ * batched prefill and quantized KV scratch panels with headroom.
  */
 typedef struct {
     RCRE_Arena *arena;
     RCRE_ArenaTemp tmp;
-    void *heap[15];
+    void *heap[24];
     size_t n_heap;
 } GPTScratch;
 
@@ -9507,6 +9743,7 @@ static inline void gpt_scratch_begin(GPTScratch *s, RCRE_Arena *arena) {
 }
 
 static inline float *gpt_scratch_alloc(GPTScratch *s, size_t bytes) {
+    if (!s->arena && s->n_heap >= 24) return nullptr;
     float *p = (float*)rcre_transformer_alloc_mem(s->arena, bytes, 64);
     if (p && !s->arena) s->heap[s->n_heap++] = p;
     return p;
@@ -24147,7 +24384,7 @@ RCRE_NODISCARD int rcre_spsa_f64(int n, double (*fun)(const double*, void*),
 }
 
 /* --- Source: gpu_ctx.c --- */
-/* RCRE H6 — GPU bridge: context plumbing + CPU reference backend (2.3.0)
+/* RCRE H6 — GPU bridge: context plumbing, async batch queue + CPU backend
  *
  * The context vtable isolates every backend (cuda/metal/cpu) behind one
  * C ABI (include/extras/rcre_gpu.h). This file is ALWAYS compiled:
@@ -24155,16 +24392,17 @@ RCRE_NODISCARD int rcre_spsa_f64(int n, double (*fun)(const double*, void*),
  *   - it owns the backend registry (backends self-register from a C
  *     constructor — the H5 hook lesson: no weak symbols, and the Makefile
  *     links the backend objects explicitly so their constructors run);
+ *   - it provides reusable host-convenience staging buffers (zero per-op
+ *     alloc/free churn) and explicit async command batching (RCRE_GpuBatch);
  *   - it implements the "cpu" backend: the conformance oracle. Its ops
  *     delegate to the SAME core/HAL functions the CPU solver paths use
  *     (rcre_linalg_gemm_*, rcre_spmv_*, rcre_linalg_axpy_*,
  *     rcre_linalg_dot_*, rcre_rng_philox4x32_fill), so CPU-backend
- *     results are BIT-IDENTICAL to the CPU reference by construction —
- *     device backends are gated against this with precision bars,
- *     except Philox (bit-identical by construction on every backend).
+ *     results are BIT-IDENTICAL to the CPU reference by construction.
  *
  * Zero-dependency: no vendor headers here.
  */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24176,7 +24414,7 @@ RCRE_NODISCARD int rcre_spsa_f64(int n, double (*fun)(const double*, void*),
 static RCRE_GpuBackend* g_backends[RCRE_GPU_MAX_BACKENDS];
 static int g_nbackends = 0;
 
-static RCRE_GpuBackend* backend_find(const char* name) {
+static RCRE_GpuBackend* gpu_ctx_backend_find(const char* name) {
     for (int i = 0; i < g_nbackends; ++i)
         if (strcmp(g_backends[i]->name, name) == 0) return g_backends[i];
     return NULL;
@@ -24184,7 +24422,7 @@ static RCRE_GpuBackend* backend_find(const char* name) {
 
 void rcre_gpu_register_backend(const char* name, RCRE_GpuBackend* be) {
     (void)name;
-    if (g_nbackends < RCRE_GPU_MAX_BACKENDS && !backend_find(be->name))
+    if (g_nbackends < RCRE_GPU_MAX_BACKENDS && !gpu_ctx_backend_find(be->name))
         g_backends[g_nbackends++] = be;
 }
 
@@ -24194,17 +24432,23 @@ void rcre_gpu_register_backend(const char* name, RCRE_GpuBackend* be) {
 
 int rcre_gpu_backend_available(const char* backend) {
     if (!backend) return 0;
-    RCRE_GpuBackend* be = backend_find(backend);
+    RCRE_GpuBackend* be = gpu_ctx_backend_find(backend);
     return (be && be->available()) ? 1 : 0;
 }
 
 RCRE_GpuCtx* rcre_gpu_open_named(const char* backend) {
     if (!backend) return NULL;
-    RCRE_GpuBackend* be = backend_find(backend);
+    RCRE_GpuBackend* be = gpu_ctx_backend_find(backend);
     if (!be || !be->available()) return NULL;
     RCRE_GpuCtx* ctx = (RCRE_GpuCtx*)calloc(1, sizeof(RCRE_GpuCtx));
     if (!ctx) return NULL;
     ctx->be = be;
+    if (be->open_ctx) {
+        if (be->open_ctx(ctx) != RCRE_OK) {
+            free(ctx);
+            return NULL;
+        }
+    }
     return ctx;
 }
 
@@ -24219,6 +24463,15 @@ RCRE_GpuCtx* rcre_gpu_open(void) {
 
 void rcre_gpu_close(RCRE_GpuCtx* ctx) {
     if (!ctx) return;
+    for (int i = 0; i < 3; ++i) {
+        if (ctx->host_scratch[i]) {
+            rcre_gpu_free(ctx->host_scratch[i]);
+            ctx->host_scratch[i] = NULL;
+        }
+    }
+    if (ctx->be && ctx->be->close_ctx) {
+        ctx->be->close_ctx(ctx);
+    }
     free(ctx);
 }
 
@@ -24270,20 +24523,55 @@ int rcre_gpu_d2h(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes) {
     return ctx->be->d2h(ctx, dst, src, bytes);
 }
 
+int rcre_gpu_h2d_async(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, const void* src, size_t bytes) {
+    if (!ctx || !dst || (src && !dst->native)) return RCRE_ERR_INVALID_ARG;
+    if (bytes > dst->bytes) return RCRE_ERR_INVALID_ARG;
+    if (ctx->be->h2d_async) return ctx->be->h2d_async(ctx, dst, src, bytes);
+    return ctx->be->h2d(ctx, dst, src, bytes);
+}
+
+int rcre_gpu_d2h_async(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes) {
+    if (!ctx || !src || !dst) return RCRE_ERR_INVALID_ARG;
+    if (bytes > src->bytes) return RCRE_ERR_INVALID_ARG;
+    if (ctx->be->d2h_async) return ctx->be->d2h_async(ctx, dst, src, bytes);
+    return ctx->be->d2h(ctx, dst, src, bytes);
+}
+
+int rcre_gpu_d2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, RCRE_GpuBuf* src, size_t bytes) {
+    if (!ctx || !dst || !src || dst->ctx != ctx || src->ctx != ctx)
+        return RCRE_ERR_INVALID_ARG;
+    if (bytes > dst->bytes || bytes > src->bytes) return RCRE_ERR_INVALID_ARG;
+    if (!ctx->be->d2d) return RCRE_ERR_INVALID_ARG;
+    return ctx->be->d2d(ctx, dst, src, bytes);
+}
+
 int rcre_gpu_synchronize(RCRE_GpuCtx* ctx) {
     if (!ctx) return RCRE_ERR_INVALID_ARG;
     return ctx->be->sync(ctx);
 }
 
 /* buffer sanity: b must exist, belong to ctx, and hold at least count*es */
-static int buf_ok(const RCRE_GpuCtx* ctx, const RCRE_GpuBuf* b,
-                  size_t count, size_t es) {
+static int gpu_ctx_buf_ok(const RCRE_GpuCtx* ctx, const RCRE_GpuBuf* b,
+                          size_t count, size_t es) {
     if (!b || b->ctx != ctx) return 0;
     return b->bytes >= count * es;
 }
 
+static RCRE_GpuBuf* gpu_ctx_ensure_scratch(RCRE_GpuCtx* ctx, int slot, size_t bytes) {
+    if (slot < 0 || slot >= 3) return NULL;
+    RCRE_GpuBuf* cur = ctx->host_scratch[slot];
+    if (cur && cur->bytes >= bytes) return cur;
+    if (cur) {
+        rcre_gpu_free(cur);
+        ctx->host_scratch[slot] = NULL;
+    }
+    cur = rcre_gpu_alloc(ctx, bytes);
+    ctx->host_scratch[slot] = cur;
+    return cur;
+}
+
 /* ========================================================================= */
-/* op dispatch (gemm/spmv/axpy/dot/philox)                                   */
+/* op dispatch (gemm/spmv/axpy/dot/xpby/mul/cg_update/philox)                */
 /* ========================================================================= */
 
 int rcre_gpu_gemm_f32_ctx(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
@@ -24292,8 +24580,8 @@ int rcre_gpu_gemm_f32_ctx(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
                           RCRE_GpuBuf* C, size_t ldc) {
     if (!ctx || !A || !B || !C || m == 0 || n == 0 || k == 0)
         return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, A, m * k, 4) || !buf_ok(ctx, B, k * n, 4) ||
-        !buf_ok(ctx, C, m * n, 4))
+    if (!gpu_ctx_buf_ok(ctx, A, m * k, 4) || !gpu_ctx_buf_ok(ctx, B, k * n, 4) ||
+        !gpu_ctx_buf_ok(ctx, C, m * n, 4))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->gemm_f32(ctx, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
 }
@@ -24304,8 +24592,8 @@ int rcre_gpu_gemm_f64_ctx(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
                           RCRE_GpuBuf* C, size_t ldc) {
     if (!ctx || !A || !B || !C || m == 0 || n == 0 || k == 0)
         return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, A, m * k, 8) || !buf_ok(ctx, B, k * n, 8) ||
-        !buf_ok(ctx, C, m * n, 8))
+    if (!gpu_ctx_buf_ok(ctx, A, m * k, 8) || !gpu_ctx_buf_ok(ctx, B, k * n, 8) ||
+        !gpu_ctx_buf_ok(ctx, C, m * n, 8))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->gemm_f64(ctx, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
 }
@@ -24314,11 +24602,11 @@ int rcre_gpu_spmv_f32_ctx(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* rp,
                           RCRE_GpuBuf* ci, RCRE_GpuBuf* val,
                           RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
     if (!ctx || !rp || !ci || !val || !x || !y) return RCRE_ERR_INVALID_ARG;
-    /* nnz from the values buffer (col_idx same length) */
     size_t nnz = val->bytes / 4;
-    if (!buf_ok(ctx, rp, rows + 1, sizeof(size_t)) ||
-        !buf_ok(ctx, ci, nnz, 4) || !buf_ok(ctx, x, rows, 4) ||
-        !buf_ok(ctx, y, rows, 4))
+    if (!gpu_ctx_buf_ok(ctx, rp, rows + 1, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(ctx, ci, nnz, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(ctx, x, rows, 4) ||
+        !gpu_ctx_buf_ok(ctx, y, rows, 4))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->spmv_f32(ctx, rows, rp, ci, val, x, y);
 }
@@ -24328,9 +24616,10 @@ int rcre_gpu_spmv_f64_ctx(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* rp,
                           RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
     if (!ctx || !rp || !ci || !val || !x || !y) return RCRE_ERR_INVALID_ARG;
     size_t nnz = val->bytes / 8;
-    if (!buf_ok(ctx, rp, rows + 1, sizeof(size_t)) ||
-        !buf_ok(ctx, ci, nnz, 8) || !buf_ok(ctx, x, rows, 8) ||
-        !buf_ok(ctx, y, rows, 8))
+    if (!gpu_ctx_buf_ok(ctx, rp, rows + 1, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(ctx, ci, nnz, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(ctx, x, rows, 8) ||
+        !gpu_ctx_buf_ok(ctx, y, rows, 8))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->spmv_f64(ctx, rows, rp, ci, val, x, y);
 }
@@ -24338,7 +24627,7 @@ int rcre_gpu_spmv_f64_ctx(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* rp,
 int rcre_gpu_axpy_f32_ctx(RCRE_GpuCtx* ctx, size_t n, float a,
                           RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
     if (!ctx || !x || !y) return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, x, n, 4) || !buf_ok(ctx, y, n, 4))
+    if (!gpu_ctx_buf_ok(ctx, x, n, 4) || !gpu_ctx_buf_ok(ctx, y, n, 4))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->axpy_f32(ctx, n, a, x, y);
 }
@@ -24346,7 +24635,7 @@ int rcre_gpu_axpy_f32_ctx(RCRE_GpuCtx* ctx, size_t n, float a,
 int rcre_gpu_axpy_f64_ctx(RCRE_GpuCtx* ctx, size_t n, double a,
                           RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
     if (!ctx || !x || !y) return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, x, n, 8) || !buf_ok(ctx, y, n, 8))
+    if (!gpu_ctx_buf_ok(ctx, x, n, 8) || !gpu_ctx_buf_ok(ctx, y, n, 8))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->axpy_f64(ctx, n, a, x, y);
 }
@@ -24354,8 +24643,8 @@ int rcre_gpu_axpy_f64_ctx(RCRE_GpuCtx* ctx, size_t n, double a,
 int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
                          RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
     if (!ctx || !x || !y || !out) return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, x, n, 4) || !buf_ok(ctx, y, n, 4) ||
-        !buf_ok(ctx, out, 1, 4))
+    if (!gpu_ctx_buf_ok(ctx, x, n, 4) || !gpu_ctx_buf_ok(ctx, y, n, 4) ||
+        !gpu_ctx_buf_ok(ctx, out, 1, 4))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->dot_f32(ctx, n, x, y, out);
 }
@@ -24363,45 +24652,506 @@ int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
 int rcre_gpu_dot_f64_ctx(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
                          RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
     if (!ctx || !x || !y || !out) return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, x, n, 8) || !buf_ok(ctx, y, n, 8) ||
-        !buf_ok(ctx, out, 1, 8))
+    if (!gpu_ctx_buf_ok(ctx, x, n, 8) || !gpu_ctx_buf_ok(ctx, y, n, 8) ||
+        !gpu_ctx_buf_ok(ctx, out, 1, 8))
         return RCRE_ERR_INVALID_ARG;
     return ctx->be->dot_f64(ctx, n, x, y, out);
+}
+
+int rcre_gpu_xpby_f64_ctx(RCRE_GpuCtx* ctx, size_t n, double b,
+                          RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!ctx || !x || !y || !ctx->be->xpby_f64) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(ctx, x, n, 8) || !gpu_ctx_buf_ok(ctx, y, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    return ctx->be->xpby_f64(ctx, n, b, x, y);
+}
+
+int rcre_gpu_mul_f64_ctx(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* a,
+                         RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!ctx || !a || !x || !y || !ctx->be->mul_f64) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(ctx, a, n, 8) || !gpu_ctx_buf_ok(ctx, x, n, 8) ||
+        !gpu_ctx_buf_ok(ctx, y, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    return ctx->be->mul_f64(ctx, n, a, x, y);
+}
+
+int rcre_gpu_cg_update_xr_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                  RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_den,
+                                  RCRE_GpuBuf* p, RCRE_GpuBuf* w,
+                                  RCRE_GpuBuf* x, RCRE_GpuBuf* r) {
+    if (!ctx || !ctx->be->cg_update_xr_f64) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(ctx, d_gam, 1, 8) || !gpu_ctx_buf_ok(ctx, d_den, 1, 8) ||
+        !gpu_ctx_buf_ok(ctx, p, n, 8) || !gpu_ctx_buf_ok(ctx, w, n, 8) ||
+        !gpu_ctx_buf_ok(ctx, x, n, 8) || !gpu_ctx_buf_ok(ctx, r, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    return ctx->be->cg_update_xr_f64(ctx, n, d_gam, d_den, p, w, x, r);
+}
+
+int rcre_gpu_cg_update_p_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                 RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_gam_new,
+                                 RCRE_GpuBuf* z, RCRE_GpuBuf* p) {
+    if (!ctx || !ctx->be->cg_update_p_f64) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(ctx, d_gam, 1, 8) || !gpu_ctx_buf_ok(ctx, d_gam_new, 1, 8) ||
+        !gpu_ctx_buf_ok(ctx, z, n, 8) || !gpu_ctx_buf_ok(ctx, p, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    return ctx->be->cg_update_p_f64(ctx, n, d_gam, d_gam_new, z, p);
 }
 
 int rcre_gpu_philox4x32_fill(RCRE_GpuCtx* ctx, size_t n, uint64_t counter0,
                              uint64_t key, RCRE_GpuBuf* out) {
     if (!ctx || !out) return RCRE_ERR_INVALID_ARG;
-    if (!buf_ok(ctx, out, n, 4)) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(ctx, out, n, 4)) return RCRE_ERR_INVALID_ARG;
     return ctx->be->philox_fill(ctx, n, counter0, key, out);
 }
 
 /* ========================================================================= */
-/* managed convenience                                                       */
+/* explicit async command batch                                              */
+/* ========================================================================= */
+
+typedef enum {
+    GPU_CMD_H2D = 1,
+    GPU_CMD_D2H,
+    GPU_CMD_D2D,
+    GPU_CMD_GEMM_F32,
+    GPU_CMD_GEMM_F64,
+    GPU_CMD_SPMV_F32,
+    GPU_CMD_SPMV_F64,
+    GPU_CMD_AXPY_F32,
+    GPU_CMD_AXPY_F64,
+    GPU_CMD_DOT_F32,
+    GPU_CMD_DOT_F64,
+    GPU_CMD_XPBY_F64,
+    GPU_CMD_MUL_F64,
+    GPU_CMD_CG_UPDATE_XR_F64,
+    GPU_CMD_CG_UPDATE_P_F64,
+    GPU_CMD_PHILOX
+} RCRE_GpuCmdOp;
+
+typedef struct {
+    RCRE_GpuCmdOp op;
+    size_t a, b, c, lda, ldb, ldc;
+    double dscalar1, dscalar2;
+    float  fscalar1, fscalar2;
+    uint64_t u1, u2;
+    const void* src_ptr;
+    void* dst_ptr;
+    RCRE_GpuBuf* bufs[6];
+} RCRE_GpuCmd;
+
+struct RCRE_GpuBatch {
+    RCRE_GpuCtx* ctx;
+    RCRE_GpuCmd* cmds;
+    size_t count;
+    size_t cap;
+    void* ev;
+    int submitted;
+};
+
+static int gpu_batch_push(RCRE_GpuBatch* batch, const RCRE_GpuCmd* cmd) {
+    if (!batch || !batch->ctx) return RCRE_ERR_INVALID_ARG;
+    if (batch->count == batch->cap) {
+        size_t ncap = batch->cap ? batch->cap * 2 : 32;
+        RCRE_GpuCmd* nc = (RCRE_GpuCmd*)realloc(batch->cmds, ncap * sizeof(RCRE_GpuCmd));
+        if (!nc) return RCRE_ERR_OUT_OF_MEMORY;
+        batch->cmds = nc;
+        batch->cap = ncap;
+    }
+    batch->cmds[batch->count++] = *cmd;
+    return RCRE_OK;
+}
+
+RCRE_GpuBatch* rcre_gpu_batch_begin(RCRE_GpuCtx* ctx) {
+    if (!ctx) return NULL;
+    RCRE_GpuBatch* b = (RCRE_GpuBatch*)calloc(1, sizeof(RCRE_GpuBatch));
+    if (!b) return NULL;
+    b->ctx = ctx;
+    if (ctx->be->event_create) {
+        b->ev = ctx->be->event_create(ctx);
+    }
+    return b;
+}
+
+void rcre_gpu_batch_reset(RCRE_GpuBatch* batch) {
+    if (!batch) return;
+    batch->count = 0;
+    batch->submitted = 0;
+}
+
+size_t rcre_gpu_batch_len(const RCRE_GpuBatch* batch) {
+    return batch ? batch->count : 0;
+}
+
+void rcre_gpu_batch_end(RCRE_GpuBatch* batch) {
+    if (!batch) return;
+    if (batch->ev && batch->ctx && batch->ctx->be->event_destroy) {
+        batch->ctx->be->event_destroy(batch->ctx, batch->ev);
+    }
+    free(batch->cmds);
+    free(batch);
+}
+
+int rcre_gpu_batch_h2d(RCRE_GpuBatch* batch, RCRE_GpuBuf* dst,
+                       const void* src, size_t bytes) {
+    if (!batch || !dst || dst->ctx != batch->ctx || bytes > dst->bytes)
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_H2D;
+    cmd.a = bytes;
+    cmd.bufs[0] = dst;
+    cmd.src_ptr = src;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_d2h(RCRE_GpuBatch* batch, void* dst,
+                       RCRE_GpuBuf* src, size_t bytes) {
+    if (!batch || !dst || !src || src->ctx != batch->ctx || bytes > src->bytes)
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_D2H;
+    cmd.a = bytes;
+    cmd.bufs[0] = src;
+    cmd.dst_ptr = dst;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_d2d(RCRE_GpuBatch* batch, RCRE_GpuBuf* dst,
+                       RCRE_GpuBuf* src, size_t bytes) {
+    if (!batch || !dst || !src || dst->ctx != batch->ctx || src->ctx != batch->ctx)
+        return RCRE_ERR_INVALID_ARG;
+    if (bytes > dst->bytes || bytes > src->bytes) return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_D2D;
+    cmd.a = bytes;
+    cmd.bufs[0] = dst;
+    cmd.bufs[1] = src;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_gemm_f32(RCRE_GpuBatch* batch, size_t m, size_t n, size_t k,
+                            float alpha, RCRE_GpuBuf* A, size_t lda,
+                            RCRE_GpuBuf* B, size_t ldb, float beta,
+                            RCRE_GpuBuf* C, size_t ldc) {
+    if (!batch || m == 0 || n == 0 || k == 0) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(batch->ctx, A, m * k, 4) ||
+        !gpu_ctx_buf_ok(batch->ctx, B, k * n, 4) ||
+        !gpu_ctx_buf_ok(batch->ctx, C, m * n, 4))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_GEMM_F32;
+    cmd.a = m; cmd.b = n; cmd.c = k;
+    cmd.lda = lda; cmd.ldb = ldb; cmd.ldc = ldc;
+    cmd.fscalar1 = alpha; cmd.fscalar2 = beta;
+    cmd.bufs[0] = A; cmd.bufs[1] = B; cmd.bufs[2] = C;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_gemm_f64(RCRE_GpuBatch* batch, size_t m, size_t n, size_t k,
+                            double alpha, RCRE_GpuBuf* A, size_t lda,
+                            RCRE_GpuBuf* B, size_t ldb, double beta,
+                            RCRE_GpuBuf* C, size_t ldc) {
+    if (!batch || m == 0 || n == 0 || k == 0) return RCRE_ERR_INVALID_ARG;
+    if (!gpu_ctx_buf_ok(batch->ctx, A, m * k, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, B, k * n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, C, m * n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_GEMM_F64;
+    cmd.a = m; cmd.b = n; cmd.c = k;
+    cmd.lda = lda; cmd.ldb = ldb; cmd.ldc = ldc;
+    cmd.dscalar1 = alpha; cmd.dscalar2 = beta;
+    cmd.bufs[0] = A; cmd.bufs[1] = B; cmd.bufs[2] = C;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_spmv_f32(RCRE_GpuBatch* batch, size_t rows,
+                            RCRE_GpuBuf* rp, RCRE_GpuBuf* ci,
+                            RCRE_GpuBuf* val, RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!batch || !rp || !ci || !val || !x || !y) return RCRE_ERR_INVALID_ARG;
+    size_t nnz = val->bytes / 4;
+    if (!gpu_ctx_buf_ok(batch->ctx, rp, rows + 1, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(batch->ctx, ci, nnz, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(batch->ctx, x, rows, 4) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, rows, 4))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_SPMV_F32;
+    cmd.a = rows;
+    cmd.bufs[0] = rp; cmd.bufs[1] = ci; cmd.bufs[2] = val;
+    cmd.bufs[3] = x; cmd.bufs[4] = y;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_spmv_f64(RCRE_GpuBatch* batch, size_t rows,
+                            RCRE_GpuBuf* rp, RCRE_GpuBuf* ci,
+                            RCRE_GpuBuf* val, RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!batch || !rp || !ci || !val || !x || !y) return RCRE_ERR_INVALID_ARG;
+    size_t nnz = val->bytes / 8;
+    if (!gpu_ctx_buf_ok(batch->ctx, rp, rows + 1, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(batch->ctx, ci, nnz, sizeof(size_t)) ||
+        !gpu_ctx_buf_ok(batch->ctx, x, rows, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, rows, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_SPMV_F64;
+    cmd.a = rows;
+    cmd.bufs[0] = rp; cmd.bufs[1] = ci; cmd.bufs[2] = val;
+    cmd.bufs[3] = x; cmd.bufs[4] = y;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_axpy_f32(RCRE_GpuBatch* batch, size_t n, float a,
+                            RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!batch || !gpu_ctx_buf_ok(batch->ctx, x, n, 4) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, n, 4))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_AXPY_F32;
+    cmd.a = n; cmd.fscalar1 = a;
+    cmd.bufs[0] = x; cmd.bufs[1] = y;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_axpy_f64(RCRE_GpuBatch* batch, size_t n, double a,
+                            RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!batch || !gpu_ctx_buf_ok(batch->ctx, x, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_AXPY_F64;
+    cmd.a = n; cmd.dscalar1 = a;
+    cmd.bufs[0] = x; cmd.bufs[1] = y;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_dot_f32(RCRE_GpuBatch* batch, size_t n,
+                           RCRE_GpuBuf* x, RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
+    if (!batch || !gpu_ctx_buf_ok(batch->ctx, x, n, 4) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, n, 4) ||
+        !gpu_ctx_buf_ok(batch->ctx, out, 1, 4))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_DOT_F32;
+    cmd.a = n;
+    cmd.bufs[0] = x; cmd.bufs[1] = y; cmd.bufs[2] = out;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_dot_f64(RCRE_GpuBatch* batch, size_t n,
+                           RCRE_GpuBuf* x, RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
+    if (!batch || !gpu_ctx_buf_ok(batch->ctx, x, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, out, 1, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_DOT_F64;
+    cmd.a = n;
+    cmd.bufs[0] = x; cmd.bufs[1] = y; cmd.bufs[2] = out;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_xpby_f64(RCRE_GpuBatch* batch, size_t n, double b,
+                            RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!batch || !batch->ctx->be->xpby_f64 ||
+        !gpu_ctx_buf_ok(batch->ctx, x, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_XPBY_F64;
+    cmd.a = n; cmd.dscalar1 = b;
+    cmd.bufs[0] = x; cmd.bufs[1] = y;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_mul_f64(RCRE_GpuBatch* batch, size_t n,
+                           RCRE_GpuBuf* a, RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (!batch || !batch->ctx->be->mul_f64 ||
+        !gpu_ctx_buf_ok(batch->ctx, a, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, x, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, y, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_MUL_F64;
+    cmd.a = n;
+    cmd.bufs[0] = a; cmd.bufs[1] = x; cmd.bufs[2] = y;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_cg_update_xr_f64(RCRE_GpuBatch* batch, size_t n,
+                                    RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_den,
+                                    RCRE_GpuBuf* p, RCRE_GpuBuf* w,
+                                    RCRE_GpuBuf* x, RCRE_GpuBuf* r) {
+    if (!batch || !batch->ctx->be->cg_update_xr_f64 ||
+        !gpu_ctx_buf_ok(batch->ctx, d_gam, 1, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, d_den, 1, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, p, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, w, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, x, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, r, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_CG_UPDATE_XR_F64;
+    cmd.a = n;
+    cmd.bufs[0] = d_gam; cmd.bufs[1] = d_den;
+    cmd.bufs[2] = p; cmd.bufs[3] = w;
+    cmd.bufs[4] = x; cmd.bufs[5] = r;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_cg_update_p_f64(RCRE_GpuBatch* batch, size_t n,
+                                   RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_gam_new,
+                                   RCRE_GpuBuf* z, RCRE_GpuBuf* p) {
+    if (!batch || !batch->ctx->be->cg_update_p_f64 ||
+        !gpu_ctx_buf_ok(batch->ctx, d_gam, 1, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, d_gam_new, 1, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, z, n, 8) ||
+        !gpu_ctx_buf_ok(batch->ctx, p, n, 8))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_CG_UPDATE_P_F64;
+    cmd.a = n;
+    cmd.bufs[0] = d_gam; cmd.bufs[1] = d_gam_new;
+    cmd.bufs[2] = z; cmd.bufs[3] = p;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_philox4x32_fill(RCRE_GpuBatch* batch, size_t n,
+                                   uint64_t counter0, uint64_t key,
+                                   RCRE_GpuBuf* out) {
+    if (!batch || !gpu_ctx_buf_ok(batch->ctx, out, n, 4))
+        return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCmd cmd = {0};
+    cmd.op = GPU_CMD_PHILOX;
+    cmd.a = n; cmd.u1 = counter0; cmd.u2 = key;
+    cmd.bufs[0] = out;
+    return gpu_batch_push(batch, &cmd);
+}
+
+int rcre_gpu_batch_submit(RCRE_GpuBatch* batch) {
+    if (!batch || !batch->ctx) return RCRE_ERR_INVALID_ARG;
+    RCRE_GpuCtx* ctx = batch->ctx;
+    int rc = RCRE_OK;
+    for (size_t i = 0; i < batch->count && rc == RCRE_OK; ++i) {
+        const RCRE_GpuCmd* cmd = &batch->cmds[i];
+        switch (cmd->op) {
+            case GPU_CMD_H2D:
+                rc = rcre_gpu_h2d_async(ctx, cmd->bufs[0], cmd->src_ptr, cmd->a);
+                break;
+            case GPU_CMD_D2H:
+                rc = rcre_gpu_d2h_async(ctx, cmd->dst_ptr, cmd->bufs[0], cmd->a);
+                break;
+            case GPU_CMD_D2D:
+                rc = rcre_gpu_d2d(ctx, cmd->bufs[0], cmd->bufs[1], cmd->a);
+                break;
+            case GPU_CMD_GEMM_F32:
+                rc = ctx->be->gemm_f32(ctx, cmd->a, cmd->b, cmd->c,
+                                       cmd->fscalar1, cmd->bufs[0], cmd->lda,
+                                       cmd->bufs[1], cmd->ldb, cmd->fscalar2,
+                                       cmd->bufs[2], cmd->ldc);
+                break;
+            case GPU_CMD_GEMM_F64:
+                rc = ctx->be->gemm_f64(ctx, cmd->a, cmd->b, cmd->c,
+                                       cmd->dscalar1, cmd->bufs[0], cmd->lda,
+                                       cmd->bufs[1], cmd->ldb, cmd->dscalar2,
+                                       cmd->bufs[2], cmd->ldc);
+                break;
+            case GPU_CMD_SPMV_F32:
+                rc = ctx->be->spmv_f32(ctx, cmd->a, cmd->bufs[0], cmd->bufs[1],
+                                       cmd->bufs[2], cmd->bufs[3], cmd->bufs[4]);
+                break;
+            case GPU_CMD_SPMV_F64:
+                rc = ctx->be->spmv_f64(ctx, cmd->a, cmd->bufs[0], cmd->bufs[1],
+                                       cmd->bufs[2], cmd->bufs[3], cmd->bufs[4]);
+                break;
+            case GPU_CMD_AXPY_F32:
+                rc = ctx->be->axpy_f32(ctx, cmd->a, cmd->fscalar1,
+                                       cmd->bufs[0], cmd->bufs[1]);
+                break;
+            case GPU_CMD_AXPY_F64:
+                rc = ctx->be->axpy_f64(ctx, cmd->a, cmd->dscalar1,
+                                       cmd->bufs[0], cmd->bufs[1]);
+                break;
+            case GPU_CMD_DOT_F32:
+                rc = ctx->be->dot_f32(ctx, cmd->a, cmd->bufs[0],
+                                      cmd->bufs[1], cmd->bufs[2]);
+                break;
+            case GPU_CMD_DOT_F64:
+                rc = ctx->be->dot_f64(ctx, cmd->a, cmd->bufs[0],
+                                      cmd->bufs[1], cmd->bufs[2]);
+                break;
+            case GPU_CMD_XPBY_F64:
+                rc = ctx->be->xpby_f64(ctx, cmd->a, cmd->dscalar1,
+                                       cmd->bufs[0], cmd->bufs[1]);
+                break;
+            case GPU_CMD_MUL_F64:
+                rc = ctx->be->mul_f64(ctx, cmd->a, cmd->bufs[0],
+                                      cmd->bufs[1], cmd->bufs[2]);
+                break;
+            case GPU_CMD_CG_UPDATE_XR_F64:
+                rc = ctx->be->cg_update_xr_f64(ctx, cmd->a, cmd->bufs[0],
+                                               cmd->bufs[1], cmd->bufs[2],
+                                               cmd->bufs[3], cmd->bufs[4],
+                                               cmd->bufs[5]);
+                break;
+            case GPU_CMD_CG_UPDATE_P_F64:
+                rc = ctx->be->cg_update_p_f64(ctx, cmd->a, cmd->bufs[0],
+                                              cmd->bufs[1], cmd->bufs[2],
+                                              cmd->bufs[3]);
+                break;
+            case GPU_CMD_PHILOX:
+                rc = ctx->be->philox_fill(ctx, cmd->a, cmd->u1, cmd->u2,
+                                          cmd->bufs[0]);
+                break;
+            default:
+                rc = RCRE_ERR_INVALID_ARG;
+                break;
+        }
+    }
+    if (rc == RCRE_OK && batch->ev && ctx->be->event_record) {
+        rc = ctx->be->event_record(ctx, batch->ev);
+    }
+    if (rc == RCRE_OK) batch->submitted = 1;
+    return rc;
+}
+
+int rcre_gpu_batch_wait(RCRE_GpuBatch* batch) {
+    if (!batch || !batch->ctx) return RCRE_ERR_INVALID_ARG;
+    if (!batch->submitted) return RCRE_OK;
+    int rc = RCRE_OK;
+    if (batch->ev && batch->ctx->be->event_wait) {
+        rc = batch->ctx->be->event_wait(batch->ctx, batch->ev);
+    } else {
+        rc = rcre_gpu_synchronize(batch->ctx);
+    }
+    batch->submitted = 0;
+    return rc;
+}
+
+/* ========================================================================= */
+/* managed convenience (reusable grow-only scratch, async stream, beta=0 opt)*/
 /* ========================================================================= */
 
 int rcre_gpu_gemm_f32_host(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
                            float alpha, const float* A, size_t lda,
                            const float* B, size_t ldb, float beta,
                            float* C, size_t ldc) {
-    if (!ctx || !A || !B || !C) return RCRE_ERR_INVALID_ARG;
-    RCRE_GpuBuf* dA = rcre_gpu_alloc(ctx, m * k * 4);
-    RCRE_GpuBuf* dB = rcre_gpu_alloc(ctx, k * n * 4);
-    RCRE_GpuBuf* dC = rcre_gpu_alloc(ctx, m * n * 4);
-    if (!dA || !dB || !dC) {
-        rcre_gpu_free(dA); rcre_gpu_free(dB); rcre_gpu_free(dC);
-        return RCRE_ERR_OUT_OF_MEMORY;
-    }
-    int rc = rcre_gpu_h2d(ctx, dA, A, m * k * 4);
-    rc = (rc == RCRE_OK) ? rcre_gpu_h2d(ctx, dB, B, k * n * 4) : rc;
-    rc = (rc == RCRE_OK) ? rcre_gpu_h2d(ctx, dC, C, m * n * 4) : rc;
-    rc = (rc == RCRE_OK)
-             ? rcre_gpu_gemm_f32_ctx(ctx, m, n, k, alpha, dA, lda, dB, ldb,
-                                     beta, dC, ldc)
-             : rc;
-    rc = (rc == RCRE_OK) ? rcre_gpu_d2h(ctx, C, dC, m * n * 4) : rc;
-    rc = (rc == RCRE_OK) ? rcre_gpu_synchronize(ctx) : rc;
-    rcre_gpu_free(dA); rcre_gpu_free(dB); rcre_gpu_free(dC);
+    if (!ctx || !A || !B || !C || m == 0 || n == 0 || k == 0)
+        return RCRE_ERR_INVALID_ARG;
+    size_t a_bytes = ((lda > k) ? m * lda : m * k) * 4u;
+    size_t b_bytes = ((ldb > n) ? k * ldb : k * n) * 4u;
+    size_t c_bytes = ((ldc > n) ? m * ldc : m * n) * 4u;
+    RCRE_GpuBuf* dA = gpu_ctx_ensure_scratch(ctx, 0, a_bytes);
+    RCRE_GpuBuf* dB = gpu_ctx_ensure_scratch(ctx, 1, b_bytes);
+    RCRE_GpuBuf* dC = gpu_ctx_ensure_scratch(ctx, 2, c_bytes);
+    if (!dA || !dB || !dC) return RCRE_ERR_OUT_OF_MEMORY;
+
+    int rc = rcre_gpu_h2d_async(ctx, dA, A, a_bytes);
+    if (rc == RCRE_OK) rc = rcre_gpu_h2d_async(ctx, dB, B, b_bytes);
+    if (rc == RCRE_OK && beta != 0.0f) rc = rcre_gpu_h2d_async(ctx, dC, C, c_bytes);
+    if (rc == RCRE_OK)
+        rc = rcre_gpu_gemm_f32_ctx(ctx, m, n, k, alpha, dA, lda, dB, ldb,
+                                   beta, dC, ldc);
+    if (rc == RCRE_OK) rc = rcre_gpu_d2h_async(ctx, C, dC, c_bytes);
+    if (rc == RCRE_OK) rc = rcre_gpu_synchronize(ctx);
     return rc;
 }
 
@@ -24409,40 +25159,30 @@ int rcre_gpu_gemm_f64_host(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
                            double alpha, const double* A, size_t lda,
                            const double* B, size_t ldb, double beta,
                            double* C, size_t ldc) {
-    if (!ctx || !A || !B || !C) return RCRE_ERR_INVALID_ARG;
-    RCRE_GpuBuf* dA = rcre_gpu_alloc(ctx, m * k * 8);
-    RCRE_GpuBuf* dB = rcre_gpu_alloc(ctx, k * n * 8);
-    RCRE_GpuBuf* dC = rcre_gpu_alloc(ctx, m * n * 8);
-    if (!dA || !dB || !dC) {
-        rcre_gpu_free(dA); rcre_gpu_free(dB); rcre_gpu_free(dC);
-        return RCRE_ERR_OUT_OF_MEMORY;
-    }
-    int rc = rcre_gpu_h2d(ctx, dA, A, m * k * 8);
-    rc = (rc == RCRE_OK) ? rcre_gpu_h2d(ctx, dB, B, k * n * 8) : rc;
-    rc = (rc == RCRE_OK) ? rcre_gpu_h2d(ctx, dC, C, m * n * 8) : rc;
-    rc = (rc == RCRE_OK)
-             ? rcre_gpu_gemm_f64_ctx(ctx, m, n, k, alpha, dA, lda, dB, ldb,
-                                     beta, dC, ldc)
-             : rc;
-    rc = (rc == RCRE_OK) ? rcre_gpu_d2h(ctx, C, dC, m * n * 8) : rc;
-    rc = (rc == RCRE_OK) ? rcre_gpu_synchronize(ctx) : rc;
-    rcre_gpu_free(dA); rcre_gpu_free(dB); rcre_gpu_free(dC);
+    if (!ctx || !A || !B || !C || m == 0 || n == 0 || k == 0)
+        return RCRE_ERR_INVALID_ARG;
+    size_t a_bytes = ((lda > k) ? m * lda : m * k) * 8u;
+    size_t b_bytes = ((ldb > n) ? k * ldb : k * n) * 8u;
+    size_t c_bytes = ((ldc > n) ? m * ldc : m * n) * 8u;
+    RCRE_GpuBuf* dA = gpu_ctx_ensure_scratch(ctx, 0, a_bytes);
+    RCRE_GpuBuf* dB = gpu_ctx_ensure_scratch(ctx, 1, b_bytes);
+    RCRE_GpuBuf* dC = gpu_ctx_ensure_scratch(ctx, 2, c_bytes);
+    if (!dA || !dB || !dC) return RCRE_ERR_OUT_OF_MEMORY;
+
+    int rc = rcre_gpu_h2d_async(ctx, dA, A, a_bytes);
+    if (rc == RCRE_OK) rc = rcre_gpu_h2d_async(ctx, dB, B, b_bytes);
+    if (rc == RCRE_OK && beta != 0.0) rc = rcre_gpu_h2d_async(ctx, dC, C, c_bytes);
+    if (rc == RCRE_OK)
+        rc = rcre_gpu_gemm_f64_ctx(ctx, m, n, k, alpha, dA, lda, dB, ldb,
+                                   beta, dC, ldc);
+    if (rc == RCRE_OK) rc = rcre_gpu_d2h_async(ctx, C, dC, c_bytes);
+    if (rc == RCRE_OK) rc = rcre_gpu_synchronize(ctx);
     return rc;
 }
 
 /* ========================================================================= */
 /* CPU reference backend (the conformance oracle)                            */
 /* ========================================================================= */
-/*
- * Every op delegates to the core/HAL function the CPU solver paths use,
- * so this backend is bit-identical to the CPU reference BY CONSTRUCTION:
- *
- *   gemm  -> rcre_linalg_gemm_f32/f64 (HAL-dispatched, H0/H2)
- *   spmv  -> rcre_spmv_f32/f64        (H4)
- *   axpy  -> rcre_linalg_axpy_f32/f64 (H0)
- *   dot   -> rcre_linalg_dot_f32/f64  (H0)
- *   philox-> rcre_rng_philox4x32_fill (H6 core)
- */
 
 static int cpu_available(void) { return 1; }
 
@@ -24467,6 +25207,13 @@ static int cpu_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, const void* src,
 static int cpu_d2h(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes) {
     (void)ctx;
     if (bytes) memcpy(dst, src->native, bytes);
+    return RCRE_OK;
+}
+
+static int cpu_d2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, RCRE_GpuBuf* src,
+                   size_t bytes) {
+    (void)ctx;
+    if (bytes) memmove(dst->native, src->native, bytes);
     return RCRE_OK;
 }
 
@@ -24539,18 +25286,69 @@ static int cpu_axpy_f64(RCRE_GpuCtx* ctx, size_t n, double a,
 static int cpu_dot_f32(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
                        RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
     (void)ctx;
-    float d = rcre_linalg_dot_f32((const float*)x->native,
-                                  (const float*)y->native, n);
-    *(float*)out->native = d;
+    *(float*)out->native = rcre_linalg_dot_f32((const float*)x->native,
+                                               (const float*)y->native, n);
     return RCRE_OK;
 }
 
 static int cpu_dot_f64(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
                        RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
     (void)ctx;
-    double d = rcre_linalg_dot_f64((const double*)x->native,
-                                   (const double*)y->native, n);
-    *(double*)out->native = d;
+    *(double*)out->native = rcre_linalg_dot_f64((const double*)x->native,
+                                                (const double*)y->native, n);
+    return RCRE_OK;
+}
+
+static int cpu_xpby_f64(RCRE_GpuCtx* ctx, size_t n, double b,
+                        RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    (void)ctx;
+    const double* xp = (const double*)x->native;
+    double* yp = (double*)y->native;
+    for (size_t i = 0; i < n; ++i) yp[i] = xp[i] + b * yp[i];
+    return RCRE_OK;
+}
+
+static int cpu_mul_f64(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* a,
+                       RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    (void)ctx;
+    const double* ap = (const double*)a->native;
+    const double* xp = (const double*)x->native;
+    double* yp = (double*)y->native;
+    for (size_t i = 0; i < n; ++i) yp[i] = ap[i] * xp[i];
+    return RCRE_OK;
+}
+
+static int cpu_cg_update_xr_f64(RCRE_GpuCtx* ctx, size_t n,
+                                RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_den,
+                                RCRE_GpuBuf* p, RCRE_GpuBuf* w,
+                                RCRE_GpuBuf* x, RCRE_GpuBuf* r) {
+    (void)ctx;
+    double gam = *(const double*)d_gam->native;
+    double den = *(const double*)d_den->native;
+    double alpha = (fabs(den) > 1e-300 && gam > 0.0) ? (gam / den) : 0.0;
+    const double* pp = (const double*)p->native;
+    const double* wp = (const double*)w->native;
+    double* xp = (double*)x->native;
+    double* rp = (double*)r->native;
+    for (size_t i = 0; i < n; ++i) {
+        xp[i] += alpha * pp[i];
+        rp[i] -= alpha * wp[i];
+    }
+    return RCRE_OK;
+}
+
+static int cpu_cg_update_p_f64(RCRE_GpuCtx* ctx, size_t n,
+                               RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_gam_new,
+                               RCRE_GpuBuf* z, RCRE_GpuBuf* p) {
+    (void)ctx;
+    double gam = *(const double*)d_gam->native;
+    double gam_new = *(const double*)d_gam_new->native;
+    double beta = (fabs(gam) > 1e-300) ? (gam_new / gam) : 0.0;
+    const double* zp = (const double*)z->native;
+    double* pp = (double*)p->native;
+    for (size_t i = 0; i < n; ++i) {
+        pp[i] = zp[i] + beta * pp[i];
+    }
     return RCRE_OK;
 }
 
@@ -24560,6 +25358,11 @@ static int cpu_philox_fill(RCRE_GpuCtx* ctx, size_t n, uint64_t c0,
     return rcre_rng_philox4x32_fill((uint32_t*)out->native, n, c0, key);
 }
 
+static void* cpu_event_create(RCRE_GpuCtx* ctx) { (void)ctx; return NULL; }
+static void  cpu_event_destroy(RCRE_GpuCtx* ctx, void* ev) { (void)ctx; (void)ev; }
+static int   cpu_event_record(RCRE_GpuCtx* ctx, void* ev) { (void)ctx; (void)ev; return RCRE_OK; }
+static int   cpu_event_wait(RCRE_GpuCtx* ctx, void* ev) { (void)ctx; (void)ev; return RCRE_OK; }
+
 static RCRE_GpuBackend g_cpu_be = {
     "cpu", cpu_available, cpu_desc,
     cpu_alloc, cpu_free_buf, cpu_h2d, cpu_d2h, cpu_sync,
@@ -24568,11 +25371,14 @@ static RCRE_GpuBackend g_cpu_be = {
     cpu_axpy_f32, cpu_axpy_f64,
     cpu_dot_f32, cpu_dot_f64,
     cpu_philox_fill,
+    NULL, NULL,
+    cpu_h2d, cpu_d2h, cpu_d2d,
+    cpu_xpby_f64, cpu_mul_f64,
+    cpu_cg_update_xr_f64, cpu_cg_update_p_f64,
+    cpu_event_create, cpu_event_destroy,
+    cpu_event_record, cpu_event_wait
 };
 
-/* Register before main() runs (see the H5 hook lesson: this TU is
- * always compiled into the binaries that use the bridge, so its
- * constructor is guaranteed to run; no weak symbols involved). */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((constructor))
 #endif
@@ -36558,6 +37364,815 @@ RCRE_NODISCARD int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst,
         if (out_planar) free(out_planar);
     }
 
+    return RCRE_OK;
+}
+
+/* --- Source: strip_pipeline.c --- */
+/**
+ * @file strip_pipeline.c
+ * @brief Bounded Strip-Streaming CV DAG Pipeline Executor over RCRE_Tensor.
+ *
+ * Fuses contiguous point and local-stencil stages into horizontal strips inside
+ * bounded per-worker RCRE_Arena ping-pong buffers with exact cumulative halo
+ * padding and top/bottom edge re-clamping after each stage.
+ */
+
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static double cv_strip_now_ms(void) {
+#if defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
+#else
+    return (double)clock() * 1e3 / (double)CLOCKS_PER_SEC;
+#endif
+}
+
+static inline float cv_strip_clamp01(float v) {
+    if (v < 0.0f) return 0.0f;
+    if (v > 1.0f) return 1.0f;
+    return v;
+}
+
+static inline size_t cv_strip_clamp_idx(int idx, size_t len) {
+    if (idx < 0) return 0;
+    if ((size_t)idx >= len) return len - 1U;
+    return (size_t)idx;
+}
+
+static int cv_strip_stage_halo(const RCRE_CV_StripStage* st) {
+    switch (st->type) {
+    case RCRE_CV_STAGE_CONVOLVE_2D:
+        return st->p.convolve.ksize / 2;
+    case RCRE_CV_STAGE_GAUSSIAN_BLUR: {
+        int r = (int)ceilf(3.0f * st->p.blur.sigma);
+        if (r < 1) r = 1;
+        if (r > 64) r = 64;
+        return r;
+    }
+    case RCRE_CV_STAGE_SHARPEN: {
+        int r = (int)ceilf(3.0f * st->p.sharpen.sigma);
+        if (r < 1) r = 1;
+        if (r > 64) r = 64;
+        return r;
+    }
+    case RCRE_CV_STAGE_SOBEL_MAG:
+        return 1;
+    case RCRE_CV_STAGE_MORPHOLOGY:
+        return (st->p.morph.op == RCRE_CV_MORPH_OPEN || st->p.morph.op == RCRE_CV_MORPH_CLOSE)
+               ? (2 * st->p.morph.radius)
+               : st->p.morph.radius;
+    case RCRE_CV_STAGE_CUSTOM:
+        return st->p.custom.halo_radius;
+    default:
+        return 0;
+    }
+}
+
+static int cv_strip_build_gauss1d(float sigma, float* out_k, int max_radius) {
+    int r = (int)ceilf(3.0f * sigma);
+    if (r < 1) r = 1;
+    if (r > max_radius) r = max_radius;
+    int ksize = 2 * r + 1;
+    double sum = 0.0;
+    double inv_2s2 = 1.0 / (2.0 * (double)sigma * (double)sigma);
+    for (int i = 0; i < ksize; ++i) {
+        double d = (double)(i - r);
+        double w = exp(-(d * d) * inv_2s2);
+        out_k[i] = (float)w;
+        sum += w;
+    }
+    if (sum > 0.0) {
+        for (int i = 0; i < ksize; ++i) {
+            out_k[i] = (float)((double)out_k[i] / sum);
+        }
+    }
+    return r;
+}
+
+static void cv_strip_blur_h(float* dst, const float* src, size_t w, size_t h,
+                            size_t c, const float* k, int r, bool preserve_alpha) {
+    size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+    for (size_t y = 0; y < h; ++y) {
+        const float* srow = src + y * w * c;
+        float* drow = dst + y * w * c;
+        for (size_t x = 0; x < w; ++x) {
+            for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                float acc = 0.0f;
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = cv_strip_clamp_idx((int)x + dx, w);
+                    acc += srow[sx * c + ch] * k[dx + r];
+                }
+                drow[x * c + ch] = acc;
+            }
+            if (alpha_ch < c) drow[x * c + 3U] = srow[x * c + 3U];
+        }
+    }
+}
+
+static void cv_strip_blur_v(float* dst, const float* src, size_t w, size_t h,
+                            size_t c, const float* k, int r, bool preserve_alpha) {
+    size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+    for (size_t y = 0; y < h; ++y) {
+        float* drow = dst + y * w * c;
+        const float* orig_row = src + y * w * c;
+        for (size_t x = 0; x < w; ++x) {
+            for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                float acc = 0.0f;
+                for (int dy = -r; dy <= r; ++dy) {
+                    size_t sy = cv_strip_clamp_idx((int)y + dy, h);
+                    acc += src[(sy * w + x) * c + ch] * k[dy + r];
+                }
+                drow[x * c + ch] = acc;
+            }
+            if (alpha_ch < c) drow[x * c + 3U] = orig_row[x * c + 3U];
+        }
+    }
+}
+
+static void cv_strip_morph_h(float* dst, const float* src, size_t w, size_t h,
+                             size_t c, int r, bool is_dilate, bool preserve_alpha) {
+    size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+    for (size_t y = 0; y < h; ++y) {
+        const float* srow = src + y * w * c;
+        float* drow = dst + y * w * c;
+        for (size_t x = 0; x < w; ++x) {
+            for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                float best = srow[x * c + ch];
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = cv_strip_clamp_idx((int)x + dx, w);
+                    float v = srow[sx * c + ch];
+                    if (is_dilate ? (v > best) : (v < best)) best = v;
+                }
+                drow[x * c + ch] = best;
+            }
+            if (alpha_ch < c) drow[x * c + 3U] = srow[x * c + 3U];
+        }
+    }
+}
+
+static void cv_strip_morph_v(float* dst, const float* src, size_t w, size_t h,
+                             size_t c, int r, bool is_dilate, bool preserve_alpha) {
+    size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+    for (size_t y = 0; y < h; ++y) {
+        float* drow = dst + y * w * c;
+        const float* orig_row = src + y * w * c;
+        for (size_t x = 0; x < w; ++x) {
+            for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                float best = orig_row[x * c + ch];
+                for (int dy = -r; dy <= r; ++dy) {
+                    size_t sy = cv_strip_clamp_idx((int)y + dy, h);
+                    float v = src[(sy * w + x) * c + ch];
+                    if (is_dilate ? (v > best) : (v < best)) best = v;
+                }
+                drow[x * c + ch] = best;
+            }
+            if (alpha_ch < c) drow[x * c + 3U] = orig_row[x * c + 3U];
+        }
+    }
+}
+
+static void cv_strip_conv3x3(float* dst, const float* src, size_t w, size_t h,
+                             size_t c, const float k[9], bool clamp01,
+                             bool preserve_alpha) {
+    size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+    for (size_t y = 0; y < h; ++y) {
+        size_t ym1 = cv_strip_clamp_idx((int)y - 1, h);
+        size_t yp1 = cv_strip_clamp_idx((int)y + 1, h);
+        for (size_t x = 0; x < w; ++x) {
+            size_t xm1 = cv_strip_clamp_idx((int)x - 1, w);
+            size_t xp1 = cv_strip_clamp_idx((int)x + 1, w);
+            const float* r00 = src + (ym1 * w + xm1) * c;
+            const float* r01 = src + (ym1 * w + x)   * c;
+            const float* r02 = src + (ym1 * w + xp1) * c;
+            const float* r10 = src + (y   * w + xm1) * c;
+            const float* r11 = src + (y   * w + x)   * c;
+            const float* r12 = src + (y   * w + xp1) * c;
+            const float* r20 = src + (yp1 * w + xm1) * c;
+            const float* r21 = src + (yp1 * w + x)   * c;
+            const float* r22 = src + (yp1 * w + xp1) * c;
+            float* dp = dst + (y * w + x) * c;
+            for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                float acc = r00[ch] * k[0] + r01[ch] * k[1] + r02[ch] * k[2]
+                          + r10[ch] * k[3] + r11[ch] * k[4] + r12[ch] * k[5]
+                          + r20[ch] * k[6] + r21[ch] * k[7] + r22[ch] * k[8];
+                dp[ch] = clamp01 ? cv_strip_clamp01(acc) : acc;
+            }
+            if (alpha_ch < c) dp[3U] = r11[3U];
+        }
+    }
+}
+
+static void cv_strip_apply_stage(const RCRE_CV_StripStage* st, const float* src,
+                                 float* dst, float* aux,
+                                 size_t w, size_t buf_h, size_t c) {
+    size_t npx = w * buf_h;
+    size_t total = npx * c;
+    switch (st->type) {
+    case RCRE_CV_STAGE_SCALE_SHIFT: {
+        int ch_sel = st->p.scale_shift.channel;
+        float sc = st->p.scale_shift.scale;
+        float sh = st->p.scale_shift.shift;
+        if (ch_sel < 0) {
+            for (size_t i = 0; i < total; ++i) dst[i] = src[i] * sc + sh;
+        } else if ((size_t)ch_sel < c) {
+            size_t target = (size_t)ch_sel;
+            for (size_t i = 0; i < npx; ++i) {
+                for (size_t ch = 0; ch < c; ++ch) {
+                    float v = src[i * c + ch];
+                    dst[i * c + ch] = (ch == target) ? (v * sc + sh) : v;
+                }
+            }
+        } else {
+            memcpy(dst, src, total * sizeof(float));
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_CLAMP: {
+        float lo = st->p.clamp.min_val;
+        float hi = st->p.clamp.max_val;
+        for (size_t i = 0; i < total; ++i) {
+            float v = src[i];
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            dst[i] = v;
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_GAMMA: {
+        float inv_g = 1.0f / st->p.gamma.gamma;
+        size_t active = (st->p.gamma.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t i = 0; i < npx; ++i) {
+            for (size_t ch = 0; ch < active; ++ch) {
+                float v = cv_strip_clamp01(src[i * c + ch]);
+                dst[i * c + ch] = powf(v, inv_g);
+            }
+            if (active < c) dst[i * c + 3U] = src[i * c + 3U];
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_CONTRAST: {
+        float amt = st->p.contrast.amount;
+        size_t active = (st->p.contrast.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t i = 0; i < npx; ++i) {
+            for (size_t ch = 0; ch < active; ++ch) {
+                float v = src[i * c + ch];
+                dst[i * c + ch] = cv_strip_clamp01((v - 0.5f) * amt + 0.5f);
+            }
+            if (active < c) dst[i * c + 3U] = src[i * c + 3U];
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_NEGATE: {
+        size_t active = (st->p.negate.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t i = 0; i < npx; ++i) {
+            for (size_t ch = 0; ch < active; ++ch) {
+                dst[i * c + ch] = 1.0f - src[i * c + ch];
+            }
+            if (active < c) dst[i * c + 3U] = src[i * c + 3U];
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_THRESHOLD: {
+        float t = st->p.threshold.thresh;
+        size_t active = (st->p.threshold.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t i = 0; i < npx; ++i) {
+            if (c >= 3U) {
+                float lum = 0.299f * src[i * c] + 0.587f * src[i * c + 1U] + 0.114f * src[i * c + 2U];
+                float bw = (lum >= t) ? 1.0f : 0.0f;
+                for (size_t ch = 0; ch < active; ++ch) dst[i * c + ch] = bw;
+            } else {
+                for (size_t ch = 0; ch < active; ++ch) {
+                    dst[i * c + ch] = (src[i * c + ch] >= t) ? 1.0f : 0.0f;
+                }
+            }
+            if (active < c) dst[i * c + 3U] = src[i * c + 3U];
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_RGB_TO_GRAY: {
+        size_t active = (st->p.rgb_to_gray.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t i = 0; i < npx; ++i) {
+            if (c >= 3U) {
+                float lum = 0.299f * src[i * c] + 0.587f * src[i * c + 1U] + 0.114f * src[i * c + 2U];
+                for (size_t ch = 0; ch < active; ++ch) dst[i * c + ch] = lum;
+            } else {
+                for (size_t ch = 0; ch < active; ++ch) dst[i * c + ch] = src[i * c + ch];
+            }
+            if (active < c) dst[i * c + 3U] = src[i * c + 3U];
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_CONVOLVE_2D: {
+        int ks = st->p.convolve.ksize;
+        int n = ks * ks;
+        float knorm[49];
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i) {
+            knorm[i] = st->p.convolve.k[i];
+            sum += (double)knorm[i];
+        }
+        if (st->p.convolve.auto_norm && fabs(sum) > 1e-8) {
+            for (int i = 0; i < n; ++i) knorm[i] = (float)((double)knorm[i] / sum);
+        }
+        if (ks == 3) {
+            cv_strip_conv3x3(dst, src, w, buf_h, c, knorm,
+                             st->p.convolve.clamp_01, st->p.convolve.preserve_alpha);
+        } else {
+            int r = ks / 2;
+            size_t active = (st->p.convolve.preserve_alpha && c == 4U) ? 3U : c;
+            for (size_t y = 0; y < buf_h; ++y) {
+                for (size_t x = 0; x < w; ++x) {
+                    float* dp = dst + (y * w + x) * c;
+                    for (size_t ch = 0; ch < active; ++ch) {
+                        float acc = 0.0f;
+                        for (int ky = -r; ky <= r; ++ky) {
+                            size_t sy = cv_strip_clamp_idx((int)y + ky, buf_h);
+                            for (int kx = -r; kx <= r; ++kx) {
+                                size_t sx = cv_strip_clamp_idx((int)x + kx, w);
+                                float kv = knorm[(ky + r) * ks + (kx + r)];
+                                acc += src[(sy * w + sx) * c + ch] * kv;
+                            }
+                        }
+                        dp[ch] = st->p.convolve.clamp_01 ? cv_strip_clamp01(acc) : acc;
+                    }
+                    if (active < c) dp[3U] = src[(y * w + x) * c + 3U];
+                }
+            }
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_GAUSSIAN_BLUR: {
+        float k[129];
+        int r = cv_strip_build_gauss1d(st->p.blur.sigma, k, 64);
+        cv_strip_blur_h(aux, src, w, buf_h, c, k, r, st->p.blur.preserve_alpha);
+        cv_strip_blur_v(dst, aux, w, buf_h, c, k, r, st->p.blur.preserve_alpha);
+        break;
+    }
+    case RCRE_CV_STAGE_SHARPEN: {
+        float k[129];
+        int r = cv_strip_build_gauss1d(st->p.sharpen.sigma, k, 64);
+        cv_strip_blur_h(aux, src, w, buf_h, c, k, r, st->p.sharpen.preserve_alpha);
+        cv_strip_blur_v(dst, aux, w, buf_h, c, k, r, st->p.sharpen.preserve_alpha);
+        float amt = st->p.sharpen.amount;
+        bool clamp01 = st->p.sharpen.clamp_01;
+        size_t active = (st->p.sharpen.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t i = 0; i < npx; ++i) {
+            for (size_t ch = 0; ch < active; ++ch) {
+                float o = src[i * c + ch];
+                float v = o + amt * (o - dst[i * c + ch]);
+                dst[i * c + ch] = clamp01 ? cv_strip_clamp01(v) : v;
+            }
+            if (active < c) dst[i * c + 3U] = src[i * c + 3U];
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_SOBEL_MAG: {
+        size_t active = (st->p.sobel.preserve_alpha && c == 4U) ? 3U : c;
+        for (size_t y = 0; y < buf_h; ++y) {
+            size_t ym1 = cv_strip_clamp_idx((int)y - 1, buf_h);
+            size_t yp1 = cv_strip_clamp_idx((int)y + 1, buf_h);
+            for (size_t x = 0; x < w; ++x) {
+                size_t xm1 = cv_strip_clamp_idx((int)x - 1, w);
+                size_t xp1 = cv_strip_clamp_idx((int)x + 1, w);
+                const float* r00 = src + (ym1 * w + xm1) * c;
+                const float* r01 = src + (ym1 * w + x)   * c;
+                const float* r02 = src + (ym1 * w + xp1) * c;
+                const float* r10 = src + (y   * w + xm1) * c;
+                const float* r11 = src + (y   * w + x)   * c;
+                const float* r12 = src + (y   * w + xp1) * c;
+                const float* r20 = src + (yp1 * w + xm1) * c;
+                const float* r21 = src + (yp1 * w + x)   * c;
+                const float* r22 = src + (yp1 * w + xp1) * c;
+                float* dp = dst + (y * w + x) * c;
+                for (size_t ch = 0; ch < active; ++ch) {
+                    float gx = (r02[ch] - r00[ch]) + 2.0f * (r12[ch] - r10[ch]) + (r22[ch] - r20[ch]);
+                    float gy = (r20[ch] - r00[ch]) + 2.0f * (r21[ch] - r01[ch]) + (r22[ch] - r02[ch]);
+                    dp[ch] = sqrtf(gx * gx + gy * gy);
+                }
+                if (active < c) dp[3U] = r11[3U];
+            }
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_MORPHOLOGY: {
+        int rad = st->p.morph.radius;
+        bool pa = st->p.morph.preserve_alpha;
+        if (st->p.morph.op == RCRE_CV_MORPH_ERODE || st->p.morph.op == RCRE_CV_MORPH_DILATE) {
+            bool dil = (st->p.morph.op == RCRE_CV_MORPH_DILATE);
+            cv_strip_morph_h(aux, src, w, buf_h, c, rad, dil, pa);
+            cv_strip_morph_v(dst, aux, w, buf_h, c, rad, dil, pa);
+        } else {
+            bool first_dil = (st->p.morph.op == RCRE_CV_MORPH_CLOSE);
+            cv_strip_morph_h(aux, src, w, buf_h, c, rad, first_dil, pa);
+            cv_strip_morph_v(dst, aux, w, buf_h, c, rad, first_dil, pa);
+            cv_strip_morph_h(aux, dst, w, buf_h, c, rad, !first_dil, pa);
+            cv_strip_morph_v(dst, aux, w, buf_h, c, rad, !first_dil, pa);
+        }
+        break;
+    }
+    case RCRE_CV_STAGE_CUSTOM:
+        st->p.custom.fn(dst, src, aux, w, buf_h, c, st->p.custom.user_data);
+        break;
+    default:
+        memcpy(dst, src, total * sizeof(float));
+        break;
+    }
+}
+
+static bool cv_strip_validate_tensor(const RCRE_Tensor* t, size_t* out_h, size_t* out_w, size_t* out_c) {
+    if (!t || !t->data || t->dtype != RCRE_DTYPE_F32) return false;
+    if (t->ndim == 2) {
+        size_t h = t->shape[0], w = t->shape[1];
+        if (h == 0 || w == 0) return false;
+        if (t->strides[1] != 1 || t->strides[0] != (int64_t)w) return false;
+        *out_h = h; *out_w = w; *out_c = 1U;
+        return true;
+    }
+    if (t->ndim == 3) {
+        size_t h = t->shape[0], w = t->shape[1], c = t->shape[2];
+        if (h == 0 || w == 0 || c == 0) return false;
+        if (t->strides[2] != 1 || t->strides[1] != (int64_t)c || t->strides[0] != (int64_t)(w * c)) {
+            return false;
+        }
+        *out_h = h; *out_w = w; *out_c = c;
+        return true;
+    }
+    return false;
+}
+
+void rcre_cv_strip_pipeline_init(RCRE_CV_StripPipeline* p) {
+    if (!p) return;
+    memset(p, 0, sizeof(*p));
+    p->strip_height = 64U;
+}
+
+RCRE_NODISCARD int rcre_cv_strip_pipeline_add(RCRE_CV_StripPipeline* p, RCRE_CV_StripStage stage) {
+    if (!p || p->count >= RCRE_CV_STRIP_MAX_STAGES) return RCRE_ERR_INVALID_ARG;
+    switch (stage.type) {
+    case RCRE_CV_STAGE_SCALE_SHIFT:
+    case RCRE_CV_STAGE_CLAMP:
+    case RCRE_CV_STAGE_CONTRAST:
+    case RCRE_CV_STAGE_NEGATE:
+    case RCRE_CV_STAGE_THRESHOLD:
+    case RCRE_CV_STAGE_RGB_TO_GRAY:
+    case RCRE_CV_STAGE_SOBEL_MAG:
+        break;
+    case RCRE_CV_STAGE_GAMMA:
+        if (stage.p.gamma.gamma <= 0.0f) return RCRE_ERR_INVALID_ARG;
+        break;
+    case RCRE_CV_STAGE_CONVOLVE_2D:
+        if (stage.p.convolve.ksize < 1 || stage.p.convolve.ksize > 7 ||
+            (stage.p.convolve.ksize % 2) == 0) {
+            return RCRE_ERR_INVALID_ARG;
+        }
+        break;
+    case RCRE_CV_STAGE_GAUSSIAN_BLUR:
+        if (stage.p.blur.sigma <= 0.0f) return RCRE_ERR_INVALID_ARG;
+        break;
+    case RCRE_CV_STAGE_SHARPEN:
+        if (stage.p.sharpen.sigma <= 0.0f) return RCRE_ERR_INVALID_ARG;
+        break;
+    case RCRE_CV_STAGE_MORPHOLOGY:
+        if (stage.p.morph.radius < 1 || stage.p.morph.radius > 64) return RCRE_ERR_INVALID_ARG;
+        break;
+    case RCRE_CV_STAGE_CUSTOM:
+        if (!stage.p.custom.fn || stage.p.custom.halo_radius < 0 || stage.p.custom.halo_radius > 128) {
+            return RCRE_ERR_INVALID_ARG;
+        }
+        break;
+    default:
+        return RCRE_ERR_INVALID_ARG;
+    }
+    p->stages[p->count++] = stage;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_cv_strip_pipeline_halo(const RCRE_CV_StripPipeline* p) {
+    if (!p) return 0;
+    int halo = 0;
+    for (size_t i = 0; i < p->count; ++i) {
+        halo += cv_strip_stage_halo(&p->stages[i]);
+    }
+    return halo;
+}
+
+RCRE_NODISCARD size_t rcre_cv_strip_pipeline_scratch_bytes(const RCRE_CV_StripPipeline* p,
+                                                           size_t width, size_t channels,
+                                                           size_t num_workers) {
+    if (!p || width == 0 || channels == 0) return 0;
+    size_t strip_h = p->strip_height ? p->strip_height : 64U;
+    int halo = rcre_cv_strip_pipeline_halo(p);
+    size_t buf_h = strip_h + 2U * (size_t)halo;
+    size_t per_worker = width * buf_h * channels * sizeof(float) * 3U + 4096U;
+    if (num_workers == 0) num_workers = 1U;
+    return per_worker * num_workers;
+}
+
+typedef struct {
+    const RCRE_CV_StripPipeline* pipe;
+    const float* src;
+    float*       dst;
+    size_t       w, h, c;
+    size_t       strip_h;
+    int          halo;
+    uint8_t**    worker_arenas;
+    size_t       arena_bytes;
+} CVStripCtx;
+
+static void cv_strip_reclamp_edges(float* buf, size_t w, size_t buf_h, size_t c,
+                                   size_t y0, size_t h, size_t halo) {
+    if (halo == 0 || buf_h == 0) return;
+    size_t row_elems = w * c;
+    size_t row_bytes = row_elems * sizeof(float);
+    if (y0 < halo) {
+        size_t top_idx = halo - y0;
+        if (top_idx < buf_h) {
+            const float* src_row = buf + top_idx * row_elems;
+            for (size_t by = 0; by < top_idx; ++by) {
+                memcpy(buf + by * row_elems, src_row, row_bytes);
+            }
+        }
+    }
+    size_t max_sy = y0 + buf_h - 1U;
+    if (max_sy >= halo + h) {
+        size_t bot_idx = halo + (h - 1U) - y0;
+        if (bot_idx + 1U < buf_h) {
+            const float* src_row = buf + bot_idx * row_elems;
+            for (size_t by = bot_idx + 1U; by < buf_h; ++by) {
+                memcpy(buf + by * row_elems, src_row, row_bytes);
+            }
+        }
+    }
+}
+
+static void cv_strip_worker_task(void* arg, size_t task_id, size_t worker_id) {
+    CVStripCtx* ctx = (CVStripCtx*)arg;
+    size_t y0 = task_id * ctx->strip_h;
+    size_t y1 = y0 + ctx->strip_h;
+    if (y1 > ctx->h) y1 = ctx->h;
+    if (y0 >= y1) return;
+
+    size_t out_h = y1 - y0;
+    size_t halo = (size_t)ctx->halo;
+    size_t buf_h = out_h + 2U * halo;
+    size_t row_elems = ctx->w * ctx->c;
+    size_t row_bytes = row_elems * sizeof(float);
+    size_t buf_bytes = buf_h * row_bytes;
+
+    RCRE_Arena local;
+    if (rcre_arena_from_buffer(&local, ctx->worker_arenas[worker_id], ctx->arena_bytes) != RCRE_OK) {
+        return;
+    }
+    float* a   = (float*)rcre_arena_alloc(&local, buf_bytes, 64);
+    float* b   = (float*)rcre_arena_alloc(&local, buf_bytes, 64);
+    float* aux = (float*)rcre_arena_alloc(&local, buf_bytes, 64);
+    if (!a || !b || !aux) return;
+
+    for (size_t by = 0; by < buf_h; ++by) {
+        int sy_raw = (int)y0 + (int)by - ctx->halo;
+        size_t sy = cv_strip_clamp_idx(sy_raw, ctx->h);
+        memcpy(a + by * row_elems, ctx->src + sy * row_elems, row_bytes);
+    }
+
+    float* cur = a;
+    float* nxt = b;
+    for (size_t i = 0; i < ctx->pipe->count; ++i) {
+        const RCRE_CV_StripStage* st = &ctx->pipe->stages[i];
+        if (st->type == RCRE_CV_STAGE_MORPHOLOGY &&
+            (st->p.morph.op == RCRE_CV_MORPH_OPEN || st->p.morph.op == RCRE_CV_MORPH_CLOSE)) {
+            int rad = st->p.morph.radius;
+            bool pa = st->p.morph.preserve_alpha;
+            bool first_dil = (st->p.morph.op == RCRE_CV_MORPH_CLOSE);
+            cv_strip_morph_h(aux, cur, ctx->w, buf_h, ctx->c, rad, first_dil, pa);
+            cv_strip_morph_v(nxt, aux, ctx->w, buf_h, ctx->c, rad, first_dil, pa);
+            cv_strip_reclamp_edges(nxt, ctx->w, buf_h, ctx->c, y0, ctx->h, halo);
+            float* tmp0 = cur; cur = nxt; nxt = tmp0;
+            cv_strip_morph_h(aux, cur, ctx->w, buf_h, ctx->c, rad, !first_dil, pa);
+            cv_strip_morph_v(nxt, aux, ctx->w, buf_h, ctx->c, rad, !first_dil, pa);
+        } else {
+            cv_strip_apply_stage(st, cur, nxt, aux, ctx->w, buf_h, ctx->c);
+        }
+        float* tmp = cur;
+        cur = nxt;
+        nxt = tmp;
+
+        /* Re-clamp all out-of-image rows (even for strips near, not touching, edges) */
+        cv_strip_reclamp_edges(cur, ctx->w, buf_h, ctx->c, y0, ctx->h, halo);
+    }
+
+    memcpy(ctx->dst + y0 * row_elems, cur + halo * row_elems, out_h * row_bytes);
+}
+
+RCRE_NODISCARD int rcre_cv_strip_pipeline_run(const RCRE_CV_StripPipeline* p,
+                                              const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                              RCRE_ThreadPool* pool, RCRE_Arena* scratch,
+                                              RCRE_CV_StripStats* stats) {
+    size_t sh = 0, sw = 0, sc = 0;
+    size_t dh = 0, dw = 0, dc = 0;
+    if (!p || !cv_strip_validate_tensor(src, &sh, &sw, &sc) ||
+        !cv_strip_validate_tensor(dst, &dh, &dw, &dc)) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    if (sh != dh || sw != dw || sc != dc) {
+        return RCRE_ERR_SHAPE_MISMATCH;
+    }
+
+    double t0 = cv_strip_now_ms();
+    RCRE_CV_StripStats st_out;
+    memset(&st_out, 0, sizeof(st_out));
+
+    int halo = rcre_cv_strip_pipeline_halo(p);
+    if (p->count == 0) {
+        if (dst->data != src->data) {
+            memcpy(dst->data, src->data, sh * sw * sc * sizeof(float));
+        }
+        st_out.elapsed_ms = cv_strip_now_ms() - t0;
+        if (stats) *stats = st_out;
+        return RCRE_OK;
+    }
+    if (src->data == dst->data && halo > 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+
+    size_t strip_h = p->strip_height ? p->strip_height : 64U;
+    size_t n_strips = (sh + strip_h - 1U) / strip_h;
+    size_t n_workers = 1U;
+#ifndef __EMSCRIPTEN__
+    if (pool && n_strips >= 2U) {
+        n_workers = rcre_threadpool_worker_count(pool);
+    }
+#endif
+    size_t buf_h = strip_h + 2U * (size_t)halo;
+    size_t per_worker_arena = sw * buf_h * sc * sizeof(float) * 3U + 4096U;
+    size_t total_needed = n_workers * (per_worker_arena + 64U);
+
+    bool used_arena = false;
+    RCRE_ArenaTemp arena_tmp = {0};
+    uint8_t** arenas = NULL;
+
+    if (scratch && scratch->buffer && scratch->capacity >= scratch->offset) {
+        size_t rem = scratch->capacity - scratch->offset;
+        size_t hdr_bytes = n_workers * sizeof(uint8_t*) + 64U;
+        if (rem >= hdr_bytes + total_needed) {
+            arena_tmp = rcre_arena_temp_begin(scratch);
+            arenas = (uint8_t**)rcre_arena_alloc(scratch, n_workers * sizeof(uint8_t*), 64);
+            if (arenas) {
+                bool ok = true;
+                for (size_t w = 0; w < n_workers; ++w) {
+                    arenas[w] = (uint8_t*)rcre_arena_alloc(scratch, per_worker_arena, 64);
+                    if (!arenas[w]) { ok = false; break; }
+                }
+                if (ok) {
+                    used_arena = true;
+                } else {
+                    rcre_arena_temp_end(arena_tmp);
+                    arenas = NULL;
+                }
+            } else {
+                rcre_arena_temp_end(arena_tmp);
+            }
+        }
+    }
+
+    if (!used_arena) {
+        arenas = (uint8_t**)calloc(n_workers, sizeof(uint8_t*));
+        if (!arenas) return RCRE_ERR_OUT_OF_MEMORY;
+        for (size_t w = 0; w < n_workers; ++w) {
+            arenas[w] = (uint8_t*)malloc(per_worker_arena);
+            if (!arenas[w]) {
+                for (size_t j = 0; j < w; ++j) free(arenas[j]);
+                free(arenas);
+                return RCRE_ERR_OUT_OF_MEMORY;
+            }
+        }
+    }
+
+    CVStripCtx ctx = {
+        .pipe          = p,
+        .src           = (const float*)src->data,
+        .dst           = (float*)dst->data,
+        .w             = sw,
+        .h             = sh,
+        .c             = sc,
+        .strip_h       = strip_h,
+        .halo          = halo,
+        .worker_arenas = arenas,
+        .arena_bytes   = per_worker_arena
+    };
+
+#ifdef __EMSCRIPTEN__
+    for (size_t s = 0; s < n_strips; ++s) cv_strip_worker_task(&ctx, s, 0);
+#else
+    if (!pool || n_strips < 2U) {
+        for (size_t s = 0; s < n_strips; ++s) cv_strip_worker_task(&ctx, s, 0);
+    } else {
+        rcre_threadpool_parallel_for_indexed(pool, n_strips, cv_strip_worker_task, &ctx);
+    }
+#endif
+
+    if (used_arena) {
+        rcre_arena_temp_end(arena_tmp);
+    } else {
+        for (size_t w = 0; w < n_workers; ++w) free(arenas[w]);
+        free(arenas);
+    }
+
+    st_out.peak_scratch_bytes = per_worker_arena;
+    st_out.total_scratch_bytes = per_worker_arena * n_workers;
+    st_out.eager_equiv_bytes = p->count * sh * sw * sc * sizeof(float);
+    st_out.strips_processed = n_strips;
+    st_out.cumulative_halo = halo;
+    st_out.elapsed_ms = cv_strip_now_ms() - t0;
+    if (stats) *stats = st_out;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_cv_strip_pipeline_run_eager(const RCRE_CV_StripPipeline* p,
+                                                    const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                                    RCRE_Arena* scratch,
+                                                    RCRE_CV_StripStats* stats) {
+    size_t sh = 0, sw = 0, sc = 0;
+    size_t dh = 0, dw = 0, dc = 0;
+    if (!p || !cv_strip_validate_tensor(src, &sh, &sw, &sc) ||
+        !cv_strip_validate_tensor(dst, &dh, &dw, &dc)) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    if (sh != dh || sw != dw || sc != dc) {
+        return RCRE_ERR_SHAPE_MISMATCH;
+    }
+
+    double t0 = cv_strip_now_ms();
+    RCRE_CV_StripStats st_out;
+    memset(&st_out, 0, sizeof(st_out));
+
+    size_t plane_bytes = sh * sw * sc * sizeof(float);
+    int halo = rcre_cv_strip_pipeline_halo(p);
+    if (p->count == 0) {
+        if (dst->data != src->data) memcpy(dst->data, src->data, plane_bytes);
+        st_out.elapsed_ms = cv_strip_now_ms() - t0;
+        if (stats) *stats = st_out;
+        return RCRE_OK;
+    }
+
+    bool used_arena = false;
+    RCRE_ArenaTemp arena_tmp = {0};
+    float* a = NULL;
+    float* b = NULL;
+    float* aux = NULL;
+
+    if (scratch && scratch->buffer && scratch->capacity >= scratch->offset &&
+        (scratch->capacity - scratch->offset) >= (plane_bytes * 3U + 192U)) {
+        arena_tmp = rcre_arena_temp_begin(scratch);
+        a   = (float*)rcre_arena_alloc(scratch, plane_bytes, 64);
+        b   = (float*)rcre_arena_alloc(scratch, plane_bytes, 64);
+        aux = (float*)rcre_arena_alloc(scratch, plane_bytes, 64);
+        if (a && b && aux) {
+            used_arena = true;
+        } else {
+            rcre_arena_temp_end(arena_tmp);
+            a = b = aux = NULL;
+        }
+    }
+    if (!used_arena) {
+        a   = (float*)malloc(plane_bytes);
+        b   = (float*)malloc(plane_bytes);
+        aux = (float*)malloc(plane_bytes);
+        if (!a || !b || !aux) {
+            free(a); free(b); free(aux);
+            return RCRE_ERR_OUT_OF_MEMORY;
+        }
+    }
+
+    memcpy(a, src->data, plane_bytes);
+    float* cur = a;
+    float* nxt = b;
+    for (size_t i = 0; i < p->count; ++i) {
+        cv_strip_apply_stage(&p->stages[i], cur, nxt, aux, sw, sh, sc);
+        float* tmp = cur;
+        cur = nxt;
+        nxt = tmp;
+    }
+    memcpy(dst->data, cur, plane_bytes);
+
+    if (used_arena) {
+        rcre_arena_temp_end(arena_tmp);
+    } else {
+        free(a); free(b); free(aux);
+    }
+
+    st_out.peak_scratch_bytes = plane_bytes * 3U;
+    st_out.total_scratch_bytes = plane_bytes * 3U;
+    st_out.eager_equiv_bytes = p->count * plane_bytes;
+    st_out.strips_processed = 1U;
+    st_out.cumulative_halo = halo;
+    st_out.elapsed_ms = cv_strip_now_ms() - t0;
+    if (stats) *stats = st_out;
     return RCRE_OK;
 }
 
@@ -49799,13 +51414,227 @@ void rcre_gpt_backward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inpu
 /* --- Source: kv_cache.c --- */
 /**
  * @file kv_cache.c
- * @brief RCRE Key-Value (KV) Cache Engine for O(1) Autoregressive Generation (ISO C23)
+ * @brief RCRE Key-Value (KV) Cache Engine with F32/F16/Q8 Storage, SIMD Decode
+ *        and Batched Prefill (ISO C23)
  */
 
 #ifdef RCRE_ENABLE_PROFILING
 #endif
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
-RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena) {
+static inline size_t kv_slot_index(const RCRE_KVCache *cache, int l, int h, int pos) {
+    return ((size_t)l * (size_t)cache->num_heads + (size_t)h) * (size_t)cache->max_seq_len + (size_t)pos;
+}
+
+static inline void kv_store_vec(RCRE_KVCache *cache, bool is_val, int l, int h, int pos, const float *src) {
+    size_t slot = kv_slot_index(cache, l, h, pos);
+    size_t d_k = (size_t)cache->head_dim;
+    size_t elem_off = slot * d_k;
+
+    if (cache->dtype == RCRE_KV_F32) {
+        float *dst = (float*)(is_val ? cache->v_data : cache->k_data) + elem_off;
+        memcpy(dst, src, d_k * sizeof(float));
+    } else if (cache->dtype == RCRE_KV_F16) {
+        uint16_t *dst = (uint16_t*)(is_val ? cache->v_data : cache->k_data) + elem_off;
+        rcre_f32_to_f16(src, dst, d_k);
+    } else {
+        int8_t *dst = (int8_t*)(is_val ? cache->v_data : cache->k_data) + elem_off;
+        float *scales = is_val ? cache->v_scales : cache->k_scales;
+        float amax = 0.0f;
+        for (size_t d = 0; d < d_k; d++) {
+            float a = fabsf(src[d]);
+            if (a > amax) amax = a;
+        }
+        float scale = amax / 127.0f;
+        float inv_scale = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+        scales[slot] = scale;
+        for (size_t d = 0; d < d_k; d++) {
+            long q = lrintf(src[d] * inv_scale);
+            if (q > 127L) q = 127L;
+            if (q < -127L) q = -127L;
+            dst[d] = (int8_t)q;
+        }
+    }
+}
+
+static inline float kv_dot_slot(const RCRE_KVCache *cache, int l, int h, int s, const float *q_head) {
+    size_t slot = kv_slot_index(cache, l, h, s);
+    size_t d_k = (size_t)cache->head_dim;
+    size_t elem_off = slot * d_k;
+
+    if (cache->dtype == RCRE_KV_F32) {
+        const float *k_slot = (const float*)cache->k_data + elem_off;
+        return rcre_hal.dot_f32(q_head, k_slot, d_k);
+    }
+    if (cache->dtype == RCRE_KV_F16) {
+        const uint16_t *k_slot = (const uint16_t*)cache->k_data + elem_off;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        float32x4_t acc = vdupq_n_f32(0.0f);
+        size_t d = 0;
+        for (; d + 4 <= d_k; d += 4) {
+            float16x4_t hk = vld1_f16((const float16_t*)(k_slot + d));
+            float32x4_t fk = vcvt_f32_f16(hk);
+            float32x4_t fq = vld1q_f32(q_head + d);
+            acc = vaddq_f32(acc, vmulq_f32(fq, fk));
+        }
+        float sum = vaddvq_f32(acc);
+        for (; d < d_k; d++) {
+            float fk = 0.0f;
+            rcre_f16_to_f32(k_slot + d, &fk, 1);
+            sum += q_head[d] * fk;
+        }
+        return sum;
+#else
+        float tmp[512];
+        if (d_k <= 512) {
+            rcre_f16_to_f32(k_slot, tmp, d_k);
+            return rcre_hal.dot_f32(q_head, tmp, d_k);
+        }
+        float sum = 0.0f;
+        for (size_t off = 0; off < d_k; off += 512) {
+            size_t chunk = (d_k - off < 512) ? (d_k - off) : 512;
+            rcre_f16_to_f32(k_slot + off, tmp, chunk);
+            sum += rcre_hal.dot_f32(q_head + off, tmp, chunk);
+        }
+        return sum;
+#endif
+    }
+
+    const int8_t *k_slot = (const int8_t*)cache->k_data + elem_off;
+    float k_scale = cache->k_scales[slot];
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    float32x4_t acc0 = vdupq_n_f32(0.0f);
+    float32x4_t acc1 = vdupq_n_f32(0.0f);
+    size_t d = 0;
+    for (; d + 8 <= d_k; d += 8) {
+        int8x8_t q8 = vld1_s8(k_slot + d);
+        int16x8_t q16 = vmovl_s8(q8);
+        int32x4_t lo = vmovl_s16(vget_low_s16(q16));
+        int32x4_t hi = vmovl_s16(vget_high_s16(q16));
+        acc0 = vaddq_f32(acc0, vmulq_f32(vld1q_f32(q_head + d),     vcvtq_f32_s32(lo)));
+        acc1 = vaddq_f32(acc1, vmulq_f32(vld1q_f32(q_head + d + 4), vcvtq_f32_s32(hi)));
+    }
+    float sum = vaddvq_f32(vaddq_f32(acc0, acc1));
+    for (; d < d_k; d++) {
+        sum += q_head[d] * (float)k_slot[d];
+    }
+    return sum * k_scale;
+#else
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    size_t d = 0;
+    for (; d + 4 <= d_k; d += 4) {
+        s0 += q_head[d]     * (float)k_slot[d];
+        s1 += q_head[d + 1] * (float)k_slot[d + 1];
+        s2 += q_head[d + 2] * (float)k_slot[d + 2];
+        s3 += q_head[d + 3] * (float)k_slot[d + 3];
+    }
+    float sum = (s0 + s1) + (s2 + s3);
+    for (; d < d_k; d++) {
+        sum += q_head[d] * (float)k_slot[d];
+    }
+    return sum * k_scale;
+#endif
+}
+
+static inline void kv_axpy_slot(const RCRE_KVCache *cache, int l, int h, int s, float w, float *out_head) {
+    size_t slot = kv_slot_index(cache, l, h, s);
+    size_t d_k = (size_t)cache->head_dim;
+    size_t elem_off = slot * d_k;
+
+    if (cache->dtype == RCRE_KV_F32) {
+        const float *v_slot = (const float*)cache->v_data + elem_off;
+        rcre_hal.axpy_f32(d_k, w, v_slot, out_head);
+        return;
+    }
+    if (cache->dtype == RCRE_KV_F16) {
+        const uint16_t *v_slot = (const uint16_t*)cache->v_data + elem_off;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        float32x4_t vw = vdupq_n_f32(w);
+        size_t d = 0;
+        for (; d + 4 <= d_k; d += 4) {
+            float16x4_t hv = vld1_f16((const float16_t*)(v_slot + d));
+            float32x4_t fv = vcvt_f32_f16(hv);
+            float32x4_t fo = vld1q_f32(out_head + d);
+            vst1q_f32(out_head + d, vaddq_f32(fo, vmulq_f32(vw, fv)));
+        }
+        for (; d < d_k; d++) {
+            float fv = 0.0f;
+            rcre_f16_to_f32(v_slot + d, &fv, 1);
+            out_head[d] += w * fv;
+        }
+#else
+        float tmp[512];
+        if (d_k <= 512) {
+            rcre_f16_to_f32(v_slot, tmp, d_k);
+            rcre_hal.axpy_f32(d_k, w, tmp, out_head);
+        } else {
+            for (size_t off = 0; off < d_k; off += 512) {
+                size_t chunk = (d_k - off < 512) ? (d_k - off) : 512;
+                rcre_f16_to_f32(v_slot + off, tmp, chunk);
+                rcre_hal.axpy_f32(chunk, w, tmp, out_head + off);
+            }
+        }
+#endif
+        return;
+    }
+
+    const int8_t *v_slot = (const int8_t*)cache->v_data + elem_off;
+    float ws = w * cache->v_scales[slot];
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    float32x4_t vws = vdupq_n_f32(ws);
+    size_t d = 0;
+    for (; d + 8 <= d_k; d += 8) {
+        int8x8_t q8 = vld1_s8(v_slot + d);
+        int16x8_t q16 = vmovl_s8(q8);
+        int32x4_t lo = vmovl_s16(vget_low_s16(q16));
+        int32x4_t hi = vmovl_s16(vget_high_s16(q16));
+        float32x4_t o0 = vld1q_f32(out_head + d);
+        float32x4_t o1 = vld1q_f32(out_head + d + 4);
+        vst1q_f32(out_head + d,     vaddq_f32(o0, vmulq_f32(vws, vcvtq_f32_s32(lo))));
+        vst1q_f32(out_head + d + 4, vaddq_f32(o1, vmulq_f32(vws, vcvtq_f32_s32(hi))));
+    }
+    for (; d < d_k; d++) {
+        out_head[d] += ws * (float)v_slot[d];
+    }
+#else
+    size_t d = 0;
+    for (; d + 4 <= d_k; d += 4) {
+        out_head[d]     += ws * (float)v_slot[d];
+        out_head[d + 1] += ws * (float)v_slot[d + 1];
+        out_head[d + 2] += ws * (float)v_slot[d + 2];
+        out_head[d + 3] += ws * (float)v_slot[d + 3];
+    }
+    for (; d < d_k; d++) {
+        out_head[d] += ws * (float)v_slot[d];
+    }
+#endif
+}
+
+static void kv_dequant_head(const RCRE_KVCache *cache, bool is_val, int l, int h, int total_T, float *dst) {
+    size_t base_slot = kv_slot_index(cache, l, h, 0);
+    size_t d_k = (size_t)cache->head_dim;
+    size_t total_elems = (size_t)total_T * d_k;
+
+    if (cache->dtype == RCRE_KV_F16) {
+        const uint16_t *src = (const uint16_t*)(is_val ? cache->v_data : cache->k_data) + base_slot * d_k;
+        rcre_f16_to_f32(src, dst, total_elems);
+    } else if (cache->dtype == RCRE_KV_Q8) {
+        const int8_t *src = (const int8_t*)(is_val ? cache->v_data : cache->k_data) + base_slot * d_k;
+        const float *scales = (is_val ? cache->v_scales : cache->k_scales) + base_slot;
+        for (int s = 0; s < total_T; s++) {
+            float sc = scales[s];
+            const int8_t *row = src + (size_t)s * d_k;
+            float *out = dst + (size_t)s * d_k;
+            for (size_t d = 0; d < d_k; d++) {
+                out[d] = sc * (float)row[d];
+            }
+        }
+    }
+}
+
+RCRE_KVCache* rcre_kv_cache_create_ex(RCRE_GPTConfig config, RCRE_KVDType dtype, RCRE_Arena *arena) {
     /* The cache layout must match what the attention kernels index with
      * (d_k = embed_dim / num_heads); a mismatched head_dim here would cause
      * out-of-bounds cache writes during forward_token. */
@@ -49814,30 +51643,70 @@ RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena) {
         config.head_dim != config.embed_dim / config.num_heads) {
         return nullptr;
     }
+    size_t elem_size = 0;
+    switch (dtype) {
+        case RCRE_KV_F32: elem_size = sizeof(float); break;
+        case RCRE_KV_F16: elem_size = sizeof(uint16_t); break;
+        case RCRE_KV_Q8:  elem_size = sizeof(int8_t); break;
+        default: return nullptr;
+    }
+
     bool owns_heap = (arena == nullptr);
     RCRE_KVCache *cache = (RCRE_KVCache*)rcre_transformer_alloc_mem(arena, sizeof(RCRE_KVCache), alignof(RCRE_KVCache));
     if (!cache) return nullptr;
+    memset(cache, 0, sizeof(*cache));
 
     int L = config.num_layers;
     int H = config.num_heads;
     int max_T = config.seq_len;
     int d_k = config.head_dim;
-    size_t size = (size_t)L * H * max_T * d_k;
+    size_t slots = (size_t)L * (size_t)H * (size_t)max_T;
+    size_t elems = slots * (size_t)d_k;
+    size_t data_bytes = elems * elem_size;
+    size_t scale_bytes = (dtype == RCRE_KV_Q8) ? (slots * sizeof(float)) : 0;
 
-    cache->k = (float*)rcre_transformer_alloc_mem(arena, sizeof(float) * size, 64);
-    cache->v = (float*)rcre_transformer_alloc_mem(arena, sizeof(float) * size, 64);
+    cache->dtype = dtype;
+    cache->num_layers = L;
+    cache->num_heads = H;
+    cache->head_dim = d_k;
     cache->max_seq_len = max_T;
     cache->current_pos = 0;
     cache->arena = arena;
     cache->owns_heap = owns_heap;
+    cache->storage_bytes = 2u * (data_bytes + scale_bytes);
 
-    if (!cache->k || !cache->v) {
+    cache->k_data = rcre_transformer_alloc_mem(arena, data_bytes, 64);
+    cache->v_data = rcre_transformer_alloc_mem(arena, data_bytes, 64);
+    if (!cache->k_data || !cache->v_data) {
         rcre_kv_cache_free(cache);
         return nullptr;
     }
-    memset(cache->k, 0, sizeof(float) * size);
-    memset(cache->v, 0, sizeof(float) * size);
+    memset(cache->k_data, 0, data_bytes);
+    memset(cache->v_data, 0, data_bytes);
+
+    if (dtype == RCRE_KV_Q8) {
+        cache->k_scales = (float*)rcre_transformer_alloc_mem(arena, scale_bytes, 64);
+        cache->v_scales = (float*)rcre_transformer_alloc_mem(arena, scale_bytes, 64);
+        if (!cache->k_scales || !cache->v_scales) {
+            rcre_kv_cache_free(cache);
+            return nullptr;
+        }
+        memset(cache->k_scales, 0, scale_bytes);
+        memset(cache->v_scales, 0, scale_bytes);
+    }
+
+    if (dtype == RCRE_KV_F32) {
+        cache->k = (float*)cache->k_data;
+        cache->v = (float*)cache->v_data;
+    } else {
+        cache->k = nullptr;
+        cache->v = nullptr;
+    }
     return cache;
+}
+
+RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena) {
+    return rcre_kv_cache_create_ex(config, RCRE_KV_F32, arena);
 }
 
 void rcre_kv_cache_reset(RCRE_KVCache *cache) {
@@ -49849,8 +51718,10 @@ void rcre_kv_cache_reset(RCRE_KVCache *cache) {
 void rcre_kv_cache_free(RCRE_KVCache *cache) {
     if (!cache) return;
     if (cache->owns_heap) {
-        if (cache->k) free(cache->k);
-        if (cache->v) free(cache->v);
+        if (cache->k_data) free(cache->k_data);
+        if (cache->v_data) free(cache->v_data);
+        if (cache->k_scales) free(cache->k_scales);
+        if (cache->v_scales) free(cache->v_scales);
         free(cache);
     }
 }
@@ -49866,6 +51737,8 @@ bool rcre_gpt_forward_token(
 #ifdef RCRE_ENABLE_PROFILING
     RCRE_ProfScope prof_z = rcre_prof_scope_begin(rcre_prof_global(), "gpt_forward_token");
 #endif
+    if (!rcre_hal.dot_f32) rcre_hal_init();
+
     const RCRE_GPTConfig *cfg = &model->config;
     int C = cfg->embed_dim;
     int H = cfg->num_heads;
@@ -49876,29 +51749,27 @@ bool rcre_gpt_forward_token(
     int d_k = cfg->head_dim;
     float scale = 1.0f / sqrtf((float)d_k);
 
-    if (pos < 0 || pos >= max_T || token < 0 || token >= V) {
+    if (pos < 0 || pos >= max_T || token < 0 || token >= V ||
+        cache->num_layers != L || cache->num_heads != H || cache->head_dim != d_k ||
+        pos >= cache->max_seq_len) {
 #ifdef RCRE_ENABLE_PROFILING
         rcre_prof_scope_end(&prof_z);
 #endif
         return false;
     }
 
-    /*
-     * Local buffers via the scratch pool: arena-resident models bump the
-     * model's arena (rolled back per token); heap models malloc with checks.
-     */
     GPTScratch scratch = {0};
     gpt_scratch_begin(&scratch, model->arena);
-    float *x        = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *x_norm   = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *q        = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *k        = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *v        = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *att_out  = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *proj_out = gpt_scratch_alloc(&scratch, sizeof(float) * C);
-    float *fc1_out  = gpt_scratch_alloc(&scratch, sizeof(float) * M);
-    float *gelu_out = gpt_scratch_alloc(&scratch, sizeof(float) * M);
-    float *fc2_out  = gpt_scratch_alloc(&scratch, sizeof(float) * C);
+    float *x        = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *x_norm   = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *q        = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *k        = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *v        = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *att_out  = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *proj_out = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
+    float *fc1_out  = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)M);
+    float *gelu_out = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)M);
+    float *fc2_out  = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)C);
     float *scores   = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)(pos + 1));
     if (!x || !x_norm || !q || !k || !v || !att_out || !proj_out ||
         !fc1_out || !gelu_out || !fc2_out || !scores) {
@@ -49911,8 +51782,8 @@ bool rcre_gpt_forward_token(
     float mean = 0.0f, rstd = 0.0f;
 
     /* 1. Embedding: wte[token] + wpe[pos] */
-    const float *wte_row = model->wte + token * C;
-    const float *wpe_row = model->wpe + pos * C;
+    const float *wte_row = model->wte + (size_t)token * (size_t)C;
+    const float *wpe_row = model->wpe + (size_t)pos * (size_t)C;
     for (int c = 0; c < C; c++) {
         x[c] = wte_row[c] + wpe_row[c];
     }
@@ -49929,25 +51800,18 @@ bool rcre_gpt_forward_token(
 
         /* Store k and v into KV-cache at position pos */
         for (int h = 0; h < H; h++) {
-            size_t slot_idx = (size_t)l * (H * max_T * d_k) + (size_t)h * (max_T * d_k) + (size_t)pos * d_k;
-            memcpy(cache->k + slot_idx, k + h * d_k, sizeof(float) * d_k);
-            memcpy(cache->v + slot_idx, v + h * d_k, sizeof(float) * d_k);
+            kv_store_vec(cache, false, l, h, pos, k + (size_t)h * (size_t)d_k);
+            kv_store_vec(cache, true,  l, h, pos, v + (size_t)h * (size_t)d_k);
         }
 
-        /* Attention over cached keys and values */
+        /* SIMD Attention over cached keys and values (row-major AXPY over V) */
         for (int h = 0; h < H; h++) {
-            const float *q_head = q + h * d_k;
-            float *out_head = att_out + h * d_k;
+            const float *q_head = q + (size_t)h * (size_t)d_k;
+            float *out_head = att_out + (size_t)h * (size_t)d_k;
 
             float max_s = -1e9f;
             for (int s = 0; s <= pos; s++) {
-                size_t k_idx = (size_t)l * (H * max_T * d_k) + (size_t)h * (max_T * d_k) + (size_t)s * d_k;
-                const float *k_head = cache->k + k_idx;
-                float dot = 0.0f;
-                for (int d = 0; d < d_k; d++) {
-                    dot += q_head[d] * k_head[d];
-                }
-                dot *= scale;
+                float dot = kv_dot_slot(cache, l, h, s, q_head) * scale;
                 scores[s] = dot;
                 if (dot > max_s) max_s = dot;
             }
@@ -49960,21 +51824,14 @@ bool rcre_gpt_forward_token(
             }
             float inv_sum = 1.0f / sum;
 
-            for (int d = 0; d < d_k; d++) {
-                float val = 0.0f;
-                for (int s = 0; s <= pos; s++) {
-                    size_t v_idx = (size_t)l * (H * max_T * d_k) + (size_t)h * (max_T * d_k) + (size_t)s * d_k;
-                    val += (scores[s] * inv_sum) * cache->v[v_idx + d];
-                }
-                out_head[d] = val;
+            memset(out_head, 0, sizeof(float) * (size_t)d_k);
+            for (int s = 0; s <= pos; s++) {
+                kv_axpy_slot(cache, l, h, s, scores[s] * inv_sum, out_head);
             }
         }
 
         rcre_transformer_linear_forward(proj_out, att_out, w->proj_w, w->proj_b, 1, C, C);
-
-        for (int c = 0; c < C; c++) {
-            x[c] += proj_out[c];
-        }
+        rcre_hal.axpy_f32((size_t)C, 1.0f, proj_out, x);
 
         rcre_transformer_layernorm_forward(x_norm, &mean, &rstd, x, w->ln2_w, w->ln2_b, 1, C);
 
@@ -49982,9 +51839,7 @@ bool rcre_gpt_forward_token(
         rcre_transformer_gelu_forward(gelu_out, fc1_out, M);
         rcre_transformer_linear_forward(fc2_out, gelu_out, w->fc2_w, w->fc2_b, 1, M, C);
 
-        for (int c = 0; c < C; c++) {
-            x[c] += fc2_out[c];
-        }
+        rcre_hal.axpy_f32((size_t)C, 1.0f, fc2_out, x);
     }
 
     /* 3. Final LayerNorm */
@@ -49995,6 +51850,203 @@ bool rcre_gpt_forward_token(
 
     gpt_scratch_end(&scratch);
     cache->current_pos = pos + 1;
+#ifdef RCRE_ENABLE_PROFILING
+    rcre_prof_scope_end(&prof_z);
+#endif
+    return true;
+}
+
+bool rcre_gpt_forward_tokens(
+    RCRE_GPTModel *model,
+    RCRE_KVCache *cache,
+    const int *tokens,
+    int num_tokens,
+    int start_pos,
+    float *out_last_logits
+) {
+    if (!model || !cache || !tokens || num_tokens <= 0 || start_pos < 0) return false;
+    if (num_tokens == 1 && out_last_logits != nullptr) {
+        return rcre_gpt_forward_token(model, cache, tokens[0], start_pos, out_last_logits);
+    }
+
+#ifdef RCRE_ENABLE_PROFILING
+    RCRE_ProfScope prof_z = rcre_prof_scope_begin(rcre_prof_global(), "gpt_forward_tokens");
+#endif
+    if (!rcre_hal.dot_f32) rcre_hal_init();
+
+    const RCRE_GPTConfig *cfg = &model->config;
+    int C = cfg->embed_dim;
+    int H = cfg->num_heads;
+    int L = cfg->num_layers;
+    int M = cfg->mlp_dim;
+    int V = cfg->vocab_size;
+    int max_T = cfg->seq_len;
+    int d_k = cfg->head_dim;
+    int N = num_tokens;
+    int total_T = start_pos + N;
+    float scale = 1.0f / sqrtf((float)d_k);
+
+    if (total_T > max_T || total_T > cache->max_seq_len ||
+        cache->num_layers != L || cache->num_heads != H || cache->head_dim != d_k) {
+#ifdef RCRE_ENABLE_PROFILING
+        rcre_prof_scope_end(&prof_z);
+#endif
+        return false;
+    }
+    for (int t = 0; t < N; t++) {
+        if (tokens[t] < 0 || tokens[t] >= V) {
+#ifdef RCRE_ENABLE_PROFILING
+            rcre_prof_scope_end(&prof_z);
+#endif
+            return false;
+        }
+    }
+
+    size_t nc = (size_t)N * (size_t)C;
+    size_t nm = (size_t)N * (size_t)M;
+    GPTScratch scratch = {0};
+    gpt_scratch_begin(&scratch, model->arena);
+    float *x        = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *x_norm   = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *q        = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *k        = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *v        = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *att_out  = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *proj_out = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *fc1_out  = gpt_scratch_alloc(&scratch, sizeof(float) * nm);
+    float *gelu_out = gpt_scratch_alloc(&scratch, sizeof(float) * nm);
+    float *fc2_out  = gpt_scratch_alloc(&scratch, sizeof(float) * nc);
+    float *scores   = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)N * (size_t)total_T);
+    float *mean     = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)N);
+    float *rstd     = gpt_scratch_alloc(&scratch, sizeof(float) * (size_t)N);
+    float *k_panel  = nullptr;
+    float *v_panel  = nullptr;
+    if (cache->dtype != RCRE_KV_F32) {
+        size_t panel_bytes = sizeof(float) * (size_t)total_T * (size_t)d_k;
+        k_panel = gpt_scratch_alloc(&scratch, panel_bytes);
+        v_panel = gpt_scratch_alloc(&scratch, panel_bytes);
+    }
+
+    if (!x || !x_norm || !q || !k || !v || !att_out || !proj_out ||
+        !fc1_out || !gelu_out || !fc2_out || !scores || !mean || !rstd ||
+        (cache->dtype != RCRE_KV_F32 && (!k_panel || !v_panel))) {
+        gpt_scratch_end(&scratch);
+#ifdef RCRE_ENABLE_PROFILING
+        rcre_prof_scope_end(&prof_z);
+#endif
+        return false;
+    }
+
+    /* 1. Batched Embedding: wte[tokens[t]] + wpe[start_pos + t] */
+    for (int t = 0; t < N; t++) {
+        const float *wte_row = model->wte + (size_t)tokens[t] * (size_t)C;
+        const float *wpe_row = model->wpe + (size_t)(start_pos + t) * (size_t)C;
+        float *x_row = x + (size_t)t * (size_t)C;
+        for (int c = 0; c < C; c++) {
+            x_row[c] = wte_row[c] + wpe_row[c];
+        }
+    }
+
+    /* 2. Batched Transformer Blocks via BLIS-style GEMM */
+    for (int l = 0; l < L; l++) {
+        RCRE_GPTBlockWeights *w = &model->blocks[l];
+
+        rcre_transformer_layernorm_forward(x_norm, mean, rstd, x, w->ln1_w, w->ln1_b, N, C);
+        rcre_transformer_linear_forward(q, x_norm, w->q_w, w->q_b, N, C, C);
+        rcre_transformer_linear_forward(k, x_norm, w->k_w, w->k_b, N, C, C);
+        rcre_transformer_linear_forward(v, x_norm, w->v_w, w->v_b, N, C, C);
+
+        /* Populate KV-cache for all N tokens */
+        for (int t = 0; t < N; t++) {
+            const float *k_row = k + (size_t)t * (size_t)C;
+            const float *v_row = v + (size_t)t * (size_t)C;
+            for (int h = 0; h < H; h++) {
+                kv_store_vec(cache, false, l, h, start_pos + t, k_row + (size_t)h * (size_t)d_k);
+                kv_store_vec(cache, true,  l, h, start_pos + t, v_row + (size_t)h * (size_t)d_k);
+            }
+        }
+
+        /* Per-head GEMM Attention: scores = scale * Q_h * K_h^T, att = softmax(scores) * V_h */
+        for (int h = 0; h < H; h++) {
+            const float *K_h = nullptr;
+            const float *V_h = nullptr;
+            if (cache->dtype == RCRE_KV_F32) {
+                size_t base_off = kv_slot_index(cache, l, h, 0) * (size_t)d_k;
+                K_h = (const float*)cache->k_data + base_off;
+                V_h = (const float*)cache->v_data + base_off;
+            } else {
+                kv_dequant_head(cache, false, l, h, total_T, k_panel);
+                kv_dequant_head(cache, true,  l, h, total_T, v_panel);
+                K_h = k_panel;
+                V_h = v_panel;
+            }
+
+            rcre_linalg_gemm_f32_ex(
+                false, true,
+                (size_t)N, (size_t)total_T, (size_t)d_k,
+                scale,
+                q + (size_t)h * (size_t)d_k, (size_t)C,
+                K_h, (size_t)d_k,
+                0.0f,
+                scores, (size_t)total_T,
+                model->arena
+            );
+
+            /* Causal mask + softmax per query row */
+            for (int tq = 0; tq < N; tq++) {
+                int max_k = start_pos + tq;
+                float *row = scores + (size_t)tq * (size_t)total_T;
+                float max_s = -1e9f;
+                for (int tk = 0; tk <= max_k; tk++) {
+                    if (row[tk] > max_s) max_s = row[tk];
+                }
+                float sum = 0.0f;
+                for (int tk = 0; tk <= max_k; tk++) {
+                    float e = expf(row[tk] - max_s);
+                    row[tk] = e;
+                    sum += e;
+                }
+                float inv_sum = 1.0f / sum;
+                for (int tk = 0; tk <= max_k; tk++) {
+                    row[tk] *= inv_sum;
+                }
+                for (int tk = max_k + 1; tk < total_T; tk++) {
+                    row[tk] = 0.0f;
+                }
+            }
+
+            rcre_linalg_gemm_f32_ex(
+                false, false,
+                (size_t)N, (size_t)d_k, (size_t)total_T,
+                1.0f,
+                scores, (size_t)total_T,
+                V_h, (size_t)d_k,
+                0.0f,
+                att_out + (size_t)h * (size_t)d_k, (size_t)C,
+                model->arena
+            );
+        }
+
+        rcre_transformer_linear_forward(proj_out, att_out, w->proj_w, w->proj_b, N, C, C);
+        rcre_hal.axpy_f32(nc, 1.0f, proj_out, x);
+
+        rcre_transformer_layernorm_forward(x_norm, mean, rstd, x, w->ln2_w, w->ln2_b, N, C);
+        rcre_transformer_linear_forward(fc1_out, x_norm, w->fc1_w, w->fc1_b, N, C, M);
+        rcre_transformer_gelu_forward(gelu_out, fc1_out, N * M);
+        rcre_transformer_linear_forward(fc2_out, gelu_out, w->fc2_w, w->fc2_b, N, M, C);
+        rcre_hal.axpy_f32(nc, 1.0f, fc2_out, x);
+    }
+
+    /* 3 & 4. Final LayerNorm + LM Head on last token only (when requested) */
+    if (out_last_logits != nullptr) {
+        float m_last = 0.0f, r_last = 0.0f;
+        const float *x_last = x + (size_t)(N - 1) * (size_t)C;
+        rcre_transformer_layernorm_forward(x_norm, &m_last, &r_last, x_last, model->ln_f_w, model->ln_f_b, 1, C);
+        rcre_transformer_linear_forward(out_last_logits, x_norm, model->head_w, nullptr, 1, C, V);
+    }
+
+    gpt_scratch_end(&scratch);
+    cache->current_pos = total_T;
 #ifdef RCRE_ENABLE_PROFILING
     rcre_prof_scope_end(&prof_z);
 #endif
@@ -50798,15 +52850,13 @@ int rcre_gpt_generate(
         return 0;
     }
 
-    /* 1. Prefill Phase */
-    for (int t = 0; t < prompt_len; t++) {
-        if (!rcre_gpt_forward_token(model, cache, prompt_tokens[t], t, logits)) {
-            printf("\n");
-            free(logits);
-            rcre_kv_cache_free(cache);
-            free(prompt_tokens);
-            return 0;
-        }
+    /* 1. Batched Prefill Phase */
+    if (!rcre_gpt_forward_tokens(model, cache, prompt_tokens, prompt_len, 0, logits)) {
+        printf("\n");
+        free(logits);
+        rcre_kv_cache_free(cache);
+        free(prompt_tokens);
+        return 0;
     }
 
     /* 2. Autoregressive Generation */

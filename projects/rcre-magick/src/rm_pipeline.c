@@ -201,70 +201,17 @@ static void apply_stage_strip(const RM_Stage* st, float* src, float* dst, float*
 }
 
 typedef struct {
-    const RM_Stage* stages;
-    size_t          n_stages;
-    const float*    src;
-    float*          dst;
-    uint32_t        w, h, channels;
-    uint32_t        strip_h;
-    int             halo;
-    uint8_t**       worker_arenas;
-    size_t          arena_bytes;
-} StreamCtx;
+    const RM_Stage* stage;
+    uint32_t        channels;
+} RM_StripAdapter;
 
-static void stream_task(void* arg, size_t task_id, size_t worker_id) {
-    StreamCtx* c = (StreamCtx*)arg;
-    uint32_t y0 = (uint32_t)(task_id * c->strip_h);
-    uint32_t y1 = y0 + c->strip_h;
-    if (y1 > c->h) y1 = c->h;
-    if (y0 >= y1) return;
-
-    uint32_t out_h = y1 - y0;
-    uint32_t buf_h = out_h + 2U * (uint32_t)c->halo;
-    size_t buf_bytes = (size_t)c->w * buf_h * 4U * sizeof(float);
-
-    RCRE_Arena arena;
-    if (rcre_arena_from_buffer(&arena, c->worker_arenas[worker_id], c->arena_bytes) != RCRE_OK) return;
-    float* a   = (float*)rcre_arena_alloc(&arena, buf_bytes, 64);
-    float* b   = (float*)rcre_arena_alloc(&arena, buf_bytes, 64);
-    float* aux = (float*)rcre_arena_alloc(&arena, buf_bytes, 64);
-    if (!a || !b || !aux) return;
-
-    const size_t row_bytes = (size_t)c->w * 4U * sizeof(float);
-    for (uint32_t by = 0; by < buf_h; ++by) {
-        int32_t sy = (int32_t)y0 + (int32_t)by - c->halo;
-        if (sy < 0) sy = 0;
-        if (sy >= (int32_t)c->h) sy = (int32_t)c->h - 1;
-        memcpy(a + (size_t)by * c->w * 4U, c->src + (size_t)sy * c->w * 4U, row_bytes);
-    }
-
-    const bool at_top = (y0 == 0);
-    const bool at_bot = (y1 == c->h);
-    float* cur = a;
-    float* nxt = b;
-    for (size_t i = 0; i < c->n_stages; ++i) {
-        apply_stage_strip(&c->stages[i], cur, nxt, aux, c->w, buf_h, c->channels);
-        float* tmp = cur; cur = nxt; nxt = tmp;
-        /* Keep image-edge replicate padding exact across chained stencils */
-        if (at_top) {
-            for (int by = 0; by < c->halo; ++by) {
-                memcpy(cur + (size_t)by * c->w * 4U,
-                       cur + (size_t)c->halo * c->w * 4U, row_bytes);
-            }
-        }
-        if (at_bot) {
-            uint32_t last_valid = (uint32_t)c->halo + out_h - 1U;
-            for (uint32_t by = last_valid + 1U; by < buf_h; ++by) {
-                memcpy(cur + (size_t)by * c->w * 4U,
-                       cur + (size_t)last_valid * c->w * 4U, row_bytes);
-            }
-        }
-    }
-
-    /* Emit only the exact valid interior rows [halo, halo + out_h) */
-    memcpy(c->dst + (size_t)y0 * c->w * 4U,
-           cur + (size_t)c->halo * c->w * 4U,
-           (size_t)out_h * row_bytes);
+static void rm_cv_stage_adapter(float* dst, const float* src, float* aux,
+                                size_t width, size_t buf_height,
+                                size_t channels, void* user_data) {
+    (void)channels;
+    const RM_StripAdapter* ad = (const RM_StripAdapter*)user_data;
+    apply_stage_strip(ad->stage, (float*)src, dst, aux,
+                      (uint32_t)width, (uint32_t)buf_height, ad->channels);
 }
 
 static RM_Status run_single_barrier_stage(const RM_Stage* st, const RM_Image* src,
@@ -369,10 +316,6 @@ RM_Status rm_pipeline_run_stream(const RM_Pipeline* p, const RM_Image* src,
     }
 
     uint32_t strip_h = p->strip_height ? p->strip_height : 64U;
-    size_t n_workers = 1U;
-#ifndef __EMSCRIPTEN__
-    if (pool) n_workers = rcre_threadpool_worker_count(pool);
-#endif
 
     RM_Image cur;
     RM_Status st = rm_image_clone(src, &cur);
@@ -395,21 +338,11 @@ RM_Status rm_pipeline_run_stream(const RM_Pipeline* p, const RM_Image* src,
         }
 
         size_t end = idx;
-        int halo = 0;
         while (end < p->count && stage_is_streamable(&p->stages[end])) {
-            halo += stage_halo_radius(&p->stages[end]);
             end++;
         }
         size_t seg_len = end - idx;
         st_out.fused_segments++;
-        st_out.eager_equiv_bytes += seg_len * (size_t)cur.w * cur.h * 4U * sizeof(float);
-
-        uint32_t buf_h = strip_h + 2U * (uint32_t)halo;
-        size_t buf_bytes = (size_t)cur.w * buf_h * 4U * sizeof(float);
-        size_t per_worker_arena = buf_bytes * 3U + 4096U;
-        if (per_worker_arena > st_out.peak_scratch_bytes) {
-            st_out.peak_scratch_bytes = per_worker_arena;
-        }
 
         RM_Image nxt;
         st = rm_image_create(&nxt, cur.w, cur.h, cur.channels, cur.bit_depth);
@@ -424,47 +357,40 @@ RM_Status rm_pipeline_run_stream(const RM_Pipeline* p, const RM_Image* src,
             }
         }
 
-        uint8_t** arenas = (uint8_t**)calloc(n_workers, sizeof(uint8_t*));
-        if (!arenas) { rm_image_destroy(&nxt); rm_image_destroy(&cur); return RM_ERR_MEMORY; }
-        for (size_t w = 0; w < n_workers; ++w) {
-            arenas[w] = (uint8_t*)malloc(per_worker_arena);
-            if (!arenas[w]) {
-                for (size_t j = 0; j < w; ++j) free(arenas[j]);
-                free(arenas);
+        RM_StripAdapter adapters[RM_MAX_PIPELINE_STAGES];
+        RCRE_CV_StripPipeline cv_pipe;
+        rcre_cv_strip_pipeline_init(&cv_pipe);
+        cv_pipe.strip_height = strip_h;
+        for (size_t s = 0; s < seg_len; ++s) {
+            adapters[s].stage = &p->stages[idx + s];
+            adapters[s].channels = cur.channels;
+            RCRE_CV_StripStage cst = {0};
+            cst.type = RCRE_CV_STAGE_CUSTOM;
+            cst.p.custom.fn = rm_cv_stage_adapter;
+            cst.p.custom.user_data = &adapters[s];
+            cst.p.custom.halo_radius = stage_halo_radius(&p->stages[idx + s]);
+            if (rcre_cv_strip_pipeline_add(&cv_pipe, cst) != RCRE_OK) {
                 rm_image_destroy(&nxt);
                 rm_image_destroy(&cur);
-                return RM_ERR_MEMORY;
+                return RM_ERR_ARG;
             }
         }
 
-        StreamCtx sctx = {
-            .stages        = &p->stages[idx],
-            .n_stages      = seg_len,
-            .src           = cur.data,
-            .dst           = nxt.data,
-            .w             = cur.w,
-            .h             = cur.h,
-            .channels      = cur.channels,
-            .strip_h       = strip_h,
-            .halo          = halo,
-            .worker_arenas = arenas,
-            .arena_bytes   = per_worker_arena
-        };
-        size_t n_strips = ((size_t)cur.h + strip_h - 1U) / strip_h;
-        st_out.strips_processed += n_strips;
-
-#ifdef __EMSCRIPTEN__
-        for (size_t s = 0; s < n_strips; ++s) stream_task(&sctx, s, 0);
-#else
-        if (!pool || n_strips < 2) {
-            for (size_t s = 0; s < n_strips; ++s) stream_task(&sctx, s, 0);
-        } else {
-            rcre_threadpool_parallel_for_indexed(pool, n_strips, stream_task, &sctx);
+        RCRE_Tensor t_src = rm_image_as_tensor(&cur);
+        RCRE_Tensor t_dst = rm_image_as_tensor(&nxt);
+        RCRE_CV_StripStats cv_stats = {0};
+        int rc = rcre_cv_strip_pipeline_run(&cv_pipe, &t_src, &t_dst, pool, nullptr, &cv_stats);
+        if (rc != RCRE_OK) {
+            rm_image_destroy(&nxt);
+            rm_image_destroy(&cur);
+            return (rc == RCRE_ERR_OUT_OF_MEMORY) ? RM_ERR_MEMORY : RM_ERR_ARG;
         }
-#endif
+        if (cv_stats.peak_scratch_bytes > st_out.peak_scratch_bytes) {
+            st_out.peak_scratch_bytes = cv_stats.peak_scratch_bytes;
+        }
+        st_out.eager_equiv_bytes += cv_stats.eager_equiv_bytes;
+        st_out.strips_processed += cv_stats.strips_processed;
 
-        for (size_t w = 0; w < n_workers; ++w) free(arenas[w]);
-        free(arenas);
         rm_image_destroy(&cur);
         cur = nxt;
         idx = end;

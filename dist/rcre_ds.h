@@ -590,6 +590,91 @@ RCRE_NODISCARD int rcre_cv_filter_emboss(RCRE_Tensor* kernel, RCRE_Arena* arena)
  */
 RCRE_NODISCARD int rcre_cv_filter_highpass(RCRE_Tensor* kernel, RCRE_Arena* arena);
 
+/* --- Bounded Strip-Streaming CV DAG Pipeline (Zero-Alloc Per-Strip) --- */
+
+#define RCRE_CV_STRIP_MAX_STAGES 32
+
+typedef enum {
+    RCRE_CV_MORPH_ERODE  = 0,
+    RCRE_CV_MORPH_DILATE = 1,
+    RCRE_CV_MORPH_OPEN   = 2,
+    RCRE_CV_MORPH_CLOSE  = 3
+} RCRE_CV_MorphOp;
+
+/**
+ * @brief Custom stage callback for strip-streaming CV pipelines.
+ *        Processes contiguous [buf_height, width, channels] float32 HWC data.
+ *        `aux` is a pre-allocated scratch buffer of identical byte size.
+ */
+typedef void (*rcre_cv_strip_stage_fn)(float* dst, const float* src, float* aux,
+                                       size_t width, size_t buf_height,
+                                       size_t channels, void* user_data);
+
+typedef enum {
+    RCRE_CV_STAGE_SCALE_SHIFT = 0,
+    RCRE_CV_STAGE_CLAMP,
+    RCRE_CV_STAGE_GAMMA,
+    RCRE_CV_STAGE_CONTRAST,
+    RCRE_CV_STAGE_NEGATE,
+    RCRE_CV_STAGE_THRESHOLD,
+    RCRE_CV_STAGE_RGB_TO_GRAY,
+    RCRE_CV_STAGE_CONVOLVE_2D,
+    RCRE_CV_STAGE_GAUSSIAN_BLUR,
+    RCRE_CV_STAGE_SHARPEN,
+    RCRE_CV_STAGE_SOBEL_MAG,
+    RCRE_CV_STAGE_MORPHOLOGY,
+    RCRE_CV_STAGE_CUSTOM
+} RCRE_CV_StripStageType;
+
+typedef struct RCRE_CV_StripStage {
+    RCRE_CV_StripStageType type;
+    union {
+        struct { int channel; float scale; float shift; } scale_shift;
+        struct { float min_val; float max_val; } clamp;
+        struct { float gamma; bool preserve_alpha; } gamma;
+        struct { float amount; bool preserve_alpha; } contrast;
+        struct { bool preserve_alpha; } negate;
+        struct { float thresh; bool preserve_alpha; } threshold;
+        struct { bool preserve_alpha; } rgb_to_gray;
+        struct { float k[49]; int ksize; bool auto_norm; bool clamp_01; bool preserve_alpha; } convolve;
+        struct { float sigma; bool preserve_alpha; } blur;
+        struct { float sigma; float amount; bool clamp_01; bool preserve_alpha; } sharpen;
+        struct { bool preserve_alpha; } sobel;
+        struct { RCRE_CV_MorphOp op; int radius; bool preserve_alpha; } morph;
+        struct { rcre_cv_strip_stage_fn fn; void* user_data; int halo_radius; } custom;
+    } p;
+} RCRE_CV_StripStage;
+
+typedef struct RCRE_CV_StripPipeline {
+    RCRE_CV_StripStage stages[RCRE_CV_STRIP_MAX_STAGES];
+    size_t count;
+    size_t strip_height; /* Default: 64 rows when 0 */
+} RCRE_CV_StripPipeline;
+
+typedef struct RCRE_CV_StripStats {
+    size_t peak_scratch_bytes;   /* Per-worker strip arena bytes */
+    size_t total_scratch_bytes;  /* Aggregate scratch bytes across workers */
+    size_t eager_equiv_bytes;    /* Total intermediate bytes if materialized eagerly */
+    size_t strips_processed;
+    int    cumulative_halo;
+    double elapsed_ms;
+} RCRE_CV_StripStats;
+
+void rcre_cv_strip_pipeline_init(RCRE_CV_StripPipeline* p);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_add(RCRE_CV_StripPipeline* p, RCRE_CV_StripStage stage);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_halo(const RCRE_CV_StripPipeline* p);
+RCRE_NODISCARD size_t rcre_cv_strip_pipeline_scratch_bytes(const RCRE_CV_StripPipeline* p,
+                                                           size_t width, size_t channels,
+                                                           size_t num_workers);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_run(const RCRE_CV_StripPipeline* p,
+                                              const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                              RCRE_ThreadPool* pool, RCRE_Arena* scratch,
+                                              RCRE_CV_StripStats* stats);
+RCRE_NODISCARD int rcre_cv_strip_pipeline_run_eager(const RCRE_CV_StripPipeline* p,
+                                                    const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                                    RCRE_Arena* scratch,
+                                                    RCRE_CV_StripStats* stats);
+
 /* --- Feature Detection, Descriptors & Matching --- */
 
 typedef struct RCRE_CV_Point {
