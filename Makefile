@@ -277,7 +277,7 @@ all: $(LIB) $(DYLIB) $(AMALGAMATED_HEADER) $(EXAMPLE_BINS)
 
 dist: $(AMALGAMATED_HEADER)
 
-$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h include/rcre_transformer.h include/extras/rcre_gpu.h src/hal/gemm_blis.h scripts/amalgamate.py
+$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h include/rcre_transformer.h include/extras/rcre_gpu.h src/hal/gemm_presets.h src/hal/gemm_blis.h scripts/amalgamate.py
 	@mkdir -p dist
 	python3 scripts/amalgamate.py
 

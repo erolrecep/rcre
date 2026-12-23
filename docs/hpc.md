@@ -1638,3 +1638,33 @@ The `benchmarks` job in `.github/workflows/ci.yml` executes this gate on both
 `test_linalg` (1,040,679 assertions), `test_threadpool` (555,547 assertions),
 `test_sota`, and `test-portable` with zero warnings in `src/hal/*`,
 `src/core/threadpool.c`, and `benchmarks/bench_regression.c`.
+
+### 14.3 Cache-Size Probing, Offline Autotuning & Deferred Scope
+
+- **`RCRE_CpuTopology` cache probing (`src/hal/cpu_probe.c`):** Appends
+  `l1d_bytes`, `l2_bytes`, `l3_bytes`, and `cache_line_bytes` (zero-dep:
+  macOS `sysctlbyname`, Linux `/sys/devices/system/cpu/cpu0/cache` with
+  `sysconf` fallback, guarded out under `-DRCRE_FREESTANDING`).
+- **Cache-derived BLIS blocking + static presets (`src/hal/gemm_blis.h`,
+  `src/hal/gemm_presets.h`):** `rcre_blis_select_tiles()` derives `(MC, NC, KC)`
+  from real `L1D/L2/L3` sizes (with graceful tile shrinking for small caller
+  arenas) and honors compile-time presets generated offline by
+  `tools/autotune_gemm.py` (never autotuned at runtime inside `librcre` or
+  `dist/rcre.h`). Builds defining `-DRCRE_BLIS_FORCE_CACHE_MODEL` bypass
+  presets and use the analytical cache model directly.
+
+| Host / ISA | Probed Cache (`L1D/L2/L3/line`) | F32 Hardcoded `(144,192,256)` | F32 Cache Model | F32 Preset | F64 Hardcoded `(96,96,192)` | F64 Cache Model | F64 Preset |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Apple M5 Max (`arm64_neon`) | `128K / 16M / 0 / 128B` | `79.91 GF/s` | `96.64 GF/s` | `(192,288,512)` **`115.91 GF/s`** | `58.37 GF/s` | `48.26 GF/s` | `(96,192,256)` **`61.20 GF/s`** |
+| `dlbox` TR 2950X (`x86_64_avx2`) | `32K / 512K / 8M / 64B` | `60.52 GF/s` | `61.77 GF/s` | `(240,288,512)` **`62.47 GF/s`** | `27.92 GF/s` | `30.03 GF/s` | `(96,192,256)` **`29.95 GF/s`** |
+
+*(Throughput figures are 512/1024 square average median GFLOP/s via
+`tools/autotune_gemm.py --samples 7`.)*
+
+- **Explicitly deferred (out of core until driven by a real target):**
+  - **NUMA `mbind` / node topology:** Parallel first-touch already comes free
+    from slab loops; full `libnuma`/`mbind` stays out of core until targeting
+    multi-socket Xeon/EPYC servers.
+  - **Paged KV cache & continuous batching:** Deferred until `rcre_chat` /
+    `rcre-infer` require concurrent multi-client serving; single-user local
+    inference uses `F16`/`Q8` KV storage + batched prefill (§9.4.2).

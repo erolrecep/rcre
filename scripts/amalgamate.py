@@ -226,7 +226,7 @@ def clean_file_content(content: str) -> str:
     for line in content.splitlines():
         # P4: also strip PATH-QUALIFIED local includes (e.g. "../core/rcre_rng.h")
         # that previously leaked into dist/rcre.h and broke out-of-tree builds.
-        if re.match(r'^\s*#include\s*["<]((?:\.\./)?(?:core|hal|ml|transformer|extras)/)?(rcre\.h|rcre_str\.h|rcre_nlp\.h|rcre_prof\.h|rcre_autograd\.h|rcre_transformer\.h|rcre_sparse\.h|rcre_io\.h|rcre_llm\.h|rcre_codec\.h|rcre_df\.h|rcre_stat\.h|rcre_prep\.h|rcre_metric\.h|rcre_vis_ds\.h|rcre_gen\.h|transformer_internal\.h|gen_diff_sample_int\.h|rcre_rng\.h|hal_internal\.h|gemm_blis\.h|ml_internal\.h|e_means_internal\.h|rcre_gpu\.h|rcre_mpi\.h|rng_pcg_table\.h|rng_sobol_table\.h)[">]', line):
+        if re.match(r'^\s*#include\s*["<]((?:\.\./)?(?:core|hal|ml|transformer|extras)/)?(rcre\.h|rcre_str\.h|rcre_nlp\.h|rcre_prof\.h|rcre_autograd\.h|rcre_transformer\.h|rcre_sparse\.h|rcre_io\.h|rcre_llm\.h|rcre_codec\.h|rcre_df\.h|rcre_stat\.h|rcre_prep\.h|rcre_metric\.h|rcre_vis_ds\.h|rcre_gen\.h|transformer_internal\.h|gen_diff_sample_int\.h|rcre_rng\.h|hal_internal\.h|gemm_presets\.h|gemm_blis\.h|ml_internal\.h|e_means_internal\.h|rcre_gpu\.h|rcre_mpi\.h|rng_pcg_table\.h|rng_sobol_table\.h)[">]', line):
             continue
         lines.append(line)
     return "\n".join(lines)
@@ -317,6 +317,7 @@ def main():
     internal_blocks = []
     if "hal" in internals:
         internal_blocks.append(("Internal Hardware Abstraction Layer Declarations", SRC_DIR / "hal" / "hal_internal.h"))
+        internal_blocks.append(("Internal Static Per-Arch GEMM Tile Presets", SRC_DIR / "hal" / "gemm_presets.h"))
         internal_blocks.append(("Internal BLIS GEMM Packing & Macro-Kernel Driver", SRC_DIR / "hal" / "gemm_blis.h"))
     if "ml" in internals:
         internal_blocks.append(("Internal Machine Learning Mathematical Primitives", SRC_DIR / "ml" / "ml_internal.h"))

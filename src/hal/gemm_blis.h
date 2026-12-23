@@ -19,6 +19,7 @@
 #define RCRE_GEMM_BLIS_H
 
 #include "rcre.h"
+#include "gemm_presets.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -62,6 +63,61 @@ typedef void (*rcre_blis_ukernel_f64_fn)(
 
 static inline size_t rcre_blis_min_sz(size_t a, size_t b) {
     return (a < b) ? a : b;
+}
+
+static inline size_t rcre_blis_round_down(size_t v, size_t mult) {
+    if (mult == 0) return v;
+    return (v / mult) * mult;
+}
+
+static inline size_t rcre_blis_clamp_sz(size_t v, size_t lo, size_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline void rcre_blis_select_tiles(size_t elem_size, size_t MR, size_t NR,
+                                          size_t* out_mc, size_t* out_nc, size_t* out_kc) {
+    RCRE_CpuTopology topo = rcre_cpu_get_topology();
+    size_t l1d = topo.l1d_bytes ? (size_t)topo.l1d_bytes : 32768U;
+    size_t l2  = topo.l2_bytes  ? (size_t)topo.l2_bytes  : 262144U;
+    size_t l3  = topo.l3_bytes  ? (size_t)topo.l3_bytes  : l2;
+
+    size_t kc_raw = (l1d / 2U) / ((MR + NR) * elem_size);
+    size_t kc_lo  = (elem_size == 4U) ? 128U : 96U;
+    size_t kc_hi  = (elem_size == 4U) ? 512U : 384U;
+    size_t kc = rcre_blis_clamp_sz(rcre_blis_round_down(kc_raw, 16U), kc_lo, kc_hi);
+
+    size_t l2_budget = rcre_blis_min_sz(l2 / 4U, 512U * 1024U);
+    size_t mc_raw = l2_budget / (kc * elem_size);
+    size_t mc = rcre_blis_clamp_sz(rcre_blis_round_down(mc_raw, MR), MR * 8U, MR * 48U);
+
+    size_t l3_budget = rcre_blis_min_sz(l3 / 4U, 2048U * 1024U);
+    size_t nc_raw = l3_budget / (kc * elem_size);
+    size_t nc = rcre_blis_clamp_sz(rcre_blis_round_down(nc_raw, NR), NR * 8U, NR * 64U);
+
+#if !defined(RCRE_BLIS_FORCE_CACHE_MODEL)
+    if (elem_size == 4U) {
+#if defined(RCRE_BLIS_PRESET_F32_MC) && defined(RCRE_BLIS_PRESET_F32_NC) && defined(RCRE_BLIS_PRESET_F32_KC)
+        mc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F32_MC), MR);
+        nc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F32_NC), NR);
+        kc = (size_t)(RCRE_BLIS_PRESET_F32_KC);
+#endif
+    } else if (elem_size == 8U) {
+#if defined(RCRE_BLIS_PRESET_F64_MC) && defined(RCRE_BLIS_PRESET_F64_NC) && defined(RCRE_BLIS_PRESET_F64_KC)
+        mc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F64_MC), MR);
+        nc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F64_NC), NR);
+        kc = (size_t)(RCRE_BLIS_PRESET_F64_KC);
+#endif
+    }
+#endif
+
+    if (mc == 0) mc = MR;
+    if (nc == 0) nc = NR;
+    if (kc == 0) kc = 64U;
+    *out_mc = mc;
+    *out_nc = nc;
+    *out_kc = kc;
 }
 
 /* Overflow-safe tiny-problem check: M * N * K <= RCRE_BLIS_TINY_OPS */
@@ -408,26 +464,33 @@ static inline void rcre_blis_gemm_f32_driver(
 
     bool used_arena = false;
     RCRE_ArenaTemp tmp = { nullptr, 0 };
-    if (scratch != nullptr) {
-        size_t mc_a = (144U / MR) * MR;
-        size_t nc_a = (192U / NR) * NR;
-        size_t kc_a = 256U;
-        if (mc_a == 0) mc_a = MR;
-        if (nc_a == 0) nc_a = NR;
-        tmp = rcre_arena_temp_begin(scratch);
-        float* a_ptr = (float*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(float), 64);
-        float* b_ptr = (a_ptr != nullptr)
-            ? (float*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(float), 64)
-            : nullptr;
-        if (a_ptr != nullptr && b_ptr != nullptr) {
-            packA = a_ptr;
-            packB = b_ptr;
-            MC = mc_a;
-            NC = nc_a;
-            KC = kc_a;
-            used_arena = true;
-        } else {
-            rcre_arena_temp_end(tmp);
+    if (scratch != nullptr && scratch->buffer != nullptr && scratch->capacity >= scratch->offset) {
+        size_t mc_a = 0, nc_a = 0, kc_a = 0;
+        rcre_blis_select_tiles(sizeof(float), MR, NR, &mc_a, &nc_a, &kc_a);
+        size_t rem = scratch->capacity - scratch->offset;
+        size_t pad = 128U; /* up to two 64B alignments */
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(float) + pad && nc_a > NR) {
+            nc_a = (nc_a > 2U * NR) ? rcre_blis_round_down(nc_a / 2U, NR) : NR;
+        }
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(float) + pad && mc_a > MR) {
+            mc_a = (mc_a > 2U * MR) ? rcre_blis_round_down(mc_a / 2U, MR) : MR;
+        }
+        if (rem >= (mc_a * kc_a + kc_a * nc_a) * sizeof(float) + pad) {
+            tmp = rcre_arena_temp_begin(scratch);
+            float* a_ptr = (float*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(float), 64);
+            float* b_ptr = (a_ptr != nullptr)
+                ? (float*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(float), 64)
+                : nullptr;
+            if (a_ptr != nullptr && b_ptr != nullptr) {
+                packA = a_ptr;
+                packB = b_ptr;
+                MC = mc_a;
+                NC = nc_a;
+                KC = kc_a;
+                used_arena = true;
+            } else {
+                rcre_arena_temp_end(tmp);
+            }
         }
     }
 
@@ -523,26 +586,33 @@ static inline void rcre_blis_gemm_f64_driver(
 
     bool used_arena = false;
     RCRE_ArenaTemp tmp = { nullptr, 0 };
-    if (scratch != nullptr) {
-        size_t mc_a = (96U / MR) * MR;
-        size_t nc_a = (96U / NR) * NR;
-        size_t kc_a = 192U;
-        if (mc_a == 0) mc_a = MR;
-        if (nc_a == 0) nc_a = NR;
-        tmp = rcre_arena_temp_begin(scratch);
-        double* a_ptr = (double*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(double), 64);
-        double* b_ptr = (a_ptr != nullptr)
-            ? (double*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(double), 64)
-            : nullptr;
-        if (a_ptr != nullptr && b_ptr != nullptr) {
-            packA = a_ptr;
-            packB = b_ptr;
-            MC = mc_a;
-            NC = nc_a;
-            KC = kc_a;
-            used_arena = true;
-        } else {
-            rcre_arena_temp_end(tmp);
+    if (scratch != nullptr && scratch->buffer != nullptr && scratch->capacity >= scratch->offset) {
+        size_t mc_a = 0, nc_a = 0, kc_a = 0;
+        rcre_blis_select_tiles(sizeof(double), MR, NR, &mc_a, &nc_a, &kc_a);
+        size_t rem = scratch->capacity - scratch->offset;
+        size_t pad = 128U;
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(double) + pad && nc_a > NR) {
+            nc_a = (nc_a > 2U * NR) ? rcre_blis_round_down(nc_a / 2U, NR) : NR;
+        }
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(double) + pad && mc_a > MR) {
+            mc_a = (mc_a > 2U * MR) ? rcre_blis_round_down(mc_a / 2U, MR) : MR;
+        }
+        if (rem >= (mc_a * kc_a + kc_a * nc_a) * sizeof(double) + pad) {
+            tmp = rcre_arena_temp_begin(scratch);
+            double* a_ptr = (double*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(double), 64);
+            double* b_ptr = (a_ptr != nullptr)
+                ? (double*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(double), 64)
+                : nullptr;
+            if (a_ptr != nullptr && b_ptr != nullptr) {
+                packA = a_ptr;
+                packB = b_ptr;
+                MC = mc_a;
+                NC = nc_a;
+                KC = kc_a;
+                used_arena = true;
+            } else {
+                rcre_arena_temp_end(tmp);
+            }
         }
     }
 

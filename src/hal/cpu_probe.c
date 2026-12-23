@@ -23,7 +23,7 @@
 static atomic_bool s_probed = false;
 static uint32_t s_features = 0;
 static char s_brand[128] = "Unknown CPU";
-static RCRE_CpuTopology s_topology = { 1, 1, 0, 1, 0 };
+static RCRE_CpuTopology s_topology = { 1, 1, 0, 1, 0, 32768, 262144, 0, 64 };
 
 static uint32_t probe_env_positive_u32(const char* name) {
     const char* v = getenv(name);
@@ -34,7 +34,85 @@ static uint32_t probe_env_positive_u32(const char* name) {
     return (uint32_t)parsed;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(RCRE_FREESTANDING)
+static uint32_t probe_parse_cache_bytes(const char* text) {
+    if (!text || text[0] == '\0') return 0;
+    char* end = nullptr;
+    unsigned long long val = strtoull(text, &end, 10);
+    if (end == text || val == 0) return 0;
+    if (*end == 'K' || *end == 'k') val *= 1024ULL;
+    else if (*end == 'M' || *end == 'm') val *= 1024ULL * 1024ULL;
+    else if (*end == 'G' || *end == 'g') val *= 1024ULL * 1024ULL * 1024ULL;
+    if (val > 0xFFFFFFFFULL) return 0xFFFFFFFFU;
+    return (uint32_t)val;
+}
+
+static bool probe_read_small_file(const char* path, char* buf, size_t cap) {
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = (fgets(buf, (int)cap, f) != nullptr);
+    fclose(f);
+    if (ok) {
+        size_t n = strlen(buf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) {
+            buf[--n] = '\0';
+        }
+    }
+    return ok;
+}
+
+static void probe_linux_caches(uint32_t* l1d, uint32_t* l2, uint32_t* l3, uint32_t* line) {
+    for (int idx = 0; idx < 8; ++idx) {
+        char path[128];
+        char buf[64];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/level", idx);
+        if (!probe_read_small_file(path, buf, sizeof(buf))) break;
+        int level = atoi(buf);
+
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/type", idx);
+        if (!probe_read_small_file(path, buf, sizeof(buf))) continue;
+        if (strcmp(buf, "Instruction") == 0) continue;
+
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/size", idx);
+        uint32_t sz = probe_read_small_file(path, buf, sizeof(buf))
+                    ? probe_parse_cache_bytes(buf) : 0;
+
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/coherency_line_size", idx);
+        uint32_t cl = probe_read_small_file(path, buf, sizeof(buf))
+                    ? (uint32_t)strtoul(buf, nullptr, 10) : 0;
+
+        if (level == 1 && sz > 0) *l1d = sz;
+        else if (level == 2 && sz > 0) *l2 = sz;
+        else if (level == 3 && sz > 0) *l3 = sz;
+        if (level == 1 && cl >= 32 && cl <= 256) *line = cl;
+    }
+
+#ifdef _SC_LEVEL1_DCACHE_SIZE
+    if (*l1d == 0) {
+        long v = sysconf(_SC_LEVEL1_DCACHE_SIZE);
+        if (v > 0) *l1d = (uint32_t)v;
+    }
+#endif
+#ifdef _SC_LEVEL2_CACHE_SIZE
+    if (*l2 == 0) {
+        long v = sysconf(_SC_LEVEL2_CACHE_SIZE);
+        if (v > 0) *l2 = (uint32_t)v;
+    }
+#endif
+#ifdef _SC_LEVEL3_CACHE_SIZE
+    if (*l3 == 0) {
+        long v = sysconf(_SC_LEVEL3_CACHE_SIZE);
+        if (v > 0) *l3 = (uint32_t)v;
+    }
+#endif
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
+    if (*line == 0) {
+        long v = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+        if (v >= 32 && v <= 256) *line = (uint32_t)v;
+    }
+#endif
+}
+
 static uint32_t probe_linux_cgroup_quota_cores(uint32_t host_cores) {
     /* cgroup v2: /sys/fs/cgroup/cpu.max format: "<quota_us> <period_us>" or "max 100000" */
     FILE* f = fopen("/sys/fs/cgroup/cpu.max", "r");
@@ -70,6 +148,11 @@ static void probe_topology(void) {
     uint32_t quota = logical;
     uint64_t ram_bytes = 0;
 
+    uint32_t l1d_bytes = 0;
+    uint32_t l2_bytes = 0;
+    uint32_t l3_bytes = 0;
+    uint32_t line_bytes = 0;
+
 #if defined(__APPLE__)
     int p_val = 0, e_val = 0;
     size_t sz_p = sizeof(p_val), sz_e = sizeof(e_val);
@@ -84,14 +167,46 @@ static void probe_topology(void) {
     if (sysctlbyname("hw.memsize", &mem64, &sz_mem, nullptr, 0) == 0) {
         ram_bytes = mem64;
     }
-#elif defined(__linux__)
+    uint64_t cval = 0;
+    size_t sz_c = sizeof(cval);
+    if (sysctlbyname("hw.perflevel0.l1dcachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+        l1d_bytes = (uint32_t)cval;
+    } else {
+        cval = 0; sz_c = sizeof(cval);
+        if (sysctlbyname("hw.l1dcachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+            l1d_bytes = (uint32_t)cval;
+        }
+    }
+    cval = 0; sz_c = sizeof(cval);
+    if (sysctlbyname("hw.perflevel0.l2cachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+        l2_bytes = (uint32_t)cval;
+    } else {
+        cval = 0; sz_c = sizeof(cval);
+        if (sysctlbyname("hw.l2cachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+            l2_bytes = (uint32_t)cval;
+        }
+    }
+    cval = 0; sz_c = sizeof(cval);
+    if (sysctlbyname("hw.l3cachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+        l3_bytes = (uint32_t)cval;
+    }
+    cval = 0; sz_c = sizeof(cval);
+    if (sysctlbyname("hw.cachelinesize", &cval, &sz_c, nullptr, 0) == 0 && cval >= 32 && cval <= 256) {
+        line_bytes = (uint32_t)cval;
+    }
+#elif defined(__linux__) && !defined(RCRE_FREESTANDING)
     quota = probe_linux_cgroup_quota_cores(logical);
     long pages = sysconf(_SC_PHYS_PAGES);
     long page_sz = sysconf(_SC_PAGESIZE);
     if (pages > 0 && page_sz > 0) {
         ram_bytes = (uint64_t)pages * (uint64_t)page_sz;
     }
+    probe_linux_caches(&l1d_bytes, &l2_bytes, &l3_bytes, &line_bytes);
 #endif
+
+    if (l1d_bytes == 0) l1d_bytes = 32768U;
+    if (l2_bytes == 0)  l2_bytes  = 262144U;
+    if (line_bytes == 0) line_bytes = 64U;
 
     /* Respect HPC scheduler per-allocation limits if narrower than cgroup/host */
     uint32_t slurm_cpus = probe_env_positive_u32("SLURM_CPUS_ON_NODE");
@@ -107,6 +222,10 @@ static void probe_topology(void) {
     s_topology.eff_cores             = eff;
     s_topology.effective_quota_cores = (quota > 0) ? quota : 1;
     s_topology.total_ram_bytes       = ram_bytes;
+    s_topology.l1d_bytes             = l1d_bytes;
+    s_topology.l2_bytes              = l2_bytes;
+    s_topology.l3_bytes              = l3_bytes;
+    s_topology.cache_line_bytes      = line_bytes;
 }
 
 static void probe_cpu(void) {

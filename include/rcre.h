@@ -1409,6 +1409,11 @@ typedef struct RCRE_CpuTopology {
     uint32_t eff_cores;             /* Asymmetric Efficiency (E) cores (Apple/hybrid)  */
     uint32_t effective_quota_cores; /* Effective cgroup v2 / scheduler allowed cores   */
     uint64_t total_ram_bytes;       /* Total physical/unified memory in bytes          */
+    /* Cache hierarchy sizes (appended for ABI compatibility; 0 if unknown/absent) */
+    uint32_t l1d_bytes;             /* Per-core L1 data cache size in bytes            */
+    uint32_t l2_bytes;              /* Per-core/cluster L2 cache size in bytes         */
+    uint32_t l3_bytes;              /* Shared L3 cache size in bytes (0 if absent)     */
+    uint32_t cache_line_bytes;      /* Coherency cache-line size in bytes (64 or 128)  */
 } RCRE_CpuTopology;
 
 typedef struct RCRE_HalDispatch {

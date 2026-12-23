@@ -1415,6 +1415,11 @@ typedef struct RCRE_CpuTopology {
     uint32_t eff_cores;             /* Asymmetric Efficiency (E) cores (Apple/hybrid)  */
     uint32_t effective_quota_cores; /* Effective cgroup v2 / scheduler allowed cores   */
     uint64_t total_ram_bytes;       /* Total physical/unified memory in bytes          */
+    /* Cache hierarchy sizes (appended for ABI compatibility; 0 if unknown/absent) */
+    uint32_t l1d_bytes;             /* Per-core L1 data cache size in bytes            */
+    uint32_t l2_bytes;              /* Per-core/cluster L2 cache size in bytes         */
+    uint32_t l3_bytes;              /* Shared L3 cache size in bytes (0 if absent)     */
+    uint32_t cache_line_bytes;      /* Coherency cache-line size in bytes (64 or 128)  */
 } RCRE_CpuTopology;
 
 typedef struct RCRE_HalDispatch {
@@ -5407,6 +5412,73 @@ void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
 
 #endif /* RCRE_HAL_INTERNAL_H */
 
+/* --- Internal Static Per-Arch GEMM Tile Presets --- */
+/**
+ * @file gemm_presets.h
+ * @brief Static per-architecture BLIS GEMM tile presets (generated offline).
+ *
+ * Generated and validated by `tools/autotune_gemm.py` (never autotuned at
+ * runtime inside librcre or dist/rcre.h). Architectures without an explicit
+ * preset — or builds defining `-DRCRE_BLIS_FORCE_CACHE_MODEL` — fall back to
+ * the analytical L1D/L2/L3 cache-size model in `gemm_blis.h` driven by
+ * `rcre_cpu_get_topology()`.
+ */
+
+#ifndef RCRE_GEMM_PRESETS_H
+#define RCRE_GEMM_PRESETS_H
+
+#if !defined(RCRE_BLIS_FORCE_CACHE_MODEL)
+
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+  /* Apple M5 Max (arm64_neon, clang 21.0.0) — L1D=128K L2=16M L3=0 line=128
+   * Measured (512/1024 avg): F32 115.91 GF/s, F64 61.20 GF/s */
+  #ifndef RCRE_BLIS_PRESET_F32_MC
+  #define RCRE_BLIS_PRESET_F32_MC 192U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F32_NC
+  #define RCRE_BLIS_PRESET_F32_NC 288U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F32_KC
+  #define RCRE_BLIS_PRESET_F32_KC 512U
+  #endif
+
+  #ifndef RCRE_BLIS_PRESET_F64_MC
+  #define RCRE_BLIS_PRESET_F64_MC 96U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F64_NC
+  #define RCRE_BLIS_PRESET_F64_NC 192U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F64_KC
+  #define RCRE_BLIS_PRESET_F64_KC 256U
+  #endif
+#elif (defined(__x86_64__) || defined(_M_X64)) && !defined(__AVX512F__)
+  /* AMD Ryzen Threadripper 2950X (x86_64_avx2, gcc 15.2.0) — L1D=32K L2=512K L3=8M line=64
+   * Measured (512/1024 avg): F32 62.47 GF/s, F64 29.95 GF/s */
+  #ifndef RCRE_BLIS_PRESET_F32_MC
+  #define RCRE_BLIS_PRESET_F32_MC 240U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F32_NC
+  #define RCRE_BLIS_PRESET_F32_NC 288U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F32_KC
+  #define RCRE_BLIS_PRESET_F32_KC 512U
+  #endif
+
+  #ifndef RCRE_BLIS_PRESET_F64_MC
+  #define RCRE_BLIS_PRESET_F64_MC 96U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F64_NC
+  #define RCRE_BLIS_PRESET_F64_NC 192U
+  #endif
+  #ifndef RCRE_BLIS_PRESET_F64_KC
+  #define RCRE_BLIS_PRESET_F64_KC 256U
+  #endif
+#endif
+
+#endif /* !RCRE_BLIS_FORCE_CACHE_MODEL */
+
+#endif /* RCRE_GEMM_PRESETS_H */
+
 /* --- Internal BLIS GEMM Packing & Macro-Kernel Driver --- */
 /**
  * @file gemm_blis.h
@@ -5471,6 +5543,61 @@ typedef void (*rcre_blis_ukernel_f64_fn)(
 
 static inline size_t rcre_blis_min_sz(size_t a, size_t b) {
     return (a < b) ? a : b;
+}
+
+static inline size_t rcre_blis_round_down(size_t v, size_t mult) {
+    if (mult == 0) return v;
+    return (v / mult) * mult;
+}
+
+static inline size_t rcre_blis_clamp_sz(size_t v, size_t lo, size_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline void rcre_blis_select_tiles(size_t elem_size, size_t MR, size_t NR,
+                                          size_t* out_mc, size_t* out_nc, size_t* out_kc) {
+    RCRE_CpuTopology topo = rcre_cpu_get_topology();
+    size_t l1d = topo.l1d_bytes ? (size_t)topo.l1d_bytes : 32768U;
+    size_t l2  = topo.l2_bytes  ? (size_t)topo.l2_bytes  : 262144U;
+    size_t l3  = topo.l3_bytes  ? (size_t)topo.l3_bytes  : l2;
+
+    size_t kc_raw = (l1d / 2U) / ((MR + NR) * elem_size);
+    size_t kc_lo  = (elem_size == 4U) ? 128U : 96U;
+    size_t kc_hi  = (elem_size == 4U) ? 512U : 384U;
+    size_t kc = rcre_blis_clamp_sz(rcre_blis_round_down(kc_raw, 16U), kc_lo, kc_hi);
+
+    size_t l2_budget = rcre_blis_min_sz(l2 / 4U, 512U * 1024U);
+    size_t mc_raw = l2_budget / (kc * elem_size);
+    size_t mc = rcre_blis_clamp_sz(rcre_blis_round_down(mc_raw, MR), MR * 8U, MR * 48U);
+
+    size_t l3_budget = rcre_blis_min_sz(l3 / 4U, 2048U * 1024U);
+    size_t nc_raw = l3_budget / (kc * elem_size);
+    size_t nc = rcre_blis_clamp_sz(rcre_blis_round_down(nc_raw, NR), NR * 8U, NR * 64U);
+
+#if !defined(RCRE_BLIS_FORCE_CACHE_MODEL)
+    if (elem_size == 4U) {
+#if defined(RCRE_BLIS_PRESET_F32_MC) && defined(RCRE_BLIS_PRESET_F32_NC) && defined(RCRE_BLIS_PRESET_F32_KC)
+        mc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F32_MC), MR);
+        nc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F32_NC), NR);
+        kc = (size_t)(RCRE_BLIS_PRESET_F32_KC);
+#endif
+    } else if (elem_size == 8U) {
+#if defined(RCRE_BLIS_PRESET_F64_MC) && defined(RCRE_BLIS_PRESET_F64_NC) && defined(RCRE_BLIS_PRESET_F64_KC)
+        mc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F64_MC), MR);
+        nc = rcre_blis_round_down((size_t)(RCRE_BLIS_PRESET_F64_NC), NR);
+        kc = (size_t)(RCRE_BLIS_PRESET_F64_KC);
+#endif
+    }
+#endif
+
+    if (mc == 0) mc = MR;
+    if (nc == 0) nc = NR;
+    if (kc == 0) kc = 64U;
+    *out_mc = mc;
+    *out_nc = nc;
+    *out_kc = kc;
 }
 
 /* Overflow-safe tiny-problem check: M * N * K <= RCRE_BLIS_TINY_OPS */
@@ -5817,26 +5944,33 @@ static inline void rcre_blis_gemm_f32_driver(
 
     bool used_arena = false;
     RCRE_ArenaTemp tmp = { nullptr, 0 };
-    if (scratch != nullptr) {
-        size_t mc_a = (144U / MR) * MR;
-        size_t nc_a = (192U / NR) * NR;
-        size_t kc_a = 256U;
-        if (mc_a == 0) mc_a = MR;
-        if (nc_a == 0) nc_a = NR;
-        tmp = rcre_arena_temp_begin(scratch);
-        float* a_ptr = (float*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(float), 64);
-        float* b_ptr = (a_ptr != nullptr)
-            ? (float*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(float), 64)
-            : nullptr;
-        if (a_ptr != nullptr && b_ptr != nullptr) {
-            packA = a_ptr;
-            packB = b_ptr;
-            MC = mc_a;
-            NC = nc_a;
-            KC = kc_a;
-            used_arena = true;
-        } else {
-            rcre_arena_temp_end(tmp);
+    if (scratch != nullptr && scratch->buffer != nullptr && scratch->capacity >= scratch->offset) {
+        size_t mc_a = 0, nc_a = 0, kc_a = 0;
+        rcre_blis_select_tiles(sizeof(float), MR, NR, &mc_a, &nc_a, &kc_a);
+        size_t rem = scratch->capacity - scratch->offset;
+        size_t pad = 128U; /* up to two 64B alignments */
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(float) + pad && nc_a > NR) {
+            nc_a = (nc_a > 2U * NR) ? rcre_blis_round_down(nc_a / 2U, NR) : NR;
+        }
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(float) + pad && mc_a > MR) {
+            mc_a = (mc_a > 2U * MR) ? rcre_blis_round_down(mc_a / 2U, MR) : MR;
+        }
+        if (rem >= (mc_a * kc_a + kc_a * nc_a) * sizeof(float) + pad) {
+            tmp = rcre_arena_temp_begin(scratch);
+            float* a_ptr = (float*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(float), 64);
+            float* b_ptr = (a_ptr != nullptr)
+                ? (float*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(float), 64)
+                : nullptr;
+            if (a_ptr != nullptr && b_ptr != nullptr) {
+                packA = a_ptr;
+                packB = b_ptr;
+                MC = mc_a;
+                NC = nc_a;
+                KC = kc_a;
+                used_arena = true;
+            } else {
+                rcre_arena_temp_end(tmp);
+            }
         }
     }
 
@@ -5932,26 +6066,33 @@ static inline void rcre_blis_gemm_f64_driver(
 
     bool used_arena = false;
     RCRE_ArenaTemp tmp = { nullptr, 0 };
-    if (scratch != nullptr) {
-        size_t mc_a = (96U / MR) * MR;
-        size_t nc_a = (96U / NR) * NR;
-        size_t kc_a = 192U;
-        if (mc_a == 0) mc_a = MR;
-        if (nc_a == 0) nc_a = NR;
-        tmp = rcre_arena_temp_begin(scratch);
-        double* a_ptr = (double*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(double), 64);
-        double* b_ptr = (a_ptr != nullptr)
-            ? (double*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(double), 64)
-            : nullptr;
-        if (a_ptr != nullptr && b_ptr != nullptr) {
-            packA = a_ptr;
-            packB = b_ptr;
-            MC = mc_a;
-            NC = nc_a;
-            KC = kc_a;
-            used_arena = true;
-        } else {
-            rcre_arena_temp_end(tmp);
+    if (scratch != nullptr && scratch->buffer != nullptr && scratch->capacity >= scratch->offset) {
+        size_t mc_a = 0, nc_a = 0, kc_a = 0;
+        rcre_blis_select_tiles(sizeof(double), MR, NR, &mc_a, &nc_a, &kc_a);
+        size_t rem = scratch->capacity - scratch->offset;
+        size_t pad = 128U;
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(double) + pad && nc_a > NR) {
+            nc_a = (nc_a > 2U * NR) ? rcre_blis_round_down(nc_a / 2U, NR) : NR;
+        }
+        while (rem < (mc_a * kc_a + kc_a * nc_a) * sizeof(double) + pad && mc_a > MR) {
+            mc_a = (mc_a > 2U * MR) ? rcre_blis_round_down(mc_a / 2U, MR) : MR;
+        }
+        if (rem >= (mc_a * kc_a + kc_a * nc_a) * sizeof(double) + pad) {
+            tmp = rcre_arena_temp_begin(scratch);
+            double* a_ptr = (double*)rcre_arena_alloc(scratch, mc_a * kc_a * sizeof(double), 64);
+            double* b_ptr = (a_ptr != nullptr)
+                ? (double*)rcre_arena_alloc(scratch, kc_a * nc_a * sizeof(double), 64)
+                : nullptr;
+            if (a_ptr != nullptr && b_ptr != nullptr) {
+                packA = a_ptr;
+                packB = b_ptr;
+                MC = mc_a;
+                NC = nc_a;
+                KC = kc_a;
+                used_arena = true;
+            } else {
+                rcre_arena_temp_end(tmp);
+            }
         }
     }
 
@@ -10406,7 +10547,7 @@ void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
 static atomic_bool s_probed = false;
 static uint32_t s_features = 0;
 static char s_brand[128] = "Unknown CPU";
-static RCRE_CpuTopology s_topology = { 1, 1, 0, 1, 0 };
+static RCRE_CpuTopology s_topology = { 1, 1, 0, 1, 0, 32768, 262144, 0, 64 };
 
 static uint32_t probe_env_positive_u32(const char* name) {
     const char* v = getenv(name);
@@ -10417,7 +10558,85 @@ static uint32_t probe_env_positive_u32(const char* name) {
     return (uint32_t)parsed;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(RCRE_FREESTANDING)
+static uint32_t probe_parse_cache_bytes(const char* text) {
+    if (!text || text[0] == '\0') return 0;
+    char* end = nullptr;
+    unsigned long long val = strtoull(text, &end, 10);
+    if (end == text || val == 0) return 0;
+    if (*end == 'K' || *end == 'k') val *= 1024ULL;
+    else if (*end == 'M' || *end == 'm') val *= 1024ULL * 1024ULL;
+    else if (*end == 'G' || *end == 'g') val *= 1024ULL * 1024ULL * 1024ULL;
+    if (val > 0xFFFFFFFFULL) return 0xFFFFFFFFU;
+    return (uint32_t)val;
+}
+
+static bool probe_read_small_file(const char* path, char* buf, size_t cap) {
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = (fgets(buf, (int)cap, f) != nullptr);
+    fclose(f);
+    if (ok) {
+        size_t n = strlen(buf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) {
+            buf[--n] = '\0';
+        }
+    }
+    return ok;
+}
+
+static void probe_linux_caches(uint32_t* l1d, uint32_t* l2, uint32_t* l3, uint32_t* line) {
+    for (int idx = 0; idx < 8; ++idx) {
+        char path[128];
+        char buf[64];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/level", idx);
+        if (!probe_read_small_file(path, buf, sizeof(buf))) break;
+        int level = atoi(buf);
+
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/type", idx);
+        if (!probe_read_small_file(path, buf, sizeof(buf))) continue;
+        if (strcmp(buf, "Instruction") == 0) continue;
+
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/size", idx);
+        uint32_t sz = probe_read_small_file(path, buf, sizeof(buf))
+                    ? probe_parse_cache_bytes(buf) : 0;
+
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/coherency_line_size", idx);
+        uint32_t cl = probe_read_small_file(path, buf, sizeof(buf))
+                    ? (uint32_t)strtoul(buf, nullptr, 10) : 0;
+
+        if (level == 1 && sz > 0) *l1d = sz;
+        else if (level == 2 && sz > 0) *l2 = sz;
+        else if (level == 3 && sz > 0) *l3 = sz;
+        if (level == 1 && cl >= 32 && cl <= 256) *line = cl;
+    }
+
+#ifdef _SC_LEVEL1_DCACHE_SIZE
+    if (*l1d == 0) {
+        long v = sysconf(_SC_LEVEL1_DCACHE_SIZE);
+        if (v > 0) *l1d = (uint32_t)v;
+    }
+#endif
+#ifdef _SC_LEVEL2_CACHE_SIZE
+    if (*l2 == 0) {
+        long v = sysconf(_SC_LEVEL2_CACHE_SIZE);
+        if (v > 0) *l2 = (uint32_t)v;
+    }
+#endif
+#ifdef _SC_LEVEL3_CACHE_SIZE
+    if (*l3 == 0) {
+        long v = sysconf(_SC_LEVEL3_CACHE_SIZE);
+        if (v > 0) *l3 = (uint32_t)v;
+    }
+#endif
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
+    if (*line == 0) {
+        long v = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+        if (v >= 32 && v <= 256) *line = (uint32_t)v;
+    }
+#endif
+}
+
 static uint32_t probe_linux_cgroup_quota_cores(uint32_t host_cores) {
     /* cgroup v2: /sys/fs/cgroup/cpu.max format: "<quota_us> <period_us>" or "max 100000" */
     FILE* f = fopen("/sys/fs/cgroup/cpu.max", "r");
@@ -10453,6 +10672,11 @@ static void probe_topology(void) {
     uint32_t quota = logical;
     uint64_t ram_bytes = 0;
 
+    uint32_t l1d_bytes = 0;
+    uint32_t l2_bytes = 0;
+    uint32_t l3_bytes = 0;
+    uint32_t line_bytes = 0;
+
 #if defined(__APPLE__)
     int p_val = 0, e_val = 0;
     size_t sz_p = sizeof(p_val), sz_e = sizeof(e_val);
@@ -10467,14 +10691,46 @@ static void probe_topology(void) {
     if (sysctlbyname("hw.memsize", &mem64, &sz_mem, nullptr, 0) == 0) {
         ram_bytes = mem64;
     }
-#elif defined(__linux__)
+    uint64_t cval = 0;
+    size_t sz_c = sizeof(cval);
+    if (sysctlbyname("hw.perflevel0.l1dcachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+        l1d_bytes = (uint32_t)cval;
+    } else {
+        cval = 0; sz_c = sizeof(cval);
+        if (sysctlbyname("hw.l1dcachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+            l1d_bytes = (uint32_t)cval;
+        }
+    }
+    cval = 0; sz_c = sizeof(cval);
+    if (sysctlbyname("hw.perflevel0.l2cachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+        l2_bytes = (uint32_t)cval;
+    } else {
+        cval = 0; sz_c = sizeof(cval);
+        if (sysctlbyname("hw.l2cachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+            l2_bytes = (uint32_t)cval;
+        }
+    }
+    cval = 0; sz_c = sizeof(cval);
+    if (sysctlbyname("hw.l3cachesize", &cval, &sz_c, nullptr, 0) == 0 && cval > 0) {
+        l3_bytes = (uint32_t)cval;
+    }
+    cval = 0; sz_c = sizeof(cval);
+    if (sysctlbyname("hw.cachelinesize", &cval, &sz_c, nullptr, 0) == 0 && cval >= 32 && cval <= 256) {
+        line_bytes = (uint32_t)cval;
+    }
+#elif defined(__linux__) && !defined(RCRE_FREESTANDING)
     quota = probe_linux_cgroup_quota_cores(logical);
     long pages = sysconf(_SC_PHYS_PAGES);
     long page_sz = sysconf(_SC_PAGESIZE);
     if (pages > 0 && page_sz > 0) {
         ram_bytes = (uint64_t)pages * (uint64_t)page_sz;
     }
+    probe_linux_caches(&l1d_bytes, &l2_bytes, &l3_bytes, &line_bytes);
 #endif
+
+    if (l1d_bytes == 0) l1d_bytes = 32768U;
+    if (l2_bytes == 0)  l2_bytes  = 262144U;
+    if (line_bytes == 0) line_bytes = 64U;
 
     /* Respect HPC scheduler per-allocation limits if narrower than cgroup/host */
     uint32_t slurm_cpus = probe_env_positive_u32("SLURM_CPUS_ON_NODE");
@@ -10490,6 +10746,10 @@ static void probe_topology(void) {
     s_topology.eff_cores             = eff;
     s_topology.effective_quota_cores = (quota > 0) ? quota : 1;
     s_topology.total_ram_bytes       = ram_bytes;
+    s_topology.l1d_bytes             = l1d_bytes;
+    s_topology.l2_bytes              = l2_bytes;
+    s_topology.l3_bytes              = l3_bytes;
+    s_topology.cache_line_bytes      = line_bytes;
 }
 
 static void probe_cpu(void) {

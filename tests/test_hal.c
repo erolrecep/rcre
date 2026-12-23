@@ -211,9 +211,35 @@ static void test_cpu_topology_and_pressure(void) {
     ASSERT_TRUE(topo.perf_cores >= 1);
     ASSERT_TRUE(topo.effective_quota_cores >= 1);
     ASSERT_TRUE(topo.effective_quota_cores <= topo.logical_cores);
+    ASSERT_TRUE(topo.l1d_bytes >= 16384U);
+    ASSERT_TRUE(topo.l2_bytes >= 65536U);
+    ASSERT_TRUE(topo.cache_line_bytes == 64U || topo.cache_line_bytes == 128U);
 
     int pressure = rcre_cpu_get_memory_pressure();
     ASSERT_TRUE(pressure >= 0 && pressure <= 2);
+
+    /* Verify cache-derived BLIS driver shrinks tiles gracefully on small scratch arena */
+    const size_t N = 96;
+    RCRE_Arena* small = rcre_arena_create(64U * 1024U);
+    RCRE_Arena* large = rcre_arena_create(16U * 1024U * 1024U);
+    ASSERT_NOT_NULL(small);
+    ASSERT_NOT_NULL(large);
+    float *A = malloc(N * N * 4), *B = malloc(N * N * 4),
+          *C1 = calloc(N * N, 4), *C2 = calloc(N * N, 4);
+    for (size_t i = 0; i < N * N; ++i) {
+        A[i] = (float)((int)(i % 13) - 6) * 0.05f;
+        B[i] = (float)((int)(i % 11) - 5) * 0.05f;
+    }
+    rcre_linalg_gemm_f32_ex(false, false, N, N, N, 1.0f, A, N, B, N, 0.0f, C1, N, small);
+    rcre_linalg_gemm_f32_ex(false, false, N, N, N, 1.0f, A, N, B, N, 0.0f, C2, N, large);
+    ASSERT_TRUE(small->offset == 0U);
+    ASSERT_TRUE(large->offset == 0U);
+    for (size_t i = 0; i < N * N; ++i) {
+        ASSERT_FLOAT_NEAR(C2[i], C1[i], 1e-4f);
+    }
+    free(A); free(B); free(C1); free(C2);
+    rcre_arena_destroy(small);
+    rcre_arena_destroy(large);
 }
 
 static void hal_mt_init_task(void* arg, size_t task_id) {
