@@ -1546,4 +1546,58 @@ rcre_mpi_allreduce_sum_f64   /* ordered ascending-rank fold */
   rescued by the worktree).
 - x86 path: AVX2/AVX-512 cells compile under their pragma-guarded TUs on
   any x86-64 compiler and are only dispatched when CPUID reports the
-  feature; validated on the next x86 CI runner (H9).
+  feature; x86-64 AVX2 validated on bare-metal `dlbox` (see §14 below);
+  bare-metal AVX-512 and Raspberry Pi 5 validation remain open.
+
+## 14. Multi-Architecture Baselines & Regression CI
+
+`make bench-regression` runs `benchmarks/bench_regression.c` (ISO C23,
+3 warmup runs + 25 samples by default via `--samples N` or
+`RCRE_BENCH_SAMPLES`, emitting strict JSON with `min_ms`, `median_ms`,
+`p99_ms`, `max_ms`, and `throughput`) and validates results using
+`scripts/check_bench_regression.py` against `benchmarks/baselines/ci_floors.json`
+(and optionally `BENCH_BASELINE=<path>` for median/p99 percent-regression checks).
+The `benchmarks` job in `.github/workflows/ci.yml` executes this gate on both
+`ubuntu-latest` (`gcc`) and `macos-latest` (`clang`).
+
+### 14.1 Recorded Bare-Metal Baselines (`--samples 25`, `-std=c2x -O3 -ffp-contract=off`)
+
+- **ARM64 (`benchmarks/baselines/arm64_apple_m5_max.json`):** Apple M5 Max
+  (`18` cores: `6P + 12E`, `ARM NEON 128-bit`, features `0x383`:
+  `SCALAR | NEON | DOTPROD | BF16 | I8MM`), `apple-clang 21.0.0`, macOS.
+- **x86-64 AVX2 (`benchmarks/baselines/x86_64_avx2_dlbox.json`):** `dlbox`
+  AMD Ryzen Threadripper 2950X (`16C/32T`, `x86 AVX2 256-bit`, features `0xd`:
+  `SCALAR | AVX2 | FMA`), `gcc 15.2.0`, Linux 7.0.0.
+- **Open validation gaps:** bare-metal x86-64 AVX-512 and Raspberry Pi 5
+  (ARMv8.2 Cortex-A76) baselines are not yet recorded.
+
+| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | Unit |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.702 / 4.754` | **`57.09`** | `GFLOP/s` |
+| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.311 / 4.330` | **`62.26`** | `GFLOP/s` |
+| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.219 / 1.658` | **`220.14`** | `GFLOP/s` |
+| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.172 / 0.216` | **`146.02`** | `GFLOP/s` |
+| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.950 / 10.015` | **`26.98`** | `GFLOP/s` |
+| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.421 / 5.464` | **`49.52`** | `GIOP/s` |
+| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.781 / 4.790` | **`56.14`** | `GFLOP/s` |
+| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.792 / 4.809` | **`14.01`** | `GB/s` |
+| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.340 / 0.394` | **`12.04`** | `Mtasks/s` |
+| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.237 / 1.258` | **`13.56`** | `GB/s` |
+
+### 14.2 Companion Suite Comparison (`bench_hal`, `bench_linalg`, `bench_h2`)
+
+| Routine | Apple M5 Max (NEON, clang 21.0.0) | `dlbox` (AVX2, gcc 15.2.0) |
+| :--- | :--- | :--- |
+| `bench_hal` SGEMM `512^3` (HAL vs scalar) | `125.46` vs `22.55 GF/s` (`5.56x`) | `56.48` vs `16.17 GF/s` (`3.49x`) |
+| `bench_hal` RGB→Gray 1080p (HAL vs scalar) | `8473.4` vs `8794.6 MP/s` (`0.96x`) | `2339.3` vs `1240.2 MP/s` (`1.89x`) |
+| `bench_linalg` F64 GEMM `512^3` (HAL vs scalar) | `56.5` vs `29.0 GF/s` (`1.95x`) | `26.8` vs `9.2 GF/s` (`2.90x`) |
+| `bench_h2` F64 GEMM `1024^3` (blocked) | `58.7 GF/s` | `24.8 GF/s` |
+| `bench_h2` F64 GEMM `2048^3` (blocked) | `54.9 GF/s` | `20.3 GF/s` |
+| `bench_h2` FFT `2^20` (mixed-radix F64) | `24.3 Ms/s` (`2429.90 MF/s`) | `6.2 Ms/s` (`620.87 MF/s`) |
+| `bench_h2` FFT `1000003` (Bluestein prime) | `3.7 Ms/s` (`363.84 MF/s`) | `0.9 Ms/s` (`92.89 MF/s`) |
+| `bench_h2` TRSM `n=8192, nrhs=8` | `1748.3 MF/s` | `1096.4 MF/s` |
+
+`dlbox` GCC 15.2.0 verification passed `test_hal` (618,143 assertions),
+`test_linalg` (1,040,679 assertions), `test_threadpool` (555,547 assertions),
+`test_sota`, and `test-portable` with zero warnings in `src/hal/*`,
+`src/core/threadpool.c`, and `benchmarks/bench_regression.c`.

@@ -74,11 +74,11 @@
 | **Live Camera Edge Filter** (640 × 480) | Camera → Gray → Blur → Sobel | **239.39 FPS** | **4.18 ms** / frame | Single scratchpad rewind |
 | **BCSR4 SpMV (MobileNet Head 75% Sparse)** | ARM NEON 4x4 Register Blocks | **28.78x speedup** | **1.56 µs** / pass | Linear Arena (0 in loop) |
 | **Wavelet LeGall 5/3 (512 × 512, 31x Lossy)** | 2D Integer Lifting DWT | **54.63 dB PSNR** | **4.55 ms** enc / **4.16 ms** dec | Linear Arena (0 in loop) |
-| **Cache-Tiled SGEMM (512 × 512, 1T)** | ARM NEON 128-bit | **69.13 GFLOP/s** | **3.88 ms** | Linear Arena (0 in loop) |
-| **Parallel SGEMM (512 × 512, MT)** | ARM NEON + ThreadPool Slabs | **315.32 GFLOP/s** (**4.56x**) | **0.85 ms** | Linear Arena (0 in loop) |
-| **Memory-Bound GEMV (4096 × 4096 F32)** | ARM NEON Streaming Dot | **31.38 GB/s** (**15.68 GFLOP/s**) | **2.14 ms** | Linear Arena (0 in loop) |
-| **Quantized IGEMM (512 × 512 INT8)** | `rcre_hal.gemm_i8` | **39.62 GIOP/s** | **6.77 ms** | Linear Arena (0 in loop) |
-| **Brain Float16 BGEMM (512 × 512 BF16)** | `rcre_hal.gemm_bf16` | **41.29 GFLOP/s** | **6.50 ms** | Linear Arena (0 in loop) |
+| **Cache-Tiled SGEMM (512 × 512, 1T)** | ARM NEON 128-bit (BLIS 8x12) | **124.15 GFLOP/s** | **2.16 ms** | Linear Arena (0 in loop) |
+| **Parallel SGEMM (512 × 512, MT)** | ARM NEON + ThreadPool Slabs | **554.05 GFLOP/s** (**4.46x**) | **0.48 ms** | Linear Arena (0 in loop) |
+| **Memory-Bound GEMV (4096 × 4096 F32)** | ARM NEON Streaming Dot | **62.28 GB/s** (**31.12 GFLOP/s**) | **1.08 ms** | Linear Arena (0 in loop) |
+| **Quantized IGEMM (512 × 512 INT8)** | `rcre_hal.gemm_i8` (I8MM/SDOT) | **325.22 GIOP/s** | **0.83 ms** | Linear Arena (0 in loop) |
+| **Brain Float16 BGEMM (512 × 512 BF16)** | `rcre_hal.gemm_bf16` | **110.89 GFLOP/s** | **2.42 ms** | Linear Arena (0 in loop) |
 | **FP16 / BF16 SIMD Dequant (16M elems)** | NEON `vcvt` / `vshll` | **71.93 GB/s** / **71.31 GB/s** | **1.40 ms** / **1.41 ms** | Scoped Arena |
 | **Cache Streaming vs Thrashing** (4096 × 4096) | Sequential Row-Major | **7.33 GB/s** | **8.96 ms** | 6.5x faster than column-major |
 | **ShapeTracker Zero-Copy Transpose** | O(1) Stride Swap | **Instantaneous** | **0 ns** | 0 bytes memory allocated |
@@ -216,7 +216,7 @@ apps/rcre/
 │   └── julia/                  # Julia ccall module (bindings/julia/RCRE.jl)
 ├── packaging/                  # pkg-config template (rcre.pc.in), Homebrew formula & vcpkg portfile
 ├── tests/                      # 37 Unit test suites (Core, Strings, Factorizations, Krylov, Multigrid, SOTA) + fuzz_io/fuzz_str
-├── benchmarks/                 # Micro-benchmarks: HAL, Roofline, I/O, Strings (bench_str), HPC (bench_h2/h3/h4), Prof
+├── benchmarks/                 # Micro-benchmarks: HAL, Roofline, Regression (bench_regression + baselines/), I/O, Strings, HPC, Prof
 ├── docs/                       # SOTA benchmarks (docs/benchmarks_sota.md) & HPC Program manual (docs/hpc.md)
 ├── web/                        # Visualizers, API docs (api_data.json), benchmarks UI & WebGPU bridge (wasm/rcre_webgpu.js)
 ├── CMakeLists.txt              # CMake build, shared/static targets & pkg-config installation
@@ -434,6 +434,7 @@ make test-all
 
 # 📊 Run HAL GEMM, Roofline, Scientific I/O, Strings, NLP & HPC micro-benchmarks
 make bench
+make bench-regression
 make bench_str
 make bench_nlp
 make bench_roofline

@@ -163,7 +163,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libasound2-dev libv4l-dev
+          sudo apt-get install -y build-essential libasound2-dev libv4l-dev python3
 
       - name: Set Compiler
         run: |
@@ -179,6 +179,10 @@ jobs:
           make -C "${{ steps.locate.outputs.rcre_dir }}" bench
           make -C "${{ steps.locate.outputs.rcre_dir }}" bench_roofline
           RCRE_IO_MIN_CSV_MBPS=100 make -C "${{ steps.locate.outputs.rcre_dir }}" bench_io
+
+      - name: Run Multi-Arch Regression Check (Median / p99 / Throughput Floors)
+        run: |
+          make -C "${{ steps.locate.outputs.rcre_dir }}" bench-regression
 
   subprojects:
     name: Subprojects (${{ matrix.os }} - ${{ matrix.compiler }})

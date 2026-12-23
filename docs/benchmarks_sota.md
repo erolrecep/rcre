@@ -76,3 +76,30 @@
 | **PCG + ILU(0) Poisson Solve** | $512 \times 512$ grid ($262,144$ unknowns) | **`556 iterations`**, rel err $9.7 \times 10^{-11}$ | `1.79 s` solve (`15.5 s` ILU0 fac) |
 | **GMRES(32) + ILU(0) Poisson** | $256 \times 256$ grid ($65,536$ unknowns) | **`660 matvecs`** | `1.41 s` solve (`0.91 s` ILU0 fac) |
 | **2D-Poisson Multigrid Cycle** | $256 \times 256$ grid ($N=65,536$) | V-cycle: **`1.239 ms`** / FAS: **`1.258 ms`** | $\mathcal{O}(N)$ per-cycle linear scaling |
+
+---
+
+## 6. Multi-Architecture Regression Baselines (ARM64 M5 Max vs x86-64 AVX2 `dlbox`)
+
+Captured with `bin/bench_regression --samples 25 --json` (`-std=c2x -O3 -ffp-contract=off`, 3 warmup runs) and enforced in CI via `make bench-regression` (`scripts/check_bench_regression.py` + `benchmarks/baselines/ci_floors.json`). Historical v2.2.0 tables above are preserved unchanged for reference.
+
+- **ARM64 (`benchmarks/baselines/arm64_apple_m5_max.json`):** Apple M5 Max (`18` cores: `6P + 12E`, `ARM NEON 128-bit`, features `0x383`), `apple-clang 21.0.0`, macOS.
+- **x86-64 AVX2 (`benchmarks/baselines/x86_64_avx2_dlbox.json`):** `dlbox` AMD Ryzen Threadripper 2950X (`16C/32T`, `x86 AVX2 256-bit`, features `0xd`), `gcc 15.2.0`, Linux.
+- **Open:** bare-metal x86-64 AVX-512 and Raspberry Pi 5 baselines are not yet recorded.
+
+| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | Unit |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.702 / 4.754` | **`57.09`** | `GFLOP/s` |
+| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.311 / 4.330` | **`62.26`** | `GFLOP/s` |
+| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.219 / 1.658` | **`220.14`** | `GFLOP/s` |
+| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.172 / 0.216` | **`146.02`** | `GFLOP/s` |
+| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.950 / 10.015` | **`26.98`** | `GFLOP/s` |
+| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.421 / 5.464` | **`49.52`** | `GIOP/s` |
+| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.781 / 4.790` | **`56.14`** | `GFLOP/s` |
+| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.792 / 4.809` | **`14.01`** | `GB/s` |
+| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.340 / 0.394` | **`12.04`** | `Mtasks/s` |
+| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.237 / 1.258` | **`13.56`** | `GB/s` |
+
+Latest `bench_roofline` snapshot (same source tree):
+- **M5 Max:** SGEMM 1T `2.16 ms | 124.15 GFLOP/s`, MT `0.48 ms | 554.05 GFLOP/s` (`4.46x`), GEMV `1.08 ms | 62.28 GB/s`, IGEMM `0.83 ms | 325.22 GIOP/s`, BGEMM `2.42 ms | 110.89 GFLOP/s`.
+- **`dlbox` AVX2:** SGEMM 1T `4.86 ms | 55.21 GFLOP/s`, MT `1.08 ms | 248.59 GFLOP/s` (`4.50x`), GEMV `5.07 ms | 13.23 GB/s`, IGEMM `5.42 ms | 49.50 GIOP/s`, BGEMM `4.78 ms | 56.21 GFLOP/s`.

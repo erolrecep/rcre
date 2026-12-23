@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "host": {
+    "arch": "x86_64",
+    "os": "linux",
+    "cpu": "AMD Ryzen Threadripper 2950X 16-Core Processor ",
+    "backend": "x86 AVX2 256-bit",
+    "profile_key": "x86_64_avx2",
+    "features_hex": "0xd",
+    "logical_cores": 32,
+    "perf_cores": 32,
+    "compiler": "gcc 15.2.0",
+    "samples": 25
+  },
+  "benchmarks": {
+    "gemm_f32_512": {
+      "median_ms": 4.701979,
+      "p99_ms": 4.753767,
+      "min_ms": 4.657055,
+      "max_ms": 4.753767,
+      "throughput": 57.0899,
+      "unit": "GFLOP/s"
+    },
+    "gemm_f32_512_nt": {
+      "median_ms": 4.311415,
+      "p99_ms": 4.330451,
+      "min_ms": 4.304832,
+      "max_ms": 4.330451,
+      "throughput": 62.2616,
+      "unit": "GFLOP/s"
+    },
+    "gemm_f32_512_mt": {
+      "median_ms": 1.219413,
+      "p99_ms": 1.657827,
+      "min_ms": 0.981545,
+      "max_ms": 1.657827,
+      "throughput": 220.1350,
+      "unit": "GFLOP/s"
+    },
+    "gemm_f32_shortwide_mt": {
+      "median_ms": 0.172344,
+      "p99_ms": 0.216277,
+      "min_ms": 0.143490,
+      "max_ms": 0.216277,
+      "throughput": 146.0209,
+      "unit": "GFLOP/s"
+    },
+    "gemm_f64_512": {
+      "median_ms": 9.949736,
+      "p99_ms": 10.015298,
+      "min_ms": 9.903528,
+      "max_ms": 10.015298,
+      "throughput": 26.9792,
+      "unit": "GFLOP/s"
+    },
+    "gemm_i8_512": {
+      "median_ms": 5.420871,
+      "p99_ms": 5.464383,
+      "min_ms": 5.412115,
+      "max_ms": 5.464383,
+      "throughput": 49.5189,
+      "unit": "GIOP/s"
+    },
+    "gemm_bf16_512": {
+      "median_ms": 4.781489,
+      "p99_ms": 4.790295,
+      "min_ms": 4.727778,
+      "max_ms": 4.790295,
+      "throughput": 56.1406,
+      "unit": "GFLOP/s"
+    },
+    "gemv_f32_4096": {
+      "median_ms": 4.792169,
+      "p99_ms": 4.808820,
+      "min_ms": 4.763045,
+      "max_ms": 4.808820,
+      "throughput": 14.0107,
+      "unit": "GB/s"
+    },
+    "tp_fine_grained_4096": {
+      "median_ms": 0.340180,
+      "p99_ms": 0.393569,
+      "min_ms": 0.265379,
+      "max_ms": 0.393569,
+      "throughput": 12.0407,
+      "unit": "Mtasks/s"
+    },
+    "utf8_validate_16m": {
+      "median_ms": 1.237416,
+      "p99_ms": 1.257935,
+      "min_ms": 1.232537,
+      "max_ms": 1.257935,
+      "throughput": 13.5583,
+      "unit": "GB/s"
+    }
+  }
+}

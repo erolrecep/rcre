@@ -1,0 +1,50 @@
+{
+  "arm64_neon": {
+    "gemm_f32_512":         { "min_throughput": 25.0, "warn_p99_ratio": 2.5 },
+    "gemm_f32_512_nt":      { "min_throughput": 25.0, "warn_p99_ratio": 2.5 },
+    "gemm_f32_512_mt":      { "min_throughput": 40.0, "warn_p99_ratio": 3.0 },
+    "gemm_f32_shortwide_mt":{ "min_throughput": 25.0, "warn_p99_ratio": 3.0 },
+    "gemm_f64_512":         { "min_throughput": 12.0, "warn_p99_ratio": 2.5 },
+    "gemm_i8_512":          { "min_throughput": 20.0, "warn_p99_ratio": 2.5 },
+    "gemm_bf16_512":        { "min_throughput": 20.0, "warn_p99_ratio": 2.5 },
+    "gemv_f32_4096":        { "min_throughput": 10.0, "warn_p99_ratio": 2.5 },
+    "tp_fine_grained_4096": { "min_throughput": 1.5,  "warn_p99_ratio": 4.0 },
+    "utf8_validate_16m":    { "min_throughput": 10.0, "warn_p99_ratio": 2.5 }
+  },
+  "x86_64_avx2": {
+    "gemm_f32_512":         { "min_throughput": 22.0, "warn_p99_ratio": 2.5 },
+    "gemm_f32_512_nt":      { "min_throughput": 22.0, "warn_p99_ratio": 2.5 },
+    "gemm_f32_512_mt":      { "min_throughput": 25.0, "warn_p99_ratio": 3.0 },
+    "gemm_f32_shortwide_mt":{ "min_throughput": 20.0, "warn_p99_ratio": 3.0 },
+    "gemm_f64_512":         { "min_throughput": 12.0, "warn_p99_ratio": 2.5 },
+    "gemm_i8_512":          { "min_throughput": 15.0, "warn_p99_ratio": 2.5 },
+    "gemm_bf16_512":        { "min_throughput": 18.0, "warn_p99_ratio": 2.5 },
+    "gemv_f32_4096":        { "min_throughput": 5.0,  "warn_p99_ratio": 2.5 },
+    "tp_fine_grained_4096": { "min_throughput": 1.0,  "warn_p99_ratio": 4.0 },
+    "utf8_validate_16m":    { "min_throughput": 5.0,  "warn_p99_ratio": 2.5 }
+  },
+  "x86_64_avx512": {
+    "gemm_f32_512":         { "min_throughput": 30.0, "warn_p99_ratio": 2.5 },
+    "gemm_f32_512_nt":      { "min_throughput": 30.0, "warn_p99_ratio": 2.5 },
+    "gemm_f32_512_mt":      { "min_throughput": 35.0, "warn_p99_ratio": 3.0 },
+    "gemm_f32_shortwide_mt":{ "min_throughput": 25.0, "warn_p99_ratio": 3.0 },
+    "gemm_f64_512":         { "min_throughput": 16.0, "warn_p99_ratio": 2.5 },
+    "gemm_i8_512":          { "min_throughput": 20.0, "warn_p99_ratio": 2.5 },
+    "gemm_bf16_512":        { "min_throughput": 24.0, "warn_p99_ratio": 2.5 },
+    "gemv_f32_4096":        { "min_throughput": 6.0,  "warn_p99_ratio": 2.5 },
+    "tp_fine_grained_4096": { "min_throughput": 1.0,  "warn_p99_ratio": 4.0 },
+    "utf8_validate_16m":    { "min_throughput": 6.0,  "warn_p99_ratio": 2.5 }
+  },
+  "generic_scalar": {
+    "gemm_f32_512":         { "min_throughput": 4.0,  "warn_p99_ratio": 3.0 },
+    "gemm_f32_512_nt":      { "min_throughput": 4.0,  "warn_p99_ratio": 3.0 },
+    "gemm_f32_512_mt":      { "min_throughput": 4.0,  "warn_p99_ratio": 3.5 },
+    "gemm_f32_shortwide_mt":{ "min_throughput": 4.0,  "warn_p99_ratio": 3.5 },
+    "gemm_f64_512":         { "min_throughput": 2.0,  "warn_p99_ratio": 3.0 },
+    "gemm_i8_512":          { "min_throughput": 4.0,  "warn_p99_ratio": 3.0 },
+    "gemm_bf16_512":        { "min_throughput": 3.0,  "warn_p99_ratio": 3.0 },
+    "gemv_f32_4096":        { "min_throughput": 2.0,  "warn_p99_ratio": 3.0 },
+    "tp_fine_grained_4096": { "min_throughput": 0.5,  "warn_p99_ratio": 4.5 },
+    "utf8_validate_16m":    { "min_throughput": 1.0,  "warn_p99_ratio": 3.0 }
+  }
+}

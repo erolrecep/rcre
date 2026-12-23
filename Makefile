@@ -264,7 +264,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
 
 default: help
 
@@ -594,6 +594,21 @@ bin/bench_roofline: benchmarks/bench_roofline.c $(LIB)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 
+RCRE_BENCH_OUT ?= build/bench_regression_latest.json
+BENCH_BASELINE ?=
+
+bin/bench_regression: benchmarks/bench_regression.c $(LIB)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< $(LIB) -lm -lpthread -o $@
+
+bench_regression: bin/bench_regression
+	@bin/bench_regression
+
+bench-regression: bin/bench_regression
+	@mkdir -p $(dir $(RCRE_BENCH_OUT))
+	bin/bench_regression --json > $(RCRE_BENCH_OUT)
+	python3 scripts/check_bench_regression.py --current $(RCRE_BENCH_OUT) --floors benchmarks/baselines/ci_floors.json $(if $(BENCH_BASELINE),--baseline $(BENCH_BASELINE),)
+
 bin/bench_linalg: benchmarks/bench_linalg.c $(LIB)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) $< $(LIB) -lm -lpthread -o $@
@@ -913,6 +928,7 @@ help:
 	@echo "  make sync_blog          Sync web suite & docs to erolrecep.github.io via Hugo"
 	@echo "  make examples           Compile all standalone examples into bin/"
 	@echo "  make bench              Run hardware acceleration GEMM benchmark"
+	@echo "  make bench-regression   Run multi-arch regression benchmark (median/p99 + CI floor gate)"
 	@echo "  make profile            Run telemetry profiler workload (CPU, RAM, storage, Perfetto trace)"
 	@echo "  make clean              Remove all build artifacts and libraries"
 	@echo ""
