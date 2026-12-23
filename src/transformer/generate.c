@@ -150,15 +150,13 @@ int rcre_gpt_generate(
         return 0;
     }
 
-    /* 1. Prefill Phase */
-    for (int t = 0; t < prompt_len; t++) {
-        if (!rcre_gpt_forward_token(model, cache, prompt_tokens[t], t, logits)) {
-            printf("\n");
-            free(logits);
-            rcre_kv_cache_free(cache);
-            free(prompt_tokens);
-            return 0;
-        }
+    /* 1. Batched Prefill Phase */
+    if (!rcre_gpt_forward_tokens(model, cache, prompt_tokens, prompt_len, 0, logits)) {
+        printf("\n");
+        free(logits);
+        rcre_kv_cache_free(cache);
+        free(prompt_tokens);
+        return 0;
     }
 
     /* 2. Autoregressive Generation */

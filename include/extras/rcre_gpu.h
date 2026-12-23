@@ -151,6 +151,8 @@ RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
 typedef struct RCRE_GpuCtx RCRE_GpuCtx;
 /** Opaque device buffer. */
 typedef struct RCRE_GpuBuf RCRE_GpuBuf;
+/** Opaque reusable asynchronous command batch. */
+typedef struct RCRE_GpuBatch RCRE_GpuBatch;
 
 
 /* ========================================================================= */
@@ -185,6 +187,26 @@ typedef struct RCRE_GpuBackend {
     int (*dot_f64)(RCRE_GpuCtx*, size_t n, RCRE_GpuBuf*, RCRE_GpuBuf*, RCRE_GpuBuf*);
     int (*philox_fill)(RCRE_GpuCtx*, size_t n, uint64_t c0, uint64_t key,
                        RCRE_GpuBuf*);
+    /* Optional lifecycle, async transfer, device-resident CG, and event hooks
+     * (appended for ABI compatibility; NULL entries fall back cleanly). */
+    int (*open_ctx)(RCRE_GpuCtx* ctx);
+    void (*close_ctx)(RCRE_GpuCtx* ctx);
+    int (*h2d_async)(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, const void* src, size_t bytes);
+    int (*d2h_async)(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes);
+    int (*d2d)(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, RCRE_GpuBuf* src, size_t bytes);
+    int (*xpby_f64)(RCRE_GpuCtx* ctx, size_t n, double b, RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+    int (*mul_f64)(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* a, RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+    int (*cg_update_xr_f64)(RCRE_GpuCtx* ctx, size_t n,
+                            RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_den,
+                            RCRE_GpuBuf* p, RCRE_GpuBuf* w,
+                            RCRE_GpuBuf* x, RCRE_GpuBuf* r);
+    int (*cg_update_p_f64)(RCRE_GpuCtx* ctx, size_t n,
+                           RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_gam_new,
+                           RCRE_GpuBuf* z, RCRE_GpuBuf* p);
+    void* (*event_create)(RCRE_GpuCtx* ctx);
+    void (*event_destroy)(RCRE_GpuCtx* ctx, void* ev);
+    int (*event_record)(RCRE_GpuCtx* ctx, void* ev);
+    int (*event_wait)(RCRE_GpuCtx* ctx, void* ev);
 } RCRE_GpuBackend;
 
 /**
@@ -206,7 +228,8 @@ RCRE_NODISCARD RCRE_GpuCtx* rcre_gpu_open_named(const char* backend);
  * user code treats both as opaque). */
 struct RCRE_GpuCtx {
     struct RCRE_GpuBackend* be;
-    void* priv;   /* backend-private state (device handle, ...) */
+    void* priv;   /* backend-private state (device handle, stream, ...) */
+    RCRE_GpuBuf* host_scratch[3]; /* reusable grow-only staging buffers */
 };
 struct RCRE_GpuBuf {
     RCRE_GpuCtx* ctx;
@@ -236,6 +259,15 @@ RCRE_NODISCARD int rcre_gpu_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
                                 const void* src, size_t bytes);
 /** Device -> host copy (up to buf->bytes). */
 RCRE_NODISCARD int rcre_gpu_d2h(RCRE_GpuCtx* ctx, void* dst,
+                                RCRE_GpuBuf* src, size_t bytes);
+/** Asynchronous host -> device copy (stream-ordered; falls back to sync). */
+RCRE_NODISCARD int rcre_gpu_h2d_async(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
+                                      const void* src, size_t bytes);
+/** Asynchronous device -> host copy (stream-ordered; falls back to sync). */
+RCRE_NODISCARD int rcre_gpu_d2h_async(RCRE_GpuCtx* ctx, void* dst,
+                                      RCRE_GpuBuf* src, size_t bytes);
+/** Device -> device copy (stream-ordered, zero host bounce). */
+RCRE_NODISCARD int rcre_gpu_d2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst,
                                 RCRE_GpuBuf* src, size_t bytes);
 /** @brief Flush pending work. No-op on the CPU backend. */
 RCRE_NODISCARD int rcre_gpu_synchronize(RCRE_GpuCtx* ctx);
@@ -294,6 +326,103 @@ RCRE_NODISCARD int rcre_gpu_dot_f32_ctx(RCRE_GpuCtx* ctx, size_t n,
 RCRE_NODISCARD int rcre_gpu_dot_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
                                         RCRE_GpuBuf* x, RCRE_GpuBuf* y,
                                         RCRE_GpuBuf* out);
+
+/** y = x + b * y (f64, device-resident). */
+RCRE_NODISCARD int rcre_gpu_xpby_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                         double b, RCRE_GpuBuf* x,
+                                         RCRE_GpuBuf* y);
+/** y = a * x (elementwise f64, device-resident; Jacobi preconditioner apply). */
+RCRE_NODISCARD int rcre_gpu_mul_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                        RCRE_GpuBuf* a, RCRE_GpuBuf* x,
+                                        RCRE_GpuBuf* y);
+/** Device-resident CG update: alpha = (*d_gam)/(*d_den); x += alpha*p; r -= alpha*w. */
+RCRE_NODISCARD int rcre_gpu_cg_update_xr_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                                 RCRE_GpuBuf* d_gam,
+                                                 RCRE_GpuBuf* d_den,
+                                                 RCRE_GpuBuf* p,
+                                                 RCRE_GpuBuf* w,
+                                                 RCRE_GpuBuf* x,
+                                                 RCRE_GpuBuf* r);
+/** Device-resident CG update: beta = (*d_gam_new)/(*d_gam); p = z + beta*p.
+ *  Does NOT mutate *d_gam (caller issues d2d(d_gam, d_gam_new, 8) afterward). */
+RCRE_NODISCARD int rcre_gpu_cg_update_p_f64_ctx(RCRE_GpuCtx* ctx, size_t n,
+                                                RCRE_GpuBuf* d_gam,
+                                                RCRE_GpuBuf* d_gam_new,
+                                                RCRE_GpuBuf* z,
+                                                RCRE_GpuBuf* p);
+
+/* ---- explicit async command batch API ------------------------------------ */
+
+RCRE_NODISCARD RCRE_GpuBatch* rcre_gpu_batch_begin(RCRE_GpuCtx* ctx);
+void rcre_gpu_batch_reset(RCRE_GpuBatch* batch);
+RCRE_NODISCARD size_t rcre_gpu_batch_len(const RCRE_GpuBatch* batch);
+RCRE_NODISCARD int rcre_gpu_batch_submit(RCRE_GpuBatch* batch);
+RCRE_NODISCARD int rcre_gpu_batch_wait(RCRE_GpuBatch* batch);
+void rcre_gpu_batch_end(RCRE_GpuBatch* batch);
+
+RCRE_NODISCARD int rcre_gpu_batch_h2d(RCRE_GpuBatch* batch, RCRE_GpuBuf* dst,
+                                      const void* src, size_t bytes);
+RCRE_NODISCARD int rcre_gpu_batch_d2h(RCRE_GpuBatch* batch, void* dst,
+                                      RCRE_GpuBuf* src, size_t bytes);
+RCRE_NODISCARD int rcre_gpu_batch_d2d(RCRE_GpuBatch* batch, RCRE_GpuBuf* dst,
+                                      RCRE_GpuBuf* src, size_t bytes);
+RCRE_NODISCARD int rcre_gpu_batch_gemm_f32(RCRE_GpuBatch* batch,
+                                           size_t m, size_t n, size_t k,
+                                           float alpha,
+                                           RCRE_GpuBuf* A, size_t lda,
+                                           RCRE_GpuBuf* B, size_t ldb,
+                                           float beta,
+                                           RCRE_GpuBuf* C, size_t ldc);
+RCRE_NODISCARD int rcre_gpu_batch_gemm_f64(RCRE_GpuBatch* batch,
+                                           size_t m, size_t n, size_t k,
+                                           double alpha,
+                                           RCRE_GpuBuf* A, size_t lda,
+                                           RCRE_GpuBuf* B, size_t ldb,
+                                           double beta,
+                                           RCRE_GpuBuf* C, size_t ldc);
+RCRE_NODISCARD int rcre_gpu_batch_spmv_f32(RCRE_GpuBatch* batch, size_t rows,
+                                           RCRE_GpuBuf* row_ptr,
+                                           RCRE_GpuBuf* col_idx,
+                                           RCRE_GpuBuf* values,
+                                           RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_spmv_f64(RCRE_GpuBatch* batch, size_t rows,
+                                           RCRE_GpuBuf* row_ptr,
+                                           RCRE_GpuBuf* col_idx,
+                                           RCRE_GpuBuf* values,
+                                           RCRE_GpuBuf* x, RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_axpy_f32(RCRE_GpuBatch* batch, size_t n,
+                                           float a, RCRE_GpuBuf* x,
+                                           RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_axpy_f64(RCRE_GpuBatch* batch, size_t n,
+                                           double a, RCRE_GpuBuf* x,
+                                           RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_dot_f32(RCRE_GpuBatch* batch, size_t n,
+                                          RCRE_GpuBuf* x, RCRE_GpuBuf* y,
+                                          RCRE_GpuBuf* out);
+RCRE_NODISCARD int rcre_gpu_batch_dot_f64(RCRE_GpuBatch* batch, size_t n,
+                                          RCRE_GpuBuf* x, RCRE_GpuBuf* y,
+                                          RCRE_GpuBuf* out);
+RCRE_NODISCARD int rcre_gpu_batch_xpby_f64(RCRE_GpuBatch* batch, size_t n,
+                                           double b, RCRE_GpuBuf* x,
+                                           RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_mul_f64(RCRE_GpuBatch* batch, size_t n,
+                                          RCRE_GpuBuf* a, RCRE_GpuBuf* x,
+                                          RCRE_GpuBuf* y);
+RCRE_NODISCARD int rcre_gpu_batch_cg_update_xr_f64(RCRE_GpuBatch* batch, size_t n,
+                                                   RCRE_GpuBuf* d_gam,
+                                                   RCRE_GpuBuf* d_den,
+                                                   RCRE_GpuBuf* p,
+                                                   RCRE_GpuBuf* w,
+                                                   RCRE_GpuBuf* x,
+                                                   RCRE_GpuBuf* r);
+RCRE_NODISCARD int rcre_gpu_batch_cg_update_p_f64(RCRE_GpuBatch* batch, size_t n,
+                                                  RCRE_GpuBuf* d_gam,
+                                                  RCRE_GpuBuf* d_gam_new,
+                                                  RCRE_GpuBuf* z,
+                                                  RCRE_GpuBuf* p);
+RCRE_NODISCARD int rcre_gpu_batch_philox4x32_fill(RCRE_GpuBatch* batch, size_t n,
+                                                  uint64_t counter0, uint64_t key,
+                                                  RCRE_GpuBuf* out);
 
 /** out[j] = philox4x32(counter0 + j/4, key)[j%4] (n uint32 words).
  *  Bit-identical to rcre_rng_philox4x32_fill on every backend

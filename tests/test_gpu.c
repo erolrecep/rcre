@@ -493,14 +493,205 @@ static void test_error_inputs(void) {
     rcre_gpu_close(ctx);
 }
 
+static void test_host_convenience_reuse(const char* be_name) {
+    printf("  [%s] host convenience staging reuse (beta=0 & beta!=0)\n", be_name);
+    RCRE_GpuCtx* ctx = rcre_gpu_open_named(be_name);
+    ASSERT_TRUE(ctx != NULL);
+    if (!ctx) return;
+    rcre_hal_init();
+
+    const size_t sizes[2] = { 32, 64 };
+    RCRE_GpuBuf* first_a = NULL;
+    for (int s = 0; s < 2; ++s) {
+        size_t M = sizes[s];
+        float *A = malloc(M * M * 4), *B = malloc(M * M * 4),
+              *C = malloc(M * M * 4), *Cref = malloc(M * M * 4);
+        lcg_fill(A, M * M, 0x101u + (unsigned)s, 4);
+        lcg_fill(B, M * M, 0x202u + (unsigned)s, 4);
+        lcg_fill(C, M * M, 0x303u + (unsigned)s, 4);
+        memcpy(Cref, C, M * M * 4);
+
+        /* beta = 0 (skips H2D of C) */
+        ASSERT_TRUE(rcre_gpu_gemm_f32_host(ctx, M, M, M, 1.0f, A, M, B, M,
+                                           0.0f, C, M) == RCRE_OK);
+        rcre_linalg_gemm_f32(M, M, M, 1.0f, A, M, B, M, 0.0f, Cref, M);
+        ASSERT_TRUE(f32_reldiff(C, Cref, M * M) < 1e-5);
+        if (s == 0) {
+            first_a = ctx->host_scratch[0];
+            ASSERT_TRUE(first_a != NULL);
+            /* Repeat same shape: buffer pointer MUST be reused */
+            ASSERT_TRUE(rcre_gpu_gemm_f32_host(ctx, M, M, M, 1.0f, A, M, B, M,
+                                               0.5f, C, M) == RCRE_OK);
+            ASSERT_TRUE(ctx->host_scratch[0] == first_a);
+            rcre_linalg_gemm_f32(M, M, M, 1.0f, A, M, B, M, 0.5f, Cref, M);
+            ASSERT_TRUE(f32_reldiff(C, Cref, M * M) < 1e-5);
+        }
+        free(A); free(B); free(C); free(Cref);
+    }
+    /* Smaller F64 call after 64x64 F32 (16 KB <= 32 KB only for 64x64) */
+    size_t Q = 48;
+    double *A6 = malloc(Q * Q * 8), *B6 = malloc(Q * Q * 8),
+           *C6 = malloc(Q * Q * 8), *C6ref = malloc(Q * Q * 8);
+    lcg_fill(A6, Q * Q, 0x404u, 8);
+    lcg_fill(B6, Q * Q, 0x505u, 8);
+    lcg_fill(C6, Q * Q, 0x606u, 8);
+    memcpy(C6ref, C6, Q * Q * 8);
+    ASSERT_TRUE(rcre_gpu_gemm_f64_host(ctx, Q, Q, Q, 1.25, A6, Q, B6, Q,
+                                       -0.5, C6, Q) == RCRE_OK);
+    rcre_linalg_gemm_f64(Q, Q, Q, 1.25, A6, Q, B6, Q, -0.5, C6ref, Q);
+    ASSERT_TRUE(f64_reldiff(C6, C6ref, Q * Q) < 1e-12);
+    free(A6); free(B6); free(C6); free(C6ref);
+    rcre_gpu_close(ctx);
+}
+
+static void test_async_batch_and_device_cg(const char* be_name) {
+    printf("  [%s] async command batch + device-resident Jacobi-PCG\n", be_name);
+    RCRE_GpuCtx* ctx = rcre_gpu_open_named(be_name);
+    ASSERT_TRUE(ctx != NULL);
+    if (!ctx) return;
+
+    /* 1. Basic batch op coverage: h2d, d2d, mul, xpby, dot, d2h, reset */
+    enum { VEC = 128 };
+    double *va = malloc(VEC * 8), *vx = malloc(VEC * 8), *vy = malloc(VEC * 8);
+    lcg_fill(va, VEC, 0xA01u, 8);
+    lcg_fill(vx, VEC, 0xB02u, 8);
+    double out_dot = 0.0;
+    RCRE_GpuBuf *da = rcre_gpu_alloc(ctx, VEC * 8),
+                *dx_v = rcre_gpu_alloc(ctx, VEC * 8),
+                *dy_v = rcre_gpu_alloc(ctx, VEC * 8),
+                *dtmp = rcre_gpu_alloc(ctx, VEC * 8),
+                *ddot = rcre_gpu_alloc(ctx, 8);
+    RCRE_GpuBatch* bt = rcre_gpu_batch_begin(ctx);
+    ASSERT_TRUE(bt != NULL);
+    ASSERT_TRUE(rcre_gpu_batch_h2d(bt, da, va, VEC * 8) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_h2d(bt, dx_v, vx, VEC * 8) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_mul_f64(bt, VEC, da, dx_v, dtmp) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_d2d(bt, dy_v, dtmp, VEC * 8) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_xpby_f64(bt, VEC, 2.0, dx_v, dy_v) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_dot_f64(bt, VEC, dx_v, dy_v, ddot) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_d2h(bt, vy, dy_v, VEC * 8) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_d2h(bt, &out_dot, ddot, 8) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_len(bt) == 8);
+    ASSERT_TRUE(rcre_gpu_batch_submit(bt) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_wait(bt) == RCRE_OK);
+    double ref_dot = 0.0;
+    for (size_t i = 0; i < VEC; ++i) {
+        double expect = vx[i] + 2.0 * (va[i] * vx[i]);
+        ASSERT_TRUE(fabs(vy[i] - expect) < 1e-13);
+        ref_dot += vx[i] * expect;
+    }
+    ASSERT_TRUE(fabs(out_dot - ref_dot) / (fabs(ref_dot) + 1e-15) < 1e-13);
+    rcre_gpu_batch_reset(bt);
+    ASSERT_TRUE(rcre_gpu_batch_len(bt) == 0);
+    free(va); free(vx); free(vy);
+    rcre_gpu_free(da); rcre_gpu_free(dx_v); rcre_gpu_free(dy_v);
+    rcre_gpu_free(dtmp); rcre_gpu_free(ddot);
+
+    /* 2. Device-resident batched Jacobi-PCG on 64x64 2D Poisson (16 iters/submit) */
+    size_t n = 4096;
+    size_t* rp = malloc((n + 1) * sizeof(size_t));
+    size_t* ci = malloc(5 * n * sizeof(size_t));
+    double* val = malloc(5 * n * 8);
+    poisson_csr(64, 64, rp, ci, val);
+    size_t nnz = rp[n];
+    double* inv_diag = malloc(n * 8);
+    for (size_t i = 0; i < n; ++i) inv_diag[i] = 0.25;
+    double* b = malloc(n * 8);
+    lcg_fill(b, n, 0xCAFEu, 8);
+    double bnorm2 = rcre_linalg_dot_f64(b, b, n);
+    double bnorm = sqrt(bnorm2);
+
+    RCRE_GpuBuf *drp = rcre_gpu_alloc(ctx, (n + 1) * sizeof(size_t)),
+                *dci = rcre_gpu_alloc(ctx, nnz * sizeof(size_t)),
+                *dv  = rcre_gpu_alloc(ctx, nnz * 8),
+                *ddiag = rcre_gpu_alloc(ctx, n * 8),
+                *dx  = rcre_gpu_alloc(ctx, n * 8),
+                *dr  = rcre_gpu_alloc(ctx, n * 8),
+                *dz  = rcre_gpu_alloc(ctx, n * 8),
+                *dp  = rcre_gpu_alloc(ctx, n * 8),
+                *dw  = rcre_gpu_alloc(ctx, n * 8),
+                *d_gam = rcre_gpu_alloc(ctx, 8),
+                *d_gam_new = rcre_gpu_alloc(ctx, 8),
+                *d_den = rcre_gpu_alloc(ctx, 8),
+                *d_r2  = rcre_gpu_alloc(ctx, 8);
+    double* zeros = calloc(n, 8);
+    double r2_host = 0.0;
+
+    (void)rcre_gpu_h2d(ctx, drp, rp, (n + 1) * sizeof(size_t));
+    (void)rcre_gpu_h2d(ctx, dci, ci, nnz * sizeof(size_t));
+    (void)rcre_gpu_h2d(ctx, dv, val, nnz * 8);
+    (void)rcre_gpu_h2d(ctx, ddiag, inv_diag, n * 8);
+    (void)rcre_gpu_h2d(ctx, dx, zeros, n * 8);
+    (void)rcre_gpu_h2d(ctx, dr, b, n * 8);
+    (void)rcre_gpu_mul_f64_ctx(ctx, n, ddiag, dr, dz);
+    (void)rcre_gpu_d2d(ctx, dp, dz, n * 8);
+    (void)rcre_gpu_dot_f64_ctx(ctx, n, dr, dz, d_gam);
+    (void)rcre_gpu_synchronize(ctx);
+
+    /* Record reusable 16-iteration device-resident batch (sync ONLY 8B r2/batch) */
+    const int K_BATCH = 16;
+    rcre_gpu_batch_reset(bt);
+    for (int k = 0; k < K_BATCH; ++k) {
+        ASSERT_TRUE(rcre_gpu_batch_spmv_f64(bt, n, drp, dci, dv, dp, dw) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_dot_f64(bt, n, dp, dw, d_den) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_cg_update_xr_f64(bt, n, d_gam, d_den, dp, dw, dx, dr) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_mul_f64(bt, n, ddiag, dr, dz) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_dot_f64(bt, n, dr, dz, d_gam_new) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_cg_update_p_f64(bt, n, d_gam, d_gam_new, dz, dp) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_d2d(bt, d_gam, d_gam_new, 8) == RCRE_OK);
+    }
+    ASSERT_TRUE(rcre_gpu_batch_dot_f64(bt, n, dr, dr, d_r2) == RCRE_OK);
+    ASSERT_TRUE(rcre_gpu_batch_d2h(bt, &r2_host, d_r2, 8) == RCRE_OK);
+
+    int converged = 0;
+    int batches = 0;
+    for (batches = 1; batches <= 40; ++batches) {
+        ASSERT_TRUE(rcre_gpu_batch_submit(bt) == RCRE_OK);
+        ASSERT_TRUE(rcre_gpu_batch_wait(bt) == RCRE_OK);
+        if (sqrt(r2_host) / bnorm <= 1e-10) {
+            converged = 1;
+            break;
+        }
+    }
+    ASSERT_TRUE(converged);
+
+    double* xf = malloc(n * 8);
+    double* af = malloc(n * 8);
+    (void)rcre_gpu_d2h(ctx, xf, dx, n * 8);
+    RCRE_CSR_F64 Acsr = { n, n, nnz, rp, ci, val };
+    rcre_spmv_f64(&Acsr, xf, af);
+    double fress = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double d = b[i] - af[i];
+        fress += d * d;
+    }
+    double frel = sqrt(fress) / bnorm;
+    printf("    [%s] batched Jacobi-PCG: %d batches (%d iters), rel residual=%.3e\n",
+           be_name, batches, batches * K_BATCH, frel);
+    ASSERT_TRUE(frel < 1e-9);
+
+    rcre_gpu_batch_end(bt);
+    free(rp); free(ci); free(val); free(inv_diag); free(b); free(zeros);
+    free(xf); free(af);
+    rcre_gpu_free(drp); rcre_gpu_free(dci); rcre_gpu_free(dv); rcre_gpu_free(ddiag);
+    rcre_gpu_free(dx); rcre_gpu_free(dr); rcre_gpu_free(dz); rcre_gpu_free(dp);
+    rcre_gpu_free(dw); rcre_gpu_free(d_gam); rcre_gpu_free(d_gam_new);
+    rcre_gpu_free(d_den); rcre_gpu_free(d_r2);
+    rcre_gpu_close(ctx);
+}
+
 int main(void) {
-    test_suite_begin("RCRE GPU Bridge (H6, 2.3.0)");
+    test_suite_begin("RCRE GPU Bridge (H6, 2.3.0 + Async Batch)");
     test_buffers("cpu");
     test_ops_cpu_backend();
+    test_host_convenience_reuse("cpu");
+    test_async_batch_and_device_cg("cpu");
     if (rcre_gpu_backend_available("cuda")) {
         test_buffers("cuda");
         test_ops_device("cuda");
+        test_host_convenience_reuse("cuda");
         test_cg_poisson_device("cuda");
+        test_async_batch_and_device_cg("cuda");
     } else {
         printf("  [cuda] not available in this build — precision/CG gates SKIP\n");
     }

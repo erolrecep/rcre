@@ -330,9 +330,107 @@ int main(void) {
         free(fac.row_ptr); free(fac.col_idx); free(fac.values);
     }
 
-    if (ctx) rcre_gpu_close(ctx);
-    printf("\nNote: device CG pays per-iteration h2d/d2h transfers for the\n"
-           "residual/p vectors at n=4096 (32 KB each) — the bar shows the\n"
-           "bridge's honest end-to-end cost, not the kernel cost alone.\n");
+    if (ctx) {
+        /* ---------- Host convenience reusable staging (512x512, beta=0) ---------- */
+        printf("\nHost convenience GEMM f32 512x512 (beta=0, reusable staging, 30 reps):\n");
+        size_t m = 512;
+        float *A = malloc(m * m * 4), *B = malloc(m * m * 4), *C = malloc(m * m * 4);
+        lcg_fill(A, m * m, 0xA9, 4);
+        lcg_fill(B, m * m, 0xB9, 4);
+        (void)rcre_gpu_gemm_f32_host(ctx, m, m, m, 1.0f, A, m, B, m, 0.0f, C, m);
+        double th0 = now_ms();
+        for (int r = 0; r < REPS; ++r)
+            (void)rcre_gpu_gemm_f32_host(ctx, m, m, m, 1.0f, A, m, B, m, 0.0f, C, m);
+        double th = (now_ms() - th0) / REPS;
+        printf("  reusable host: %.3f ms  (%.1f GFLOP/s, zero per-op alloc/free)\n",
+               th, (2.0 * m * m * m) / (th * 1e-3) / 1e9);
+        free(A); free(B); free(C);
+
+        /* ---------- Device-resident batched Jacobi-PCG ---------- */
+        printf("\nDevice-resident batched Jacobi-PCG (RCRE_GpuBatch, 16 iters/submit):\n");
+        size_t jgrids[2] = { 64, 256 };
+        for (int g = 0; g < 2; ++g) {
+            size_t gs = jgrids[g];
+            size_t n = gs * gs;
+            size_t* rp = malloc((n + 1) * sizeof(size_t));
+            size_t* ci = malloc(5 * n * sizeof(size_t));
+            double* val = malloc(5 * n * 8);
+            poisson_csr(gs, gs, rp, ci, val);
+            size_t nnz = rp[n];
+            RCRE_CSR_F64 Acsr = { n, n, nnz, rp, ci, val };
+            double* inv_diag = malloc(n * 8);
+            for (size_t i = 0; i < n; ++i) inv_diag[i] = 0.25;
+            double* b = malloc(n * 8);
+            lcg_fill(b, n, 0xCAFEu + (unsigned)g, 8);
+            double bnorm = sqrt(rcre_linalg_dot_f64(b, b, n));
+
+            double* xc = calloc(n, 8);
+            double tc0 = now_ms();
+            int itc = rcre_krylov_pcg_f64(&Acsr, b, xc, 1e-10, 2000, RCRE_PC_JACOBI,
+                                          inv_diag, 0, NULL, NULL);
+            double tc_jac = now_ms() - tc0;
+
+            RCRE_GpuBuf *drp = rcre_gpu_alloc(ctx, (n + 1) * sizeof(size_t)),
+                        *dci = rcre_gpu_alloc(ctx, nnz * sizeof(size_t)),
+                        *dv  = rcre_gpu_alloc(ctx, nnz * 8),
+                        *ddiag = rcre_gpu_alloc(ctx, n * 8),
+                        *dx  = rcre_gpu_alloc(ctx, n * 8),
+                        *dr  = rcre_gpu_alloc(ctx, n * 8),
+                        *dz  = rcre_gpu_alloc(ctx, n * 8),
+                        *dp  = rcre_gpu_alloc(ctx, n * 8),
+                        *dw  = rcre_gpu_alloc(ctx, n * 8),
+                        *d_gam = rcre_gpu_alloc(ctx, 8),
+                        *d_gam_new = rcre_gpu_alloc(ctx, 8),
+                        *d_den = rcre_gpu_alloc(ctx, 8),
+                        *d_r2  = rcre_gpu_alloc(ctx, 8);
+            double* zeros = calloc(n, 8);
+            double r2_host = 0.0;
+            (void)rcre_gpu_h2d(ctx, drp, rp, (n + 1) * sizeof(size_t));
+            (void)rcre_gpu_h2d(ctx, dci, ci, nnz * sizeof(size_t));
+            (void)rcre_gpu_h2d(ctx, dv, val, nnz * 8);
+            (void)rcre_gpu_h2d(ctx, ddiag, inv_diag, n * 8);
+            (void)rcre_gpu_h2d(ctx, dx, zeros, n * 8);
+            (void)rcre_gpu_h2d(ctx, dr, b, n * 8);
+            (void)rcre_gpu_mul_f64_ctx(ctx, n, ddiag, dr, dz);
+            (void)rcre_gpu_d2d(ctx, dp, dz, n * 8);
+            (void)rcre_gpu_dot_f64_ctx(ctx, n, dr, dz, d_gam);
+            (void)rcre_gpu_synchronize(ctx);
+
+            const int K_BATCH = 16;
+            RCRE_GpuBatch* bt = rcre_gpu_batch_begin(ctx);
+            for (int k = 0; k < K_BATCH; ++k) {
+                (void)rcre_gpu_batch_spmv_f64(bt, n, drp, dci, dv, dp, dw);
+                (void)rcre_gpu_batch_dot_f64(bt, n, dp, dw, d_den);
+                (void)rcre_gpu_batch_cg_update_xr_f64(bt, n, d_gam, d_den, dp, dw, dx, dr);
+                (void)rcre_gpu_batch_mul_f64(bt, n, ddiag, dr, dz);
+                (void)rcre_gpu_batch_dot_f64(bt, n, dr, dz, d_gam_new);
+                (void)rcre_gpu_batch_cg_update_p_f64(bt, n, d_gam, d_gam_new, dz, dp);
+                (void)rcre_gpu_batch_d2d(bt, d_gam, d_gam_new, 8);
+            }
+            (void)rcre_gpu_batch_dot_f64(bt, n, dr, dr, d_r2);
+            (void)rcre_gpu_batch_d2h(bt, &r2_host, d_r2, 8);
+
+            double td0 = now_ms();
+            int batches = 0;
+            for (batches = 1; batches <= 150; ++batches) {
+                (void)rcre_gpu_batch_submit(bt);
+                (void)rcre_gpu_batch_wait(bt);
+                if (sqrt(r2_host) / bnorm <= 1e-10) break;
+            }
+            double td_jac = now_ms() - td0;
+            printf("  %zux%zu (n=%zu): cpu Jacobi %d iters %.3f ms | dev batched %d iters (%d syncs) %.3f ms (%.2fx)\n",
+                   gs, gs, n, itc, tc_jac, batches * K_BATCH, batches, td_jac, tc_jac / td_jac);
+
+            rcre_gpu_batch_end(bt);
+            free(rp); free(ci); free(val); free(inv_diag); free(b); free(xc); free(zeros);
+            rcre_gpu_free(drp); rcre_gpu_free(dci); rcre_gpu_free(dv); rcre_gpu_free(ddiag);
+            rcre_gpu_free(dx); rcre_gpu_free(dr); rcre_gpu_free(dz); rcre_gpu_free(dp);
+            rcre_gpu_free(dw); rcre_gpu_free(d_gam); rcre_gpu_free(d_gam_new);
+            rcre_gpu_free(d_den); rcre_gpu_free(d_r2);
+        }
+        rcre_gpu_close(ctx);
+    }
+    printf("\nNote: hybrid CG+ILU0 pays per-iteration h2d/d2h transfers at n=4096,\n"
+           "whereas device-resident batched Jacobi-PCG syncs only 8 bytes per 16 iters.\n");
     return 0;
 }

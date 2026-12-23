@@ -113,14 +113,31 @@ typedef struct {
     bool owns_heap;
 } RCRE_GPTActs;
 
+/* Storage precision for the inference Key-Value (KV) Cache */
+typedef enum {
+    RCRE_KV_F32 = 0,   /* Full 32-bit float (default, exact parity)         */
+    RCRE_KV_F16 = 1,   /* IEEE-754 half precision (2x memory reduction)     */
+    RCRE_KV_Q8  = 2    /* Per-(layer,head,pos) int8 + f32 scale (~3.6-4x)   */
+} RCRE_KVDType;
+
 /* Inference Key-Value (KV) Cache for O(1) Token Generation */
 typedef struct {
-    float *k;          /* Key cache: (L, H, max_T, d_k)                      */
-    float *v;          /* Value cache: (L, H, max_T, d_k)                    */
+    float *k;          /* F32 Key cache view (NULL for F16/Q8)               */
+    float *v;          /* F32 Value cache view (NULL for F16/Q8)             */
     int max_seq_len;
     int current_pos;
     RCRE_Arena *arena;
     bool owns_heap;
+    /* Extended precision / metadata fields (appended for compatibility) */
+    RCRE_KVDType dtype;
+    int num_layers;
+    int num_heads;
+    int head_dim;
+    void *k_data;      /* Raw K storage: [L, H, max_T, d_k]                  */
+    void *v_data;      /* Raw V storage: [L, H, max_T, d_k]                  */
+    float *k_scales;   /* Per-slot scales for RCRE_KV_Q8: [L, H, max_T]      */
+    float *v_scales;   /* Per-slot scales for RCRE_KV_Q8: [L, H, max_T]      */
+    size_t storage_bytes; /* Total K + V (+ scales) backing bytes            */
 } RCRE_KVCache;
 
 /* AdamW Optimizer Configuration for Transformers */
@@ -256,11 +273,16 @@ void rcre_gpt_backward(RCRE_GPTModel *model, RCRE_GPTActs *acts, const int *inpu
 
 /* KV-Cache Functions */
 RCRE_NODISCARD RCRE_KVCache* rcre_kv_cache_create(RCRE_GPTConfig config, RCRE_Arena *arena);
+RCRE_NODISCARD RCRE_KVCache* rcre_kv_cache_create_ex(RCRE_GPTConfig config, RCRE_KVDType dtype, RCRE_Arena *arena);
 void rcre_kv_cache_reset(RCRE_KVCache *cache);
 void rcre_kv_cache_free(RCRE_KVCache *cache);
 /* Returns false on invalid pos/token or allocation failure (out_logits
  * left unchanged). */
 bool rcre_gpt_forward_token(RCRE_GPTModel *model, RCRE_KVCache *cache, int token, int pos, float *out_logits);
+/* Batched prefill / chunked forward pass writing tokens[0..num_tokens-1]
+ * starting at start_pos into cache. If out_last_logits is non-NULL, runs
+ * final LayerNorm + LM head on the last token only. */
+bool rcre_gpt_forward_tokens(RCRE_GPTModel *model, RCRE_KVCache *cache, const int *tokens, int num_tokens, int start_pos, float *out_last_logits);
 
 /* ========================================================================= */
 /* Tokenization Subsystems                                                   */

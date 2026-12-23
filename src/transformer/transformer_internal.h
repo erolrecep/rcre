@@ -58,13 +58,13 @@ void rcre_transformer_gemm(
 /* ========================================================================= */
 /*
  * Arena-resident models checkpoint their arena (one bump per step, zero
- * steady-state heap); heap models use checked malloc/free. 15 blocks is the
- * design maximum for any single call.
+ * steady-state heap); heap models use checked malloc/free. 24 blocks covers
+ * batched prefill and quantized KV scratch panels with headroom.
  */
 typedef struct {
     RCRE_Arena *arena;
     RCRE_ArenaTemp tmp;
-    void *heap[15];
+    void *heap[24];
     size_t n_heap;
 } GPTScratch;
 
@@ -75,6 +75,7 @@ static inline void gpt_scratch_begin(GPTScratch *s, RCRE_Arena *arena) {
 }
 
 static inline float *gpt_scratch_alloc(GPTScratch *s, size_t bytes) {
+    if (!s->arena && s->n_heap >= 24) return nullptr;
     float *p = (float*)rcre_transformer_alloc_mem(s->arena, bytes, 64);
     if (p && !s->arena) s->heap[s->n_heap++] = p;
     return p;

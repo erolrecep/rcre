@@ -848,9 +848,46 @@ SpMV (up to 19×), GEMM (9–26×), and Philox (495× — a GPU RNG is what
 a GPU RNG is for). The **end-to-end CG at n=4096 loses (0.65×)**:
 per-iteration h2d/d2h of the 32 KB p/r vectors plus the CPU ILU(0)
 apply dominate a 13 µs SpMV. The bar is published as measured — the
-bridge's first wave pays for the transfer floor, and the design
-consequence (move the preconditioner apply to the device, async
-pipelining, larger n) is the H7 entry ticket.
+bridge's first wave pays for the transfer floor.
+
+#### 9.4.1 Async Command Batch & Device-Resident Update (RTX 5060 Ti `sm_120`, CUDA 13.3)
+
+Adding per-context non-blocking CUDA streams, reusable grow-only
+host-convenience staging buffers (skipping H2D of `C` when `beta == 0`),
+`RCRE_GpuBatch` async command submission with `cudaEvent_t` completion,
+and device-resident vector/CG kernels (`xpby_f64`, `mul_f64`,
+`cg_update_xr_f64`, `cg_update_p_f64`) eliminates per-iteration H2D/D2H
+vector transfers and per-op `cudaMalloc`/`cudaFree`:
+
+```text
+Host convenience GEMM f32 512x512 (beta=0, reusable staging, 30 reps):
+  reusable host:  1.577 ms  (170.3 GFLOP/s, zero per-op alloc/free)
+
+Hybrid CG + ILU(0), 2D Poisson 64x64 (CPU ILU0 + residual, per-iter H2D/D2H):
+  all-CPU H4:       76 iters,   4.904 ms  (0.06 ms/iter)
+  hybrid device:    85 iters,   8.962 ms  (0.11 ms/iter, 0.55x)
+
+Device-resident batched Jacobi-PCG (RCRE_GpuBatch, 16 iters/submit, 8 B sync/batch):
+  64x64   (n=4096):   cpu Jacobi 223 iters   5.243 ms | dev 224 iters (14 syncs)  4.035 ms (1.30x)
+  256x256 (n=65536):  cpu Jacobi 866 iters 462.837 ms | dev 880 iters (55 syncs) 42.260 ms (10.95x)
+```
+
+At `64×64`, keeping the entire Jacobi-PCG recurrence device-resident
+beats both CPU Jacobi (`1.30×`) and CPU ILU(0) (`4.035 ms` vs
+`4.904 ms`); at `256×256` it reaches **`10.95×`**. `test_gpu` passed
+959/959 assertions on RTX 5060 Ti with zero warnings (CUDA 13.3 +
+GCC 15.2.0), matching CPU batched Jacobi-PCG residual (`6.456e-11`).
+
+#### 9.4.2 KV-Cache SIMD/F16/Q8 & Batched Prefill (`bench_kv_cache`, L=4, H=8, C=512, max_T=512)
+
+| Host / Backend | DType | KV Size | Seq Prefill (128 tok) | Batched Prefill (128 tok) | Speedup | Decode (128 tok) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Apple M5 Max (`ARM NEON 128-bit`) | `F32` | `8.00 MiB` | `500.31 ms` | **`35.21 ms`** | **`14.21x`** | `519.41 ms` (`246.43 tok/s`) |
+| Apple M5 Max (`ARM NEON 128-bit`) | `F16` | `4.00 MiB` (`2.0x`) | `493.98 ms` | **`35.03 ms`** | **`14.10x`** | `508.24 ms` (`251.85 tok/s`) |
+| Apple M5 Max (`ARM NEON 128-bit`) | `Q8` | `2.12 MiB` (`3.8x`) | `492.35 ms` | **`35.61 ms`** | **`13.82x`** | `499.92 ms` (`256.04 tok/s`) |
+| `dlbox` TR 2950X (`x86 AVX2 256-bit`) | `F32` | `8.00 MiB` | `1381.04 ms` | **`82.92 ms`** | **`16.65x`** | `1406.36 ms` (`91.02 tok/s`) |
+| `dlbox` TR 2950X (`x86 AVX2 256-bit`) | `F16` | `4.00 MiB` (`2.0x`) | `1425.57 ms` | **`83.05 ms`** | **`17.16x`** | `1536.17 ms` (`83.32 tok/s`) |
+| `dlbox` TR 2950X (`x86 AVX2 256-bit`) | `Q8` | `2.12 MiB` (`3.8x`) | `1386.43 ms` | **`82.92 ms`** | **`16.72x`** | `1412.07 ms` (`90.65 tok/s`) |
 
 ### 9.5 Lessons (all measured, all fixed in-tree)
 
