@@ -15,6 +15,7 @@
  */
 
 #include "rcre.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -27,12 +28,13 @@
 #endif
 
 typedef struct RCRE_WorkBatch {
-    rcre_task_fn         task_fn;
-    rcre_task_indexed_fn task_indexed_fn;
-    void*                arg;
-    size_t               total_tasks;
-    atomic_size_t        next_task;
-    atomic_size_t        completed_tasks;
+    _Alignas(64) rcre_task_fn         task_fn;
+    rcre_task_indexed_fn              task_indexed_fn;
+    void*                             arg;
+    size_t                            total_tasks;
+    _Alignas(64) atomic_size_t        next_task;
+    _Alignas(64) atomic_size_t        completed_tasks;
+    char                              _pad_end[64 - sizeof(atomic_size_t)];
 } RCRE_WorkBatch;
 
 typedef struct RCRE_WorkerSlotArg {
@@ -53,6 +55,16 @@ struct RCRE_ThreadPool {
     bool                has_batch;
     bool                stop;
 };
+
+_Static_assert(offsetof(RCRE_WorkBatch, next_task) >= 64,
+               "RCRE_WorkBatch.next_task must sit on its own cache line");
+_Static_assert(offsetof(RCRE_WorkBatch, completed_tasks) - offsetof(RCRE_WorkBatch, next_task) >= 64,
+               "RCRE_WorkBatch.completed_tasks must not share a cache line with next_task");
+_Static_assert(_Alignof(struct RCRE_ThreadPool) >= 64,
+               "RCRE_ThreadPool must be at least 64-byte aligned");
+
+/* Per-thread nesting depth guard: degrades nested parallel_for calls to serial. */
+static _Thread_local unsigned int s_rcre_tp_nest_depth = 0;
 
 static void tp_apply_worker_qos(RCRE_QoSClass qos) {
 #if defined(__APPLE__)
@@ -95,7 +107,7 @@ static void* worker_routine(void* arg) {
     while (true) {
         pthread_mutex_lock(&pool->lock);
         while (!pool->stop && (!pool->has_batch ||
-               atomic_load(&pool->batch.next_task) >= pool->batch.total_tasks)) {
+               atomic_load_explicit(&pool->batch.next_task, memory_order_relaxed) >= pool->batch.total_tasks)) {
             pthread_cond_wait(&pool->work_cond, &pool->lock);
         }
 
@@ -111,9 +123,11 @@ static void* worker_routine(void* arg) {
         void* fn_arg = pool->batch.arg;
         pthread_mutex_unlock(&pool->lock);
 
-        /* Work-stealing atomic loop */
+        /* Work-stealing atomic loop with aggregated per-drain completion */
+        size_t local_done = 0;
+        s_rcre_tp_nest_depth++;
         while (true) {
-            size_t task_id = atomic_fetch_add(&pool->batch.next_task, 1);
+            size_t task_id = atomic_fetch_add_explicit(&pool->batch.next_task, 1, memory_order_relaxed);
             if (task_id >= total) {
                 break;
             }
@@ -123,13 +137,18 @@ static void* worker_routine(void* arg) {
             } else if (fn) {
                 fn(fn_arg, task_id);
             }
-            atomic_fetch_add(&pool->batch.completed_tasks, 1);
+            local_done++;
+        }
+        s_rcre_tp_nest_depth--;
+
+        if (local_done > 0) {
+            atomic_fetch_add_explicit(&pool->batch.completed_tasks, local_done, memory_order_release);
         }
 
         pthread_mutex_lock(&pool->lock);
         pool->active_workers--;
         if (pool->active_workers == 0 &&
-            atomic_load(&pool->batch.completed_tasks) >= pool->batch.total_tasks) {
+            atomic_load_explicit(&pool->batch.completed_tasks, memory_order_acquire) >= pool->batch.total_tasks) {
             pthread_cond_broadcast(&pool->done_cond);
         }
         pthread_mutex_unlock(&pool->lock);
@@ -151,11 +170,25 @@ RCRE_NODISCARD RCRE_ThreadPool* rcre_threadpool_create_ex(size_t num_threads, RC
         }
     }
 
-    RCRE_ThreadPool* pool = (RCRE_ThreadPool*)malloc(sizeof(RCRE_ThreadPool));
+    RCRE_ThreadPool* pool = NULL;
+#if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
+    if (posix_memalign((void**)&pool, 64, sizeof(RCRE_ThreadPool)) != 0) {
+        return NULL;
+    }
+#else
+    size_t aligned_sz = (sizeof(RCRE_ThreadPool) + 63U) & ~((size_t)63U);
+    pool = (RCRE_ThreadPool*)aligned_alloc(64, aligned_sz);
     if (!pool) return NULL;
+#endif
 
     pool->num_threads = num_threads;
     pool->qos = qos;
+    pool->batch.task_fn = nullptr;
+    pool->batch.task_indexed_fn = nullptr;
+    pool->batch.arg = nullptr;
+    pool->batch.total_tasks = 0;
+    atomic_init(&pool->batch.next_task, 0);
+    atomic_init(&pool->batch.completed_tasks, 0);
     pool->active_workers = 0;
     pool->has_batch = false;
     pool->stop = false;
@@ -169,6 +202,9 @@ RCRE_NODISCARD RCRE_ThreadPool* rcre_threadpool_create_ex(size_t num_threads, RC
     if (!pool->threads || !pool->worker_args) {
         free(pool->threads);
         free(pool->worker_args);
+        pthread_mutex_destroy(&pool->lock);
+        pthread_cond_destroy(&pool->work_cond);
+        pthread_cond_destroy(&pool->done_cond);
         free(pool);
         return NULL;
     }
@@ -206,7 +242,7 @@ static void rcre_tp__dispatch_batch(
 ) {
     if (count == 0 || (!task && !task_indexed)) return;
 
-    if (!pool || pool->num_threads <= 1) {
+    if (!pool || pool->num_threads <= 1 || s_rcre_tp_nest_depth > 0) {
         for (size_t i = 0; i < count; ++i) {
             if (task_indexed) {
                 task_indexed(arg, i, 0);
@@ -218,12 +254,15 @@ static void rcre_tp__dispatch_batch(
     }
 
     pthread_mutex_lock(&pool->lock);
+    while (pool->has_batch) {
+        pthread_cond_wait(&pool->done_cond, &pool->lock);
+    }
     pool->batch.task_fn = task;
     pool->batch.task_indexed_fn = task_indexed;
     pool->batch.arg = arg;
     pool->batch.total_tasks = count;
-    atomic_init(&pool->batch.next_task, 0);
-    atomic_init(&pool->batch.completed_tasks, 0);
+    atomic_store_explicit(&pool->batch.next_task, 0, memory_order_relaxed);
+    atomic_store_explicit(&pool->batch.completed_tasks, 0, memory_order_relaxed);
     pool->has_batch = true;
     pthread_cond_broadcast(&pool->work_cond);
 
@@ -231,8 +270,10 @@ static void rcre_tp__dispatch_batch(
     size_t main_worker_id = pool->num_threads;
     pthread_mutex_unlock(&pool->lock);
 
+    size_t local_done = 0;
+    s_rcre_tp_nest_depth++;
     while (true) {
-        size_t task_id = atomic_fetch_add(&pool->batch.next_task, 1);
+        size_t task_id = atomic_fetch_add_explicit(&pool->batch.next_task, 1, memory_order_relaxed);
         if (task_id >= count) {
             break;
         }
@@ -241,15 +282,22 @@ static void rcre_tp__dispatch_batch(
         } else {
             task(arg, task_id);
         }
-        atomic_fetch_add(&pool->batch.completed_tasks, 1);
+        local_done++;
+    }
+    s_rcre_tp_nest_depth--;
+
+    if (local_done > 0) {
+        atomic_fetch_add_explicit(&pool->batch.completed_tasks, local_done, memory_order_release);
     }
 
     /* Wait for all tasks AND all in-flight worker drains to finish */
     pthread_mutex_lock(&pool->lock);
-    while (atomic_load(&pool->batch.completed_tasks) < count || pool->active_workers > 0) {
+    while (atomic_load_explicit(&pool->batch.completed_tasks, memory_order_acquire) < count ||
+           pool->active_workers > 0) {
         pthread_cond_wait(&pool->done_cond, &pool->lock);
     }
     pool->has_batch = false;
+    pthread_cond_broadcast(&pool->done_cond);
     pthread_mutex_unlock(&pool->lock);
 }
 

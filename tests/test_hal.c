@@ -448,6 +448,103 @@ static void test_hal_gemm_i8_and_bf16(void) {
 #endif
 }
 
+typedef struct {
+    RCRE_ThreadPool* pool;
+    const float*     A;
+    const float*     B;
+    const float*     C_ref;
+    size_t           M, N, K;
+    atomic_size_t    ok_count;
+} NestedGemmCtx;
+
+static void nested_gemm_mt_task(void* arg, size_t task_id) {
+    NestedGemmCtx* ctx = (NestedGemmCtx*)arg;
+    float C_local[16 * 128];
+    (void)task_id;
+    memset(C_local, 0, sizeof(C_local));
+    rcre_hal_gemm_f32_mt(ctx->pool, ctx->M, ctx->N, ctx->K,
+                         1.0f, ctx->A, ctx->K, ctx->B, ctx->N,
+                         0.0f, C_local, ctx->N);
+    bool ok = true;
+    for (size_t i = 0; i < ctx->M * ctx->N; ++i) {
+        if (fabsf(C_local[i] - ctx->C_ref[i]) > 1e-3f) {
+            ok = false;
+            break;
+        }
+    }
+    if (ok) atomic_fetch_add(&ctx->ok_count, 1);
+}
+
+static void test_hal_gemm_f32_mt_aspect_ratios_and_nested(void) {
+    RCRE_ThreadPool* pool = rcre_threadpool_create(4);
+    ASSERT_NOT_NULL(pool);
+
+    struct { size_t M, N, K; } shapes[] = {
+        {128, 128, 64}, /* square, M-split */
+        {256, 13, 64},  /* tall-skinny, M-split */
+        {7, 256, 64},   /* short-wide, N-split */
+        {11, 300, 64},  /* short-wide, N-split */
+        {73, 97, 53},   /* non-multiples, N-split */
+        {97, 73, 53},   /* non-multiples, M-split */
+    };
+
+    for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); ++s) {
+        size_t M = shapes[s].M, N = shapes[s].N, K = shapes[s].K;
+        size_t lda = K + 3, ldb = N + 5, ldc = N + 4;
+        float* A = (float*)malloc(M * lda * sizeof(float));
+        float* B = (float*)malloc(K * ldb * sizeof(float));
+        float* C0 = (float*)malloc(M * ldc * sizeof(float));
+        float* C_ref = (float*)malloc(M * ldc * sizeof(float));
+        float* C_mt = (float*)malloc(M * ldc * sizeof(float));
+        ASSERT_TRUE(A && B && C0 && C_ref && C_mt);
+
+        for (size_t i = 0; i < M * lda; ++i) A[i] = (float)((int)(i % 17) - 8) * 0.1f;
+        for (size_t i = 0; i < K * ldb; ++i) B[i] = (float)((int)(i % 13) - 6) * 0.1f;
+        for (size_t i = 0; i < M * ldc; ++i) C0[i] = (float)((int)(i % 11) - 5) * 0.2f;
+
+        /* General alpha/beta */
+        memcpy(C_ref, C0, M * ldc * sizeof(float));
+        memcpy(C_mt, C0, M * ldc * sizeof(float));
+        rcre_hal.gemm_f32(M, N, K, -1.5f, A, lda, B, ldb, 0.5f, C_ref, ldc);
+        rcre_hal_gemm_f32_mt(pool, M, N, K, -1.5f, A, lda, B, ldb, 0.5f, C_mt, ldc);
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                ASSERT_TRUE(fabsf(C_mt[i * ldc + j] - C_ref[i * ldc + j]) <= 1e-3f);
+            }
+        }
+
+        /* NaN-safe beta == 0 */
+        for (size_t i = 0; i < M * ldc; ++i) C_mt[i] = NAN;
+        rcre_hal.gemm_f32(M, N, K, 1.0f, A, lda, B, ldb, 0.0f, C_ref, ldc);
+        rcre_hal_gemm_f32_mt(pool, M, N, K, 1.0f, A, lda, B, ldb, 0.0f, C_mt, ldc);
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                ASSERT_TRUE(!isnan(C_mt[i * ldc + j]));
+                ASSERT_TRUE(fabsf(C_mt[i * ldc + j] - C_ref[i * ldc + j]) <= 1e-3f);
+            }
+        }
+
+        free(A); free(B); free(C0); free(C_ref); free(C_mt);
+    }
+
+    /* Nested MT GEMM inside a worker task on the same pool must not deadlock */
+    {
+        const size_t M = 16, N = 128, K = 32;
+        float A[16 * 32], B[32 * 128], C_ref[16 * 128];
+        for (size_t i = 0; i < M * K; ++i) A[i] = (float)((int)(i % 15) - 7) * 0.05f;
+        for (size_t i = 0; i < K * N; ++i) B[i] = (float)((int)(i % 11) - 5) * 0.05f;
+        rcre_hal.gemm_f32(M, N, K, 1.0f, A, K, B, N, 0.0f, C_ref, N);
+        NestedGemmCtx ctx = {
+            .pool = pool, .A = A, .B = B, .C_ref = C_ref,
+            .M = M, .N = N, .K = K, .ok_count = 0
+        };
+        rcre_threadpool_parallel_for(pool, 16, nested_gemm_mt_task, &ctx);
+        ASSERT_UINT_EQ(16, atomic_load(&ctx.ok_count));
+    }
+
+    rcre_threadpool_destroy(pool);
+}
+
 int main(void) {
     test_suite_begin("RCRE Hardware Abstraction Layer & SIMD (HAL-REQ-01 to 04)");
     TEST_RUN(test_cpu_probe_and_backend);
@@ -460,5 +557,6 @@ int main(void) {
     TEST_RUN(test_hal_simd_byte_scanners);
     TEST_RUN(test_cpu_topology_and_pressure);
     TEST_RUN(test_hal_concurrent_init_and_dispatch);
+    TEST_RUN(test_hal_gemm_f32_mt_aspect_ratios_and_nested);
     return test_suite_report();
 }
