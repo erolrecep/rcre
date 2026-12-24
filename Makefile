@@ -12,11 +12,13 @@ UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
     CAM_SRCS = src/extras/cam_core.c src/extras/rcre_ringbuf.c src/extras/cam_dummy.c src/extras/cam_avf.m src/extras/gui_mac.m src/extras/gpu_metal.m
     CAM_OBJS = src/extras/cam_core.o src/extras/rcre_ringbuf.o src/extras/cam_dummy.o src/extras/cam_avf.o src/extras/gui_mac.o src/extras/gpu_metal.o
+    GPU_METAL_OBJ = src/extras/gpu_metal.o
     CAM_LDFLAGS = -framework AVFoundation -framework CoreVideo -framework CoreMedia -framework Foundation -framework Cocoa -framework Metal -framework MetalPerformanceShaders
     OPEN_CMD = open
 else ifeq ($(UNAME_S),Linux)
     CAM_SRCS = src/extras/cam_core.c src/extras/rcre_ringbuf.c src/extras/cam_dummy.c src/extras/cam_v4l2.c src/extras/gui_stub.c src/extras/gpu_stub.c
     CAM_OBJS = src/extras/cam_core.o src/extras/rcre_ringbuf.o src/extras/cam_dummy.o src/extras/cam_v4l2.o src/extras/gui_stub.o src/extras/gpu_stub.o
+    GPU_METAL_OBJ =
     CAM_LDFLAGS =
     OPEN_CMD = xdg-open
     CFLAGS += -D_GNU_SOURCE
@@ -348,14 +350,18 @@ src/extras/%.o: src/extras/%.m
 	$(CC) $(CFLAGS) -Isrc/extras -fobjc-arc -c $< -o $@
 
 # H6 GPU bridge test (pattern rule can't see CUDA_LDFLAGS, so be explicit):
-# cpu backend always; cuda gates run only when the backend is linked in.
-bin/test_gpu: tests/test_gpu.c $(LIB) $(GPU_CUDA_OBJS)
+# cpu backend always; metal/cuda gates run only when their backend is linked in.
+bin/test_gpu: tests/test_gpu.c $(LIB) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
 
-bin/bench_h6: benchmarks/bench_h6.c $(LIB) $(GPU_CUDA_OBJS)
+bin/bench_h6: benchmarks/bench_h6.c $(LIB) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
+
+bin/test_sota: tests/test_sota.c $(LIB) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
 
 bin/test_amalgamated: tests/test_amalgamated.c $(AMALGAMATED_HEADER)
 	@mkdir -p bin
@@ -1107,8 +1113,8 @@ t2i-lora-test:
 	$(CC) -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    -Iinclude -Isrc/core -Isrc/gen -Itests \
 	    tests/test_flux_lora.c src/gen/flux_ops.c src/gen/flux_lora.c src/gen/flux_train.c \
-	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
-	    src/core/arena.c src/core/tensor.c src/core/linalg.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
+	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) src/extras/gpu_ctx.c \
+	    src/core/arena.c src/core/tensor.c src/core/linalg.c src/core/krylov.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
 	    src/core/threadpool.c src/core/prof.c \
 	    src/transformer/llm.c src/transformer/gguf.c src/transformer/nn.c \
 	    src/hal/cpu_probe.c src/hal/hal_dispatch.c src/hal/kernels_scalar.c src/hal/kernels_neon.c \
@@ -1122,8 +1128,8 @@ t2i-test: t2i-lora-test
 	$(CC) -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    -Iinclude -Isrc/core -Isrc/gen -Itests \
 	    tests/test_flux.c src/gen/flux_ops.c src/gen/flux_tokenizers.c src/gen/flux_lora.c \
-	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
-	    src/core/arena.c src/core/tensor.c src/core/linalg.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
+	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) src/extras/gpu_ctx.c \
+	    src/core/arena.c src/core/tensor.c src/core/linalg.c src/core/krylov.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
 	    src/core/threadpool.c src/core/prof.c \
 	    src/transformer/llm.c src/transformer/gguf.c src/transformer/nn.c \
 	    src/hal/cpu_probe.c src/hal/hal_dispatch.c src/hal/kernels_scalar.c src/hal/kernels_neon.c \

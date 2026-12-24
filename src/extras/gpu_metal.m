@@ -24,6 +24,10 @@ static id<MTLComputePipelineState> g_q4_0_to_f16_pso = nil;
 static id<MTLComputePipelineState> g_q8_0_to_f16_pso = nil;
 static id<MTLComputePipelineState> g_add_bias_pso = nil;
 static id<MTLComputePipelineState> g_flash_attn_pso = nil;
+static id<MTLComputePipelineState> g_h6_spmv_f32_pso = nil;
+static id<MTLComputePipelineState> g_h6_axpy_f32_pso = nil;
+static id<MTLComputePipelineState> g_h6_dot_f32_pso = nil;
+static id<MTLComputePipelineState> g_h6_philox_pso = nil;
 
 /* Persistent shared unified-memory scratch buffers (grown on demand, zero per-call allocs) */
 static id<MTLBuffer> g_buf_x_f32 = nil;   static size_t g_cap_x_f32 = 0;
@@ -198,6 +202,98 @@ static const char* g_metal_attn_src =
     "    for (uint d = tid; d < p.D; d += tg_size) o_ptr[d] = s_o[d] * inv_l;\n"
     "}\n";
 
+static const char* g_metal_h6_src =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "\n"
+    "kernel void rcre_h6_spmv_f32(\n"
+    "    device const ulong* rp [[buffer(0)]],\n"
+    "    device const ulong* ci [[buffer(1)]],\n"
+    "    device const float* val [[buffer(2)]],\n"
+    "    device const float* x  [[buffer(3)]],\n"
+    "    device float* y        [[buffer(4)]],\n"
+    "    constant uint& rows    [[buffer(5)]],\n"
+    "    uint r                 [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if (r >= rows) return;\n"
+    "    float acc = 0.0f;\n"
+    "    ulong s = rp[r];\n"
+    "    ulong e = rp[r + 1ul];\n"
+    "    for (ulong k = s; k < e; ++k) {\n"
+    "        acc += val[k] * x[ci[k]];\n"
+    "    }\n"
+    "    y[r] = acc;\n"
+    "}\n"
+    "\n"
+    "kernel void rcre_h6_axpy_f32(\n"
+    "    device const float* x [[buffer(0)]],\n"
+    "    device float* y       [[buffer(1)]],\n"
+    "    constant float& a     [[buffer(2)]],\n"
+    "    constant uint& n      [[buffer(3)]],\n"
+    "    uint i                [[thread_position_in_grid]])\n"
+    "{\n"
+    "    if (i < n) y[i] = a * x[i] + y[i];\n"
+    "}\n"
+    "\n"
+    "kernel void rcre_h6_dot_f32(\n"
+    "    device const float* x [[buffer(0)]],\n"
+    "    device const float* y [[buffer(1)]],\n"
+    "    device float* out     [[buffer(2)]],\n"
+    "    constant uint& n      [[buffer(3)]],\n"
+    "    uint tid              [[thread_index_in_threadgroup]])\n"
+    "{\n"
+    "    threadgroup float s[256];\n"
+    "    float acc = 0.0f;\n"
+    "    for (uint i = tid; i < n; i += 256u) acc += x[i] * y[i];\n"
+    "    s[tid] = acc;\n"
+    "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    for (uint stride = 128u; stride > 0u; stride >>= 1) {\n"
+    "        if (tid < stride) s[tid] += s[tid + stride];\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    }\n"
+    "    if (tid == 0u) out[0] = s[0];\n"
+    "}\n"
+    "\n"
+    "struct PhiloxParams {\n"
+    "    uint  n;\n"
+    "    uint  _pad;\n"
+    "    ulong counter0;\n"
+    "    ulong key;\n"
+    "};\n"
+    "kernel void rcre_h6_philox4x32_fill(\n"
+    "    device uint* out           [[buffer(0)]],\n"
+    "    constant PhiloxParams& p   [[buffer(1)]],\n"
+    "    uint w4                    [[thread_position_in_grid]])\n"
+    "{\n"
+    "    ulong base = (ulong)w4 * 4ul;\n"
+    "    if (base >= (ulong)p.n) return;\n"
+    "    ulong ctr = p.counter0 + (ulong)w4;\n"
+    "    uint4 c = uint4((uint)(ctr & 0xFFFFFFFFul), (uint)(ctr >> 32), 0u, 0u);\n"
+    "    uint2 k = uint2((uint)(p.key & 0xFFFFFFFFul), (uint)(p.key >> 32));\n"
+    "    const uint W0 = 0x9E3779B9u;\n"
+    "    const uint W1 = 0xBB67AE85u;\n"
+    "    const uint M0 = 0xD2511F53u;\n"
+    "    const uint M1 = 0xCD9E8D57u;\n"
+    "    for (int r = 0; r < 10; ++r) {\n"
+    "        uint lo0 = M0 * c.x;\n"
+    "        uint hi0 = mulhi(M0, c.x);\n"
+    "        uint lo1 = M1 * c.z;\n"
+    "        uint hi1 = mulhi(M1, c.z);\n"
+    "        uint4 nc;\n"
+    "        nc.x = hi1 ^ c.y ^ k.x;\n"
+    "        nc.y = lo1;\n"
+    "        nc.z = hi0 ^ c.w ^ k.y;\n"
+    "        nc.w = lo0;\n"
+    "        c = nc;\n"
+    "        k.x += W0;\n"
+    "        k.y += W1;\n"
+    "    }\n"
+    "    if (base + 0ul < (ulong)p.n) out[base + 0ul] = c.x;\n"
+    "    if (base + 1ul < (ulong)p.n) out[base + 1ul] = c.y;\n"
+    "    if (base + 2ul < (ulong)p.n) out[base + 2ul] = c.z;\n"
+    "    if (base + 3ul < (ulong)p.n) out[base + 3ul] = c.w;\n"
+    "}\n";
+
 static id<MTLBuffer> ensure_shared_buf(id<MTLBuffer> __strong * slot, size_t* cap, size_t need) {
     if (need == 0) need = 64;
     if (*slot && *cap >= need) return *slot;
@@ -265,6 +361,22 @@ static void rcre_metal_ensure_init(void) {
         if (alib) {
             id<MTLFunction> afn = [alib newFunctionWithName:@"rcre_flash_attn_f32"];
             if (afn) g_flash_attn_pso = [g_mtl_device newComputePipelineStateWithFunction:afn error:&err];
+        }
+
+        NSString* h6src = [NSString stringWithUTF8String:g_metal_h6_src];
+        NSError* h6err = nil;
+        id<MTLLibrary> h6lib = [g_mtl_device newLibraryWithSource:h6src options:nil error:&h6err];
+        if (h6lib) {
+            id<MTLFunction> f_spmv = [h6lib newFunctionWithName:@"rcre_h6_spmv_f32"];
+            id<MTLFunction> f_axpy = [h6lib newFunctionWithName:@"rcre_h6_axpy_f32"];
+            id<MTLFunction> f_dot  = [h6lib newFunctionWithName:@"rcre_h6_dot_f32"];
+            id<MTLFunction> f_phil = [h6lib newFunctionWithName:@"rcre_h6_philox4x32_fill"];
+            if (f_spmv) g_h6_spmv_f32_pso = [g_mtl_device newComputePipelineStateWithFunction:f_spmv error:&h6err];
+            if (f_axpy) g_h6_axpy_f32_pso = [g_mtl_device newComputePipelineStateWithFunction:f_axpy error:&h6err];
+            if (f_dot)  g_h6_dot_f32_pso  = [g_mtl_device newComputePipelineStateWithFunction:f_dot error:&h6err];
+            if (f_phil) g_h6_philox_pso   = [g_mtl_device newComputePipelineStateWithFunction:f_phil error:&h6err];
+        } else if (h6err) {
+            fprintf(stderr, "[RCRE Metal] H6 shader compile error: %s\n", [[h6err localizedDescription] UTF8String]);
         }
 
         if (!g_gemm_pso || !g_f32_to_f16_pso || !g_q4_0_to_f16_pso || !g_q8_0_to_f16_pso || !g_add_bias_pso) {
@@ -870,4 +982,511 @@ RCRE_NODISCARD int rcre_gpu_gemm_nn_f32(
     float alpha, const float* A, const float* B, float beta, float* C)
 {
     return metal_gemm_f32_ex(false, false, M, N, K, alpha, A, B, beta, C);
+}
+
+/* ========================================================================= */
+/* H6 Unified GPU Backend Registration ("metal")                             */
+/* ========================================================================= */
+
+typedef struct {
+    CFTypeRef queue;
+    CFTypeRef last_cmd;
+} RCRE_MetalCtxPriv;
+
+typedef struct {
+    CFTypeRef cmd;
+} RCRE_MetalEvent;
+
+typedef struct {
+    uint32_t M, N, K, lda, ldb, ldc;
+    float alpha, beta;
+} RCRE_MetalGemmParams;
+
+typedef struct {
+    uint32_t n;
+    uint32_t _pad;
+    uint64_t counter0;
+    uint64_t key;
+} RCRE_MetalPhiloxParams;
+
+static inline void metal_ctx_set_last_cmd(RCRE_MetalCtxPriv* st, id<MTLCommandBuffer> cmd) {
+    if (st->last_cmd) {
+        CFRelease(st->last_cmd);
+        st->last_cmd = NULL;
+    }
+    if (cmd) {
+        st->last_cmd = CFBridgingRetain(cmd);
+    }
+}
+
+static inline id<MTLCommandQueue> metal_ctx_queue(RCRE_GpuCtx* ctx) {
+    if (ctx && ctx->priv) {
+        return (__bridge id<MTLCommandQueue>)((RCRE_MetalCtxPriv*)ctx->priv)->queue;
+    }
+    return g_mtl_queue;
+}
+
+static int metal_be_available(void) {
+    rcre_metal_ensure_init();
+    return (g_mtl_device != nil &&
+            g_gemm_pso != nil &&
+            g_h6_spmv_f32_pso != nil &&
+            g_h6_axpy_f32_pso != nil &&
+            g_h6_dot_f32_pso != nil &&
+            g_h6_philox_pso != nil) ? 1 : 0;
+}
+
+static const char* metal_be_desc(void) {
+    return rcre_gpu_device_name();
+}
+
+static int metal_be_open_ctx(RCRE_GpuCtx* ctx) {
+    rcre_metal_ensure_init();
+    if (!g_mtl_device) return RCRE_ERR_IO;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)calloc(1, sizeof(RCRE_MetalCtxPriv));
+    if (!st) return RCRE_ERR_OUT_OF_MEMORY;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = [g_mtl_device newCommandQueue];
+        if (!q) {
+            free(st);
+            return RCRE_ERR_IO;
+        }
+        st->queue = CFBridgingRetain(q);
+        st->last_cmd = NULL;
+    }
+    ctx->priv = st;
+    return RCRE_OK;
+}
+
+static int metal_be_sync(RCRE_GpuCtx* ctx) {
+    if (!ctx || !ctx->priv) return RCRE_OK;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (st->last_cmd) {
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = (__bridge id<MTLCommandBuffer>)st->last_cmd;
+            [cmd waitUntilCompleted];
+        }
+        CFRelease(st->last_cmd);
+        st->last_cmd = NULL;
+    }
+    return RCRE_OK;
+}
+
+static void metal_be_close_ctx(RCRE_GpuCtx* ctx) {
+    if (!ctx || !ctx->priv) return;
+    (void)metal_be_sync(ctx);
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (st->last_cmd) {
+        CFRelease(st->last_cmd);
+        st->last_cmd = NULL;
+    }
+    if (st->queue) {
+        CFRelease(st->queue);
+        st->queue = NULL;
+    }
+    free(st);
+    ctx->priv = NULL;
+}
+
+static RCRE_GpuBuf* metal_be_alloc(RCRE_GpuCtx* ctx, size_t bytes) {
+    (void)ctx;
+    if (bytes == 0) return NULL;
+    rcre_metal_ensure_init();
+    if (!g_mtl_device) return NULL;
+    @autoreleasepool {
+        id<MTLBuffer> buf = [g_mtl_device newBufferWithLength:bytes
+                                                      options:MTLResourceStorageModeShared];
+        if (!buf) return NULL;
+        return (RCRE_GpuBuf*)CFBridgingRetain(buf);
+    }
+}
+
+static void metal_be_free_buf(RCRE_GpuBuf* buf) {
+    if (buf && buf->native) {
+        CFRelease(buf->native);
+        buf->native = NULL;
+    }
+}
+
+static int metal_be_h2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, const void* src, size_t bytes) {
+    if (bytes == 0 || !src) return RCRE_OK;
+    (void)metal_be_sync(ctx);
+    @autoreleasepool {
+        id<MTLBuffer> b = (__bridge id<MTLBuffer>)dst->native;
+        memcpy([b contents], src, bytes);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_d2h(RCRE_GpuCtx* ctx, void* dst, RCRE_GpuBuf* src, size_t bytes) {
+    if (bytes == 0 || !dst) return RCRE_OK;
+    (void)metal_be_sync(ctx);
+    @autoreleasepool {
+        id<MTLBuffer> b = (__bridge id<MTLBuffer>)src->native;
+        memcpy(dst, [b contents], bytes);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_d2d(RCRE_GpuCtx* ctx, RCRE_GpuBuf* dst, RCRE_GpuBuf* src, size_t bytes) {
+    if (bytes == 0) return RCRE_OK;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (!st || !st->queue) return RCRE_ERR_INVALID_ARG;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = metal_ctx_queue(ctx);
+        id<MTLBuffer> bs = (__bridge id<MTLBuffer>)src->native;
+        id<MTLBuffer> bd = (__bridge id<MTLBuffer>)dst->native;
+        id<MTLCommandBuffer> cmd = [q commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        [blit copyFromBuffer:bs sourceOffset:0 toBuffer:bd destinationOffset:0 size:bytes];
+        [blit endEncoding];
+        [cmd commit];
+        metal_ctx_set_last_cmd(st, cmd);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_gemm_f32(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
+                             float alpha, RCRE_GpuBuf* A, size_t lda,
+                             RCRE_GpuBuf* B, size_t ldb, float beta,
+                             RCRE_GpuBuf* C, size_t ldc) {
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (!st || !st->queue) return RCRE_ERR_INVALID_ARG;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = metal_ctx_queue(ctx);
+        id<MTLBuffer> bA = (__bridge id<MTLBuffer>)A->native;
+        id<MTLBuffer> bB = (__bridge id<MTLBuffer>)B->native;
+        id<MTLBuffer> bC = (__bridge id<MTLBuffer>)C->native;
+        id<MTLCommandBuffer> cmd = [q commandBuffer];
+
+        bool used_mps = false;
+        if (lda >= k && ldb >= n && ldc >= n &&
+            (m * lda * sizeof(float) <= A->bytes) &&
+            (k * ldb * sizeof(float) <= B->bytes) &&
+            (m * ldc * sizeof(float) <= C->bytes)) {
+            MPSMatrixDescriptor* dA = [MPSMatrixDescriptor matrixDescriptorWithRows:m
+                                                                            columns:k
+                                                                           rowBytes:lda * sizeof(float)
+                                                                           dataType:MPSDataTypeFloat32];
+            MPSMatrixDescriptor* dB = [MPSMatrixDescriptor matrixDescriptorWithRows:k
+                                                                            columns:n
+                                                                           rowBytes:ldb * sizeof(float)
+                                                                           dataType:MPSDataTypeFloat32];
+            MPSMatrixDescriptor* dC = [MPSMatrixDescriptor matrixDescriptorWithRows:m
+                                                                            columns:n
+                                                                           rowBytes:ldc * sizeof(float)
+                                                                           dataType:MPSDataTypeFloat32];
+            MPSMatrix* mA = dA ? [[MPSMatrix alloc] initWithBuffer:bA descriptor:dA] : nil;
+            MPSMatrix* mB = dB ? [[MPSMatrix alloc] initWithBuffer:bB descriptor:dB] : nil;
+            MPSMatrix* mC = dC ? [[MPSMatrix alloc] initWithBuffer:bC descriptor:dC] : nil;
+            MPSMatrixMultiplication* mm = (mA && mB && mC)
+                ? [[MPSMatrixMultiplication alloc] initWithDevice:g_mtl_device
+                                                    transposeLeft:NO
+                                                   transposeRight:NO
+                                                       resultRows:m
+                                                    resultColumns:n
+                                                  interiorColumns:k
+                                                            alpha:(double)alpha
+                                                             beta:(double)beta]
+                : nil;
+            if (mm) {
+                [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
+                used_mps = true;
+            }
+        }
+
+        if (!used_mps) {
+            RCRE_MetalGemmParams p = {
+                (uint32_t)m, (uint32_t)n, (uint32_t)k,
+                (uint32_t)lda, (uint32_t)ldb, (uint32_t)ldc,
+                alpha, beta
+            };
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setComputePipelineState:g_gemm_pso];
+            [enc setBuffer:bA offset:0 atIndex:0];
+            [enc setBuffer:bB offset:0 atIndex:1];
+            [enc setBuffer:bC offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            MTLSize tg = MTLSizeMake(16, 16, 1);
+            MTLSize grid = MTLSizeMake(n, m, 1);
+            [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+            [enc endEncoding];
+        }
+
+        [cmd commit];
+        metal_ctx_set_last_cmd(st, cmd);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_spmv_f32(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* rp,
+                             RCRE_GpuBuf* ci, RCRE_GpuBuf* val,
+                             RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (rows == 0) return RCRE_OK;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (!st || !st->queue) return RCRE_ERR_INVALID_ARG;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = metal_ctx_queue(ctx);
+        id<MTLCommandBuffer> cmd = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        uint32_t rcount = (uint32_t)rows;
+        [enc setComputePipelineState:g_h6_spmv_f32_pso];
+        [enc setBuffer:(__bridge id<MTLBuffer>)rp->native offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)ci->native offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)val->native offset:0 atIndex:2];
+        [enc setBuffer:(__bridge id<MTLBuffer>)x->native offset:0 atIndex:3];
+        [enc setBuffer:(__bridge id<MTLBuffer>)y->native offset:0 atIndex:4];
+        [enc setBytes:&rcount length:sizeof(rcount) atIndex:5];
+        NSUInteger tpb = (rows < 256U) ? rows : 256U;
+        [enc dispatchThreads:MTLSizeMake(rows, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tpb, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        metal_ctx_set_last_cmd(st, cmd);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_axpy_f32(RCRE_GpuCtx* ctx, size_t n, float a,
+                             RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    if (n == 0) return RCRE_OK;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (!st || !st->queue) return RCRE_ERR_INVALID_ARG;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = metal_ctx_queue(ctx);
+        id<MTLCommandBuffer> cmd = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        uint32_t nu = (uint32_t)n;
+        [enc setComputePipelineState:g_h6_axpy_f32_pso];
+        [enc setBuffer:(__bridge id<MTLBuffer>)x->native offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)y->native offset:0 atIndex:1];
+        [enc setBytes:&a length:sizeof(a) atIndex:2];
+        [enc setBytes:&nu length:sizeof(nu) atIndex:3];
+        NSUInteger tpb = (n < 256U) ? n : 256U;
+        [enc dispatchThreads:MTLSizeMake(n, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tpb, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        metal_ctx_set_last_cmd(st, cmd);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_dot_f32(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
+                            RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (!st || !st->queue) return RCRE_ERR_INVALID_ARG;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = metal_ctx_queue(ctx);
+        id<MTLCommandBuffer> cmd = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        uint32_t nu = (uint32_t)n;
+        [enc setComputePipelineState:g_h6_dot_f32_pso];
+        [enc setBuffer:(__bridge id<MTLBuffer>)x->native offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)y->native offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out->native offset:0 atIndex:2];
+        [enc setBytes:&nu length:sizeof(nu) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        metal_ctx_set_last_cmd(st, cmd);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_philox_fill(RCRE_GpuCtx* ctx, size_t n, uint64_t c0,
+                                uint64_t key, RCRE_GpuBuf* out) {
+    if (n == 0) return RCRE_OK;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    if (!st || !st->queue) return RCRE_ERR_INVALID_ARG;
+    size_t n4 = (n + 3U) / 4U;
+    @autoreleasepool {
+        id<MTLCommandQueue> q = metal_ctx_queue(ctx);
+        id<MTLCommandBuffer> cmd = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        RCRE_MetalPhiloxParams p = { (uint32_t)n, 0U, c0, key };
+        [enc setComputePipelineState:g_h6_philox_pso];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out->native offset:0 atIndex:0];
+        [enc setBytes:&p length:sizeof(p) atIndex:1];
+        NSUInteger tpb = (n4 < 256U) ? n4 : 256U;
+        [enc dispatchThreads:MTLSizeMake(n4, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tpb, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        metal_ctx_set_last_cmd(st, cmd);
+    }
+    return RCRE_OK;
+}
+
+/* F64 ops: MSL has no native IEEE-754 double, so sync and execute zero-copy
+ * directly on Apple Silicon unified-memory MTLBuffer contents. */
+static inline void* metal_buf_ptr(RCRE_GpuBuf* b) {
+    return [(__bridge id<MTLBuffer>)b->native contents];
+}
+
+static int metal_be_gemm_f64(RCRE_GpuCtx* ctx, size_t m, size_t n, size_t k,
+                             double alpha, RCRE_GpuBuf* A, size_t lda,
+                             RCRE_GpuBuf* B, size_t ldb, double beta,
+                             RCRE_GpuBuf* C, size_t ldc) {
+    (void)metal_be_sync(ctx);
+    rcre_hal_init();
+    rcre_linalg_gemm_f64(m, n, k, alpha,
+                         (const double*)metal_buf_ptr(A), lda,
+                         (const double*)metal_buf_ptr(B), ldb,
+                         beta,
+                         (double*)metal_buf_ptr(C), ldc);
+    return RCRE_OK;
+}
+
+static int metal_be_spmv_f64(RCRE_GpuCtx* ctx, size_t rows, RCRE_GpuBuf* rp,
+                             RCRE_GpuBuf* ci, RCRE_GpuBuf* val,
+                             RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    (void)metal_be_sync(ctx);
+    RCRE_CSR_F64 A = {
+        rows, rows, val->bytes / 8U,
+        (size_t*)metal_buf_ptr(rp),
+        (size_t*)metal_buf_ptr(ci),
+        (double*)metal_buf_ptr(val)
+    };
+    rcre_spmv_f64(&A, (const double*)metal_buf_ptr(x), (double*)metal_buf_ptr(y));
+    return RCRE_OK;
+}
+
+static int metal_be_axpy_f64(RCRE_GpuCtx* ctx, size_t n, double a,
+                             RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    (void)metal_be_sync(ctx);
+    rcre_linalg_axpy_f64(n, a,
+                         (const double*)metal_buf_ptr(x),
+                         (double*)metal_buf_ptr(y));
+    return RCRE_OK;
+}
+
+static int metal_be_dot_f64(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* x,
+                            RCRE_GpuBuf* y, RCRE_GpuBuf* out) {
+    (void)metal_be_sync(ctx);
+    *(double*)metal_buf_ptr(out) = rcre_linalg_dot_f64(
+        (const double*)metal_buf_ptr(x),
+        (const double*)metal_buf_ptr(y), n);
+    return RCRE_OK;
+}
+
+static int metal_be_xpby_f64(RCRE_GpuCtx* ctx, size_t n, double b,
+                             RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    (void)metal_be_sync(ctx);
+    const double* xp = (const double*)metal_buf_ptr(x);
+    double* yp = (double*)metal_buf_ptr(y);
+    for (size_t i = 0; i < n; ++i) yp[i] = xp[i] + b * yp[i];
+    return RCRE_OK;
+}
+
+static int metal_be_mul_f64(RCRE_GpuCtx* ctx, size_t n, RCRE_GpuBuf* a,
+                            RCRE_GpuBuf* x, RCRE_GpuBuf* y) {
+    (void)metal_be_sync(ctx);
+    const double* ap = (const double*)metal_buf_ptr(a);
+    const double* xp = (const double*)metal_buf_ptr(x);
+    double* yp = (double*)metal_buf_ptr(y);
+    for (size_t i = 0; i < n; ++i) yp[i] = ap[i] * xp[i];
+    return RCRE_OK;
+}
+
+static int metal_be_cg_update_xr_f64(RCRE_GpuCtx* ctx, size_t n,
+                                     RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_den,
+                                     RCRE_GpuBuf* p, RCRE_GpuBuf* w,
+                                     RCRE_GpuBuf* x, RCRE_GpuBuf* r) {
+    (void)metal_be_sync(ctx);
+    double gam = *(const double*)metal_buf_ptr(d_gam);
+    double den = *(const double*)metal_buf_ptr(d_den);
+    double alpha = (fabs(den) > 1e-300 && gam > 0.0) ? (gam / den) : 0.0;
+    const double* pp = (const double*)metal_buf_ptr(p);
+    const double* wp = (const double*)metal_buf_ptr(w);
+    double* xp = (double*)metal_buf_ptr(x);
+    double* rp = (double*)metal_buf_ptr(r);
+    for (size_t i = 0; i < n; ++i) {
+        xp[i] += alpha * pp[i];
+        rp[i] -= alpha * wp[i];
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_cg_update_p_f64(RCRE_GpuCtx* ctx, size_t n,
+                                    RCRE_GpuBuf* d_gam, RCRE_GpuBuf* d_gam_new,
+                                    RCRE_GpuBuf* z, RCRE_GpuBuf* p) {
+    (void)metal_be_sync(ctx);
+    double gam = *(const double*)metal_buf_ptr(d_gam);
+    double gam_new = *(const double*)metal_buf_ptr(d_gam_new);
+    double beta = (fabs(gam) > 1e-300) ? (gam_new / gam) : 0.0;
+    const double* zp = (const double*)metal_buf_ptr(z);
+    double* pp = (double*)metal_buf_ptr(p);
+    for (size_t i = 0; i < n; ++i) {
+        pp[i] = zp[i] + beta * pp[i];
+    }
+    return RCRE_OK;
+}
+
+static void* metal_be_event_create(RCRE_GpuCtx* ctx) {
+    (void)ctx;
+    return calloc(1, sizeof(RCRE_MetalEvent));
+}
+
+static void metal_be_event_destroy(RCRE_GpuCtx* ctx, void* ev) {
+    (void)ctx;
+    if (!ev) return;
+    RCRE_MetalEvent* mev = (RCRE_MetalEvent*)ev;
+    if (mev->cmd) {
+        CFRelease(mev->cmd);
+        mev->cmd = NULL;
+    }
+    free(mev);
+}
+
+static int metal_be_event_record(RCRE_GpuCtx* ctx, void* ev) {
+    if (!ctx || !ctx->priv || !ev) return RCRE_ERR_INVALID_ARG;
+    RCRE_MetalCtxPriv* st = (RCRE_MetalCtxPriv*)ctx->priv;
+    RCRE_MetalEvent* mev = (RCRE_MetalEvent*)ev;
+    if (mev->cmd) {
+        CFRelease(mev->cmd);
+        mev->cmd = NULL;
+    }
+    if (st->last_cmd) {
+        mev->cmd = CFRetain(st->last_cmd);
+    }
+    return RCRE_OK;
+}
+
+static int metal_be_event_wait(RCRE_GpuCtx* ctx, void* ev) {
+    (void)ctx;
+    if (!ev) return RCRE_OK;
+    RCRE_MetalEvent* mev = (RCRE_MetalEvent*)ev;
+    if (mev->cmd) {
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = (__bridge id<MTLCommandBuffer>)mev->cmd;
+            [cmd waitUntilCompleted];
+        }
+        CFRelease(mev->cmd);
+        mev->cmd = NULL;
+    }
+    return RCRE_OK;
+}
+
+static RCRE_GpuBackend g_metal_be = {
+    "metal", metal_be_available, metal_be_desc,
+    metal_be_alloc, metal_be_free_buf,
+    metal_be_h2d, metal_be_d2h, metal_be_sync,
+    metal_be_gemm_f32, metal_be_gemm_f64,
+    metal_be_spmv_f32, metal_be_spmv_f64,
+    metal_be_axpy_f32, metal_be_axpy_f64,
+    metal_be_dot_f32, metal_be_dot_f64,
+    metal_be_philox_fill,
+    metal_be_open_ctx, metal_be_close_ctx,
+    metal_be_h2d, metal_be_d2h, metal_be_d2d,
+    metal_be_xpby_f64, metal_be_mul_f64,
+    metal_be_cg_update_xr_f64, metal_be_cg_update_p_f64,
+    metal_be_event_create, metal_be_event_destroy,
+    metal_be_event_record, metal_be_event_wait
+};
+
+__attribute__((constructor))
+static void rcre_gpu_metal_register(void) {
+    rcre_gpu_register_backend("metal", &g_metal_be);
 }

@@ -680,21 +680,61 @@ static void test_async_batch_and_device_cg(const char* be_name) {
     rcre_gpu_close(ctx);
 }
 
-int main(void) {
-    test_suite_begin("RCRE GPU Bridge (H6, 2.3.0 + Async Batch)");
-    test_buffers("cpu");
-    test_ops_cpu_backend();
-    test_host_convenience_reuse("cpu");
-    test_async_batch_and_device_cg("cpu");
+static void test_auto_open_backend(void) {
+    const char* expect = "cpu";
     if (rcre_gpu_backend_available("cuda")) {
-        test_buffers("cuda");
-        test_ops_device("cuda");
-        test_host_convenience_reuse("cuda");
-        test_cg_poisson_device("cuda");
-        test_async_batch_and_device_cg("cuda");
-    } else {
-        printf("  [cuda] not available in this build — precision/CG gates SKIP\n");
+        expect = "cuda";
+    } else if (rcre_gpu_backend_available("metal")) {
+        expect = "metal";
     }
-    test_error_inputs();
+    RCRE_GpuCtx* ctx = rcre_gpu_open();
+    ASSERT_NOT_NULL(ctx);
+    if (!ctx) return;
+    printf("    [auto] rcre_gpu_open() -> %s (%s)\n",
+           rcre_gpu_backend_name(ctx), rcre_gpu_device_desc(ctx));
+    ASSERT_STR_EQ(expect, rcre_gpu_backend_name(ctx));
+    rcre_gpu_close(ctx);
+}
+
+static void run_cpu_buffers(void)       { test_buffers("cpu"); }
+static void run_cpu_host_reuse(void)    { test_host_convenience_reuse("cpu"); }
+static void run_cpu_async_batch(void)   { test_async_batch_and_device_cg("cpu"); }
+static void run_metal_buffers(void)     { test_buffers("metal"); }
+static void run_metal_ops(void)         { test_ops_device("metal"); }
+static void run_metal_host_reuse(void)  { test_host_convenience_reuse("metal"); }
+static void run_metal_cg_poisson(void)  { test_cg_poisson_device("metal"); }
+static void run_metal_async_batch(void) { test_async_batch_and_device_cg("metal"); }
+static void run_cuda_buffers(void)      { test_buffers("cuda"); }
+static void run_cuda_ops(void)          { test_ops_device("cuda"); }
+static void run_cuda_host_reuse(void)   { test_host_convenience_reuse("cuda"); }
+static void run_cuda_cg_poisson(void)   { test_cg_poisson_device("cuda"); }
+static void run_cuda_async_batch(void)  { test_async_batch_and_device_cg("cuda"); }
+
+int main(void) {
+    test_suite_begin("RCRE GPU Bridge (H6, 2.3.0 + Async Batch + Metal)");
+    TEST_RUN(test_auto_open_backend);
+    TEST_RUN(run_cpu_buffers);
+    TEST_RUN(test_ops_cpu_backend);
+    TEST_RUN(run_cpu_host_reuse);
+    TEST_RUN(run_cpu_async_batch);
+    if (rcre_gpu_backend_available("metal")) {
+        TEST_RUN(run_metal_buffers);
+        TEST_RUN(run_metal_ops);
+        TEST_RUN(run_metal_host_reuse);
+        TEST_RUN(run_metal_cg_poisson);
+        TEST_RUN(run_metal_async_batch);
+    } else {
+        printf("  [metal] not available in this build — Metal gates SKIP\n");
+    }
+    if (rcre_gpu_backend_available("cuda")) {
+        TEST_RUN(run_cuda_buffers);
+        TEST_RUN(run_cuda_ops);
+        TEST_RUN(run_cuda_host_reuse);
+        TEST_RUN(run_cuda_cg_poisson);
+        TEST_RUN(run_cuda_async_batch);
+    } else {
+        printf("  [cuda] not available in this build — CUDA gates SKIP\n");
+    }
+    TEST_RUN(test_error_inputs);
     return test_suite_report();
 }

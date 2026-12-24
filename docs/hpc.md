@@ -878,6 +878,20 @@ beats both CPU Jacobi (`1.30×`) and CPU ILU(0) (`4.035 ms` vs
 959/959 assertions on RTX 5060 Ti with zero warnings (CUDA 13.3 +
 GCC 15.2.0), matching CPU batched Jacobi-PCG residual (`6.456e-11`).
 
+**Apple Metal Backend (`src/extras/gpu_metal.m`):** Registered into
+the same `RCRE_GpuBackend` vtable as `"metal"` (`rcre_gpu_open()`
+selects `cuda -> metal -> cpu`). `gemm_f32` dispatches through
+`MPSMatrixMultiplication` (with MSL `rcre_sgemm` fallback), while
+`spmv_f32`, `axpy_f32`, `dot_f32` (deterministic single-threadgroup
+tree reduction), and `philox_fill` (exact 10-round Philox-4x32-10,
+bit-identical to CPU) run as native Metal compute shaders over
+unified-memory `MTLBuffer`s with ARC-safe `CFBridgingRetain`/`CFRelease`
+lifecycle and command-buffer event waits. Because Metal MSL lacks
+native IEEE-754 `double`, F64 ops (`gemm_f64`, `spmv_f64`, `axpy_f64`,
+`dot_f64`, `xpby_f64`, `mul_f64`, `cg_update_*`) synchronize the queue
+and execute zero-copy directly on unified-memory `[MTLBuffer contents]`
+pointers via the core F64 HAL/CPU routines.
+
 #### 9.4.2 KV-Cache SIMD/F16/Q8 & Batched Prefill (`bench_kv_cache`, L=4, H=8, C=512, max_T=512)
 
 | Host / Backend | DType | KV Size | Seq Prefill (128 tok) | Batched Prefill (128 tok) | Speedup | Decode (128 tok) |

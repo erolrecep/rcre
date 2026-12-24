@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Language-ISO_C23-00599C?logo=c&style=flat" alt="C23 Standard">
   <img src="https://img.shields.io/badge/Sanitizers-ASan_%7C_UBSan_%7C_LSan_Clean-success?style=flat" alt="Sanitizers Clean">
   <img src="https://img.shields.io/badge/OpenCV_Parity-0_LSB-brightgreen?logo=opencv&logoColor=white&style=flat" alt="OpenCV Parity">
-  <img src="https://img.shields.io/badge/Single_Header-34k_lines-blue?style=flat" alt="Single Header Amalgamation">
+  <img src="https://img.shields.io/badge/Single_Header-65.1k_lines-blue?style=flat" alt="Single Header Amalgamation">
   <img src="https://img.shields.io/badge/Loop_Allocs-0-orange?style=flat" alt="Zero Heap Allocations">
   <a href="https://github.com/erolrecep/rcre-book"><img src="https://img.shields.io/badge/Textbook-rcre--book-red?logo=gitbook&style=flat" alt="Official Textbook"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL_3.0_%2F_Commercial-blue?style=flat" alt="AGPL-3.0 / Commercial License"></a>
@@ -47,7 +47,7 @@
 * **High-Performance Scientific Data I/O (`rcre_io.h`)**: Zero-copy virtual memory mapping (`mmap` + `madvise` + `F_NOCACHE` + Win32 `MapViewOfFile`), 64-byte SIMD-aligned 8D **NumPy (`.npy` v1/v2)** and **Hugging Face (`.safetensors`)** containers, **2.61+ GB/s** multi-threaded SIMD CSV ingestion (with RFC-4180 quoted field support) and Clinger/Eisel–Lemire 0-ULP float32 parsing, **50.81 GB/s** ARM NEON byte-unshuffling with `"RCRZ"` LZ4-class lossless block compression, async `pthread` ping-pong `.npy` streaming, and zero-copy **DLPack v1.0** & **Apache Arrow C Data Interface** bridges. See [**io_benchmark.md**](io_benchmark.md) and [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md).
 * **Modern LLM Inference & LoRA Training (`rcre_llm.h`, `rcre_transformer.h`)**: LLaMA-style decoder (RMSNorm, RoPE, SwiGLU, Grouped-Query Attention, tiled online-softmax Flash-Attention), SIMD **`F32`/`F16`/`Q8` KV-cache (`rcre_kv_cache_create_ex`, `2.0×`/`3.8×` smaller)** and BLIS-GEMM **batched prefill (`rcre_gpt_forward_tokens`, `14.2×` on M5 Max, `16.7×` on Threadripper AVX2)**, `Q8_0`/`Q4_0` block quantization with NEON/SIMD dot kernels, zero-copy **GGUF v2/v3** reader/writer, hash-indexed `RCRE_ByteBPE`, thread-safe sampler (top-k/top-p/min-p/rep-penalty), LoRA fine-tuning, BF16 gradient-checkpointed training, sharded binary token streaming, plus local interactive CLI & OpenAI-compatible HTTP server (`bin/rcre_chat --serve`).
 * **Zero-Dependency Image Codecs, ORB Features, Minimal ONNX & Optional Metal/WebGPU (`rcre_codec.h`, `rcre_gpu.h`)**: Built-in PNG (DEFLATE/zlib), baseline JPEG, BMP, and PPM codecs; FAST-9 + rotated 256-bit BRIEF (`RCRE_ORBKeypoint`) feature matching; zero-dependency ONNX Protobuf subset graph runner; Random Forest, L1 Sparse Linear, Lion, Adafactor; optional macOS Metal compute offload, WebGPU bridge, freestanding no-malloc profile (`-DRCRE_FREESTANDING`), CMake/Homebrew/vcpkg packaging, and Python/Rust/Go/Zig/Julia bindings.
-* **Drop-in Single-Header Release**: Amalgamated into a single portable header file [`dist/rcre.h`](dist/rcre.h) (**1,964.9 KB**, **52,666 lines**).
+* **Drop-in Single-Header Release**: Amalgamated into a single portable header file [`dist/rcre.h`](dist/rcre.h) (**2,452.8 KB**, **65,060 lines**).
 * **Native Hardware Profiling & Telemetry (`rcre_prof`)**: Microsecond-accurate cycle tracing (< 7 ns overhead per scope) on ARM64 (`cntvct_el0`) and x86 (`rdtsc`), tracking dual-layer RAM (Arena watermarks vs OS RSS), CPU time, engine storage I/O, and zero-dependency Chrome Tracing/Perfetto JSON and standalone HTML exports. See [**rcre_profiling.md**](rcre_profiling.md).
 * **Interactive Educational Visualizers**: Three.js 3D tensor stride visualizers, cache hierarchy simulators, and live in-browser webcam playgrounds in [`web/`](web/).
 * **RCRE-Magick Image Engine, CLI & Browser Studio ([`rcre-magick-guideline.md`](rcre-magick-guideline.md))**: Zero-dependency ISO C23 GraphicsMagick-class image processor (`projects/rcre-magick/`) featuring RGBA-in-register NEON/AVX2/WASM SIMD128 kernels, all 16 GM-exact continuous resamplers (51.5–99.99 dB PSNR), true separable H→V Gaussian blur, fused strip-streaming DAG execution (`rm_pipeline.c` delegating directly to core `src/cv/strip_pipeline.c`, **6.33 MB** per-worker scratch vs **253.12 MB** eager peak on 4K), `e-means` palette quantization, EXIF, ISO QR codes, Sixel/Kitty terminal preview, opt-in `libpng`/`libjpeg`/`libtiff`/`libwebp` delegates, and a **55.3 KB gzip** WebAssembly SIMD128 studio.
@@ -157,7 +157,7 @@ The complete inventory of algorithms implemented across RCRE's core ISO C23 libr
 ```
 apps/rcre/
 ├── dist/
-│   └── rcre.h                  # Amalgamated single-header C23 release (1,363.6 KB, 37,667 lines)
+│   └── rcre.h                  # Amalgamated single-header C23 release (2,452.8 KB, 65,060 lines)
 ├── project-template/           # Turnkey starter project with rcre.h, main.c, tests, Makefile & docs
 │   ├── include/rcre.h          # Single-header engine distribution
 │   ├── src/main.c              # Pedagogical starter app with 1080p SIMD pipeline

@@ -18937,6 +18937,17 @@ RCRE_NODISCARD int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst,
 #include <string.h>
 #include <time.h>
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define RCRE_CV_STRIP_SIMD_NEON 1
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#define RCRE_CV_STRIP_SIMD_WASM 1
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#define RCRE_CV_STRIP_SIMD_AVX2 1
+#endif
+
 static double cv_strip_now_ms(void) {
 #if defined(CLOCK_MONOTONIC)
     struct timespec ts;
@@ -19012,6 +19023,90 @@ static int cv_strip_build_gauss1d(float sigma, float* out_k, int max_radius) {
 static void cv_strip_blur_h(float* dst, const float* src, size_t w, size_t h,
                             size_t c, const float* k, int r, bool preserve_alpha) {
     size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+#if defined(RCRE_CV_STRIP_SIMD_NEON)
+    if (c == 4U && w >= 2U) {
+        for (size_t y = 0; y < h; ++y) {
+            const float* srow = src + y * w * 4U;
+            float* drow = dst + y * w * 4U;
+            for (size_t x = 0; x < w; ++x) {
+                float32x4_t acc = vdupq_n_f32(0.0f);
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = cv_strip_clamp_idx((int)x + dx, w);
+                    acc = vaddq_f32(acc, vmulq_f32(vld1q_f32(srow + sx * 4U),
+                                                   vdupq_n_f32(k[dx + r])));
+                }
+                if (preserve_alpha) {
+                    acc = vsetq_lane_f32(srow[x * 4U + 3U], acc, 3);
+                }
+                vst1q_f32(drow + x * 4U, acc);
+            }
+        }
+        return;
+    }
+#elif defined(RCRE_CV_STRIP_SIMD_WASM)
+    if (c == 4U && w >= 2U) {
+        for (size_t y = 0; y < h; ++y) {
+            const float* srow = src + y * w * 4U;
+            float* drow = dst + y * w * 4U;
+            for (size_t x = 0; x < w; ++x) {
+                v128_t acc = wasm_f32x4_splat(0.0f);
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = cv_strip_clamp_idx((int)x + dx, w);
+                    acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(srow + sx * 4U),
+                                                             wasm_f32x4_splat(k[dx + r])));
+                }
+                if (preserve_alpha) {
+                    acc = wasm_f32x4_replace_lane(acc, 3, srow[x * 4U + 3U]);
+                }
+                wasm_v128_store(drow + x * 4U, acc);
+            }
+        }
+        return;
+    }
+#elif defined(RCRE_CV_STRIP_SIMD_AVX2)
+    if (c == 4U && w >= 2U) {
+        for (size_t y = 0; y < h; ++y) {
+            const float* srow = src + y * w * 4U;
+            float* drow = dst + y * w * 4U;
+            size_t x = 0;
+            size_t x_hi = (w > (size_t)r) ? (w - (size_t)r) : 0U;
+            for (; x < (size_t)r && x < w; ++x) {
+                __m128 acc = _mm_setzero_ps();
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = cv_strip_clamp_idx((int)x + dx, w);
+                    acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(srow + sx * 4U),
+                                                     _mm_set1_ps(k[dx + r])));
+                }
+                _mm_storeu_ps(drow + x * 4U, acc);
+                if (preserve_alpha) drow[x * 4U + 3U] = srow[x * 4U + 3U];
+            }
+            for (; x + 1U < x_hi; x += 2U) {
+                __m256 acc = _mm256_setzero_ps();
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = (size_t)((int)x + dx);
+                    acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(srow + sx * 4U),
+                                                           _mm256_set1_ps(k[dx + r])));
+                }
+                _mm256_storeu_ps(drow + x * 4U, acc);
+                if (preserve_alpha) {
+                    drow[x * 4U + 3U] = srow[x * 4U + 3U];
+                    drow[(x + 1U) * 4U + 3U] = srow[(x + 1U) * 4U + 3U];
+                }
+            }
+            for (; x < w; ++x) {
+                __m128 acc = _mm_setzero_ps();
+                for (int dx = -r; dx <= r; ++dx) {
+                    size_t sx = cv_strip_clamp_idx((int)x + dx, w);
+                    acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(srow + sx * 4U),
+                                                     _mm_set1_ps(k[dx + r])));
+                }
+                _mm_storeu_ps(drow + x * 4U, acc);
+                if (preserve_alpha) drow[x * 4U + 3U] = srow[x * 4U + 3U];
+            }
+        }
+        return;
+    }
+#endif
     for (size_t y = 0; y < h; ++y) {
         const float* srow = src + y * w * c;
         float* drow = dst + y * w * c;
@@ -19032,6 +19127,79 @@ static void cv_strip_blur_h(float* dst, const float* src, size_t w, size_t h,
 static void cv_strip_blur_v(float* dst, const float* src, size_t w, size_t h,
                             size_t c, const float* k, int r, bool preserve_alpha) {
     size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+#if defined(RCRE_CV_STRIP_SIMD_NEON)
+    if (c == 4U) {
+        for (size_t y = 0; y < h; ++y) {
+            float* drow = dst + y * w * 4U;
+            const float* orig_row = src + y * w * 4U;
+            for (size_t x = 0; x < w; ++x) {
+                float32x4_t acc = vdupq_n_f32(0.0f);
+                for (int dy = -r; dy <= r; ++dy) {
+                    size_t sy = cv_strip_clamp_idx((int)y + dy, h);
+                    acc = vaddq_f32(acc, vmulq_f32(vld1q_f32(src + (sy * w + x) * 4U),
+                                                   vdupq_n_f32(k[dy + r])));
+                }
+                if (preserve_alpha) {
+                    acc = vsetq_lane_f32(orig_row[x * 4U + 3U], acc, 3);
+                }
+                vst1q_f32(drow + x * 4U, acc);
+            }
+        }
+        return;
+    }
+#elif defined(RCRE_CV_STRIP_SIMD_WASM)
+    if (c == 4U) {
+        for (size_t y = 0; y < h; ++y) {
+            float* drow = dst + y * w * 4U;
+            const float* orig_row = src + y * w * 4U;
+            for (size_t x = 0; x < w; ++x) {
+                v128_t acc = wasm_f32x4_splat(0.0f);
+                for (int dy = -r; dy <= r; ++dy) {
+                    size_t sy = cv_strip_clamp_idx((int)y + dy, h);
+                    acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(src + (sy * w + x) * 4U),
+                                                             wasm_f32x4_splat(k[dy + r])));
+                }
+                if (preserve_alpha) {
+                    acc = wasm_f32x4_replace_lane(acc, 3, orig_row[x * 4U + 3U]);
+                }
+                wasm_v128_store(drow + x * 4U, acc);
+            }
+        }
+        return;
+    }
+#elif defined(RCRE_CV_STRIP_SIMD_AVX2)
+    if (c == 4U) {
+        for (size_t y = 0; y < h; ++y) {
+            float* drow = dst + y * w * 4U;
+            const float* orig_row = src + y * w * 4U;
+            size_t x = 0;
+            for (; x + 1U < w; x += 2U) {
+                __m256 acc = _mm256_setzero_ps();
+                for (int dy = -r; dy <= r; ++dy) {
+                    size_t sy = cv_strip_clamp_idx((int)y + dy, h);
+                    acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(src + (sy * w + x) * 4U),
+                                                           _mm256_set1_ps(k[dy + r])));
+                }
+                _mm256_storeu_ps(drow + x * 4U, acc);
+                if (preserve_alpha) {
+                    drow[x * 4U + 3U] = orig_row[x * 4U + 3U];
+                    drow[(x + 1U) * 4U + 3U] = orig_row[(x + 1U) * 4U + 3U];
+                }
+            }
+            for (; x < w; ++x) {
+                __m128 acc = _mm_setzero_ps();
+                for (int dy = -r; dy <= r; ++dy) {
+                    size_t sy = cv_strip_clamp_idx((int)y + dy, h);
+                    acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(src + (sy * w + x) * 4U),
+                                                     _mm_set1_ps(k[dy + r])));
+                }
+                _mm_storeu_ps(drow + x * 4U, acc);
+                if (preserve_alpha) drow[x * 4U + 3U] = orig_row[x * 4U + 3U];
+            }
+        }
+        return;
+    }
+#endif
     for (size_t y = 0; y < h; ++y) {
         float* drow = dst + y * w * c;
         const float* orig_row = src + y * w * c;
@@ -19095,6 +19263,152 @@ static void cv_strip_conv3x3(float* dst, const float* src, size_t w, size_t h,
                              size_t c, const float k[9], bool clamp01,
                              bool preserve_alpha) {
     size_t alpha_ch = (preserve_alpha && c == 4U) ? 3U : c;
+#if defined(RCRE_CV_STRIP_SIMD_NEON)
+    if (c == 4U && w >= 4U) {
+        const float32x4_t zero = vdupq_n_f32(0.0f);
+        const float32x4_t one  = vdupq_n_f32(1.0f);
+        const float32x4_t k0 = vdupq_n_f32(k[0]), k1 = vdupq_n_f32(k[1]), k2 = vdupq_n_f32(k[2]);
+        const float32x4_t k3 = vdupq_n_f32(k[3]), k4 = vdupq_n_f32(k[4]), k5 = vdupq_n_f32(k[5]);
+        const float32x4_t k6 = vdupq_n_f32(k[6]), k7 = vdupq_n_f32(k[7]), k8 = vdupq_n_f32(k[8]);
+        for (size_t y = 0; y < h; ++y) {
+            const float* r0 = src + cv_strip_clamp_idx((int)y - 1, h) * w * 4U;
+            const float* r1 = src + y * w * 4U;
+            const float* r2 = src + cv_strip_clamp_idx((int)y + 1, h) * w * 4U;
+            float* drow = dst + y * w * 4U;
+
+            float32x4_t a0 = vld1q_f32(r0), b0 = a0, c0 = vld1q_f32(r0 + 4U);
+            float32x4_t a1 = vld1q_f32(r1), b1 = a1, c1 = vld1q_f32(r1 + 4U);
+            float32x4_t a2 = vld1q_f32(r2), b2 = a2, c2 = vld1q_f32(r2 + 4U);
+            for (size_t x = 0; x < w; ++x) {
+                float32x4_t acc = vmulq_f32(a0, k0);
+                acc = vaddq_f32(acc, vmulq_f32(b0, k1));
+                acc = vaddq_f32(acc, vmulq_f32(c0, k2));
+                acc = vaddq_f32(acc, vmulq_f32(a1, k3));
+                acc = vaddq_f32(acc, vmulq_f32(b1, k4));
+                acc = vaddq_f32(acc, vmulq_f32(c1, k5));
+                acc = vaddq_f32(acc, vmulq_f32(a2, k6));
+                acc = vaddq_f32(acc, vmulq_f32(b2, k7));
+                acc = vaddq_f32(acc, vmulq_f32(c2, k8));
+                if (clamp01) acc = vminq_f32(vmaxq_f32(acc, zero), one);
+                if (preserve_alpha) acc = vsetq_lane_f32(vgetq_lane_f32(b1, 3), acc, 3);
+                vst1q_f32(drow + x * 4U, acc);
+
+                a0 = b0; b0 = c0;
+                a1 = b1; b1 = c1;
+                a2 = b2; b2 = c2;
+                size_t nx = x + 2U;
+                if (nx < w) {
+                    c0 = vld1q_f32(r0 + nx * 4U);
+                    c1 = vld1q_f32(r1 + nx * 4U);
+                    c2 = vld1q_f32(r2 + nx * 4U);
+                }
+            }
+        }
+        return;
+    }
+#elif defined(RCRE_CV_STRIP_SIMD_WASM)
+    if (c == 4U && w >= 4U) {
+        const v128_t zero = wasm_f32x4_splat(0.0f);
+        const v128_t one  = wasm_f32x4_splat(1.0f);
+        const v128_t k0 = wasm_f32x4_splat(k[0]), k1 = wasm_f32x4_splat(k[1]), k2 = wasm_f32x4_splat(k[2]);
+        const v128_t k3 = wasm_f32x4_splat(k[3]), k4 = wasm_f32x4_splat(k[4]), k5 = wasm_f32x4_splat(k[5]);
+        const v128_t k6 = wasm_f32x4_splat(k[6]), k7 = wasm_f32x4_splat(k[7]), k8 = wasm_f32x4_splat(k[8]);
+        for (size_t y = 0; y < h; ++y) {
+            const float* r0 = src + cv_strip_clamp_idx((int)y - 1, h) * w * 4U;
+            const float* r1 = src + y * w * 4U;
+            const float* r2 = src + cv_strip_clamp_idx((int)y + 1, h) * w * 4U;
+            float* drow = dst + y * w * 4U;
+
+            v128_t a0 = wasm_v128_load(r0), b0 = a0, c0 = wasm_v128_load(r0 + 4U);
+            v128_t a1 = wasm_v128_load(r1), b1 = a1, c1 = wasm_v128_load(r1 + 4U);
+            v128_t a2 = wasm_v128_load(r2), b2 = a2, c2 = wasm_v128_load(r2 + 4U);
+            for (size_t x = 0; x < w; ++x) {
+                v128_t acc = wasm_f32x4_mul(a0, k0);
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(b0, k1));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(c0, k2));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(a1, k3));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(b1, k4));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(c1, k5));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(a2, k6));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(b2, k7));
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(c2, k8));
+                if (clamp01) acc = wasm_f32x4_min(wasm_f32x4_max(acc, zero), one);
+                if (preserve_alpha) acc = wasm_f32x4_replace_lane(acc, 3, wasm_f32x4_extract_lane(b1, 3));
+                wasm_v128_store(drow + x * 4U, acc);
+
+                a0 = b0; b0 = c0;
+                a1 = b1; b1 = c1;
+                a2 = b2; b2 = c2;
+                size_t nx = x + 2U;
+                if (nx < w) {
+                    c0 = wasm_v128_load(r0 + nx * 4U);
+                    c1 = wasm_v128_load(r1 + nx * 4U);
+                    c2 = wasm_v128_load(r2 + nx * 4U);
+                }
+            }
+        }
+        return;
+    }
+#elif defined(RCRE_CV_STRIP_SIMD_AVX2)
+    if (c == 4U && w >= 4U) {
+        const __m256 zero = _mm256_setzero_ps();
+        const __m256 one  = _mm256_set1_ps(1.0f);
+        const __m256 k0 = _mm256_set1_ps(k[0]), k1 = _mm256_set1_ps(k[1]), k2 = _mm256_set1_ps(k[2]);
+        const __m256 k3 = _mm256_set1_ps(k[3]), k4 = _mm256_set1_ps(k[4]), k5 = _mm256_set1_ps(k[5]);
+        const __m256 k6 = _mm256_set1_ps(k[6]), k7 = _mm256_set1_ps(k[7]), k8 = _mm256_set1_ps(k[8]);
+        for (size_t y = 0; y < h; ++y) {
+            const float* r0 = src + cv_strip_clamp_idx((int)y - 1, h) * w * 4U;
+            const float* r1 = src + y * w * 4U;
+            const float* r2 = src + cv_strip_clamp_idx((int)y + 1, h) * w * 4U;
+            float* drow = dst + y * w * 4U;
+
+            /* Left border pixel x = 0 */
+            {
+                float* dp = drow;
+                for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                    float acc = r0[ch] * k[0] + r0[ch] * k[1] + r0[4U + ch] * k[2]
+                              + r1[ch] * k[3] + r1[ch] * k[4] + r1[4U + ch] * k[5]
+                              + r2[ch] * k[6] + r2[ch] * k[7] + r2[4U + ch] * k[8];
+                    dp[ch] = clamp01 ? cv_strip_clamp01(acc) : acc;
+                }
+                if (preserve_alpha) dp[3U] = r1[3U];
+            }
+
+            size_t x = 1U;
+            for (; x + 2U < w; x += 2U) {
+                __m256 b1 = _mm256_loadu_ps(r1 + x * 4U);
+                __m256 acc = _mm256_mul_ps(_mm256_loadu_ps(r0 + (x - 1U) * 4U), k0);
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r0 + x * 4U), k1));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r0 + (x + 1U) * 4U), k2));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r1 + (x - 1U) * 4U), k3));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(b1, k4));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r1 + (x + 1U) * 4U), k5));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r2 + (x - 1U) * 4U), k6));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r2 + x * 4U), k7));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(r2 + (x + 1U) * 4U), k8));
+                if (clamp01) acc = _mm256_min_ps(_mm256_max_ps(acc, zero), one);
+                _mm256_storeu_ps(drow + x * 4U, acc);
+                if (preserve_alpha) {
+                    drow[x * 4U + 3U] = r1[x * 4U + 3U];
+                    drow[(x + 1U) * 4U + 3U] = r1[(x + 1U) * 4U + 3U];
+                }
+            }
+            for (; x < w; ++x) {
+                size_t xm1 = cv_strip_clamp_idx((int)x - 1, w);
+                size_t xp1 = cv_strip_clamp_idx((int)x + 1, w);
+                float* dp = drow + x * 4U;
+                for (size_t ch = 0; ch < alpha_ch; ++ch) {
+                    float acc = r0[xm1 * 4U + ch] * k[0] + r0[x * 4U + ch] * k[1] + r0[xp1 * 4U + ch] * k[2]
+                              + r1[xm1 * 4U + ch] * k[3] + r1[x * 4U + ch] * k[4] + r1[xp1 * 4U + ch] * k[5]
+                              + r2[xm1 * 4U + ch] * k[6] + r2[x * 4U + ch] * k[7] + r2[xp1 * 4U + ch] * k[8];
+                    dp[ch] = clamp01 ? cv_strip_clamp01(acc) : acc;
+                }
+                if (preserve_alpha) dp[3U] = r1[x * 4U + 3U];
+            }
+        }
+        return;
+    }
+#endif
     for (size_t y = 0; y < h; ++y) {
         size_t ym1 = cv_strip_clamp_idx((int)y - 1, h);
         size_t yp1 = cv_strip_clamp_idx((int)y + 1, h);

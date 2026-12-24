@@ -290,9 +290,58 @@ static void test_strip_error_handling(void) {
     rcre_arena_destroy(arena);
 }
 
+static void test_strip_rgba_simd_flags_and_narrow_width(void) {
+    /* Exercise RGBA (c=4) SIMD conv3x3 + separable Gaussian blur across both
+     * (clamp_01=false, preserve_alpha=false) and (clamp_01=true, preserve_alpha=true)
+     * and both narrow (w=3 -> scalar fallback) and wide (w=79 -> SIMD path). */
+    const size_t widths[2] = { 3U, 79U };
+    const size_t H = 41U, C = 4U;
+    const float k3[9] = { -0.25f, -0.5f, -0.25f, -0.5f, 4.0f, -0.5f, -0.25f, -0.5f, -0.25f };
+
+    for (int wi = 0; wi < 2; ++wi) {
+        size_t W = widths[wi];
+        size_t n = H * W * C;
+        RCRE_Arena* arena = rcre_arena_create(n * sizeof(float) * 8U + 1024U * 1024U);
+        ASSERT_NOT_NULL(arena);
+        size_t shape[3] = { H, W, C };
+        RCRE_Tensor src = rcre_tensor_create(shape, 3, RCRE_DTYPE_F32, RCRE_LAYOUT_HWC, arena);
+        RCRE_Tensor dst_s = rcre_tensor_create(shape, 3, RCRE_DTYPE_F32, RCRE_LAYOUT_HWC, arena);
+        RCRE_Tensor dst_e = rcre_tensor_create(shape, 3, RCRE_DTYPE_F32, RCRE_LAYOUT_HWC, arena);
+        fill_pattern_f32((float*)src.data, n, 313u + (unsigned)wi);
+
+        for (int mode = 0; mode < 2; ++mode) {
+            bool flag = (mode == 1);
+            RCRE_CV_StripPipeline pipe;
+            rcre_cv_strip_pipeline_init(&pipe);
+            pipe.strip_height = 11U;
+
+            RCRE_CV_StripStage sc = { .type = RCRE_CV_STAGE_CONVOLVE_2D };
+            memcpy(sc.p.convolve.k, k3, sizeof(k3));
+            sc.p.convolve.ksize = 3;
+            sc.p.convolve.auto_norm = false;
+            sc.p.convolve.clamp_01 = flag;
+            sc.p.convolve.preserve_alpha = flag;
+
+            RCRE_CV_StripStage sb = { .type = RCRE_CV_STAGE_GAUSSIAN_BLUR };
+            sb.p.blur.sigma = 1.1f;
+            sb.p.blur.preserve_alpha = flag;
+
+            ASSERT_INT_EQ(RCRE_OK, rcre_cv_strip_pipeline_add(&pipe, sc));
+            ASSERT_INT_EQ(RCRE_OK, rcre_cv_strip_pipeline_add(&pipe, sb));
+
+            RCRE_CV_StripStats st_s, st_e;
+            ASSERT_INT_EQ(RCRE_OK, rcre_cv_strip_pipeline_run_eager(&pipe, &src, &dst_e, arena, &st_e));
+            ASSERT_INT_EQ(RCRE_OK, rcre_cv_strip_pipeline_run(&pipe, &src, &dst_s, NULL, arena, &st_s));
+            assert_tensors_near((const float*)dst_s.data, (const float*)dst_e.data, n, 1e-5f);
+        }
+        rcre_arena_destroy(arena);
+    }
+}
+
 int main(void) {
     test_suite_begin("RCRE Core CV Bounded Strip-Streaming DAG Pipeline");
     TEST_RUN(test_strip_vs_eager_parity_rgb_rgba_gray);
+    TEST_RUN(test_strip_rgba_simd_flags_and_narrow_width);
     TEST_RUN(test_strip_custom_stage_and_arena_zero_malloc);
     TEST_RUN(test_strip_4k_memory_budget);
     TEST_RUN(test_strip_error_handling);
