@@ -141,6 +141,17 @@ In addition to modular core kernels and unit benchmarks, RCRE includes fifteen s
 
 ---
 
+## 🧠 Algorithm Catalog & Next-Phase Roadmap ([`Algorithms.md`](Algorithms.md))
+
+The complete inventory of algorithms implemented across RCRE's core ISO C23 library (`src/`) and turnkey projects (`projects/`), together with the separate roadmap of **target algorithms planned for the next phase**, is maintained in [**Algorithms.md**](Algorithms.md):
+
+- **✅ Implemented Algorithms Catalog** — 18 domains covering core systems & concurrency, BLIS SIMD linear algebra & sparse engines, direct factorizations & eigensolvers, Krylov & multigrid solvers, FFT & spectral methods, PDE & Barnes–Hut physics, numerical optimization, RNG/QMC/MCMC, streaming statistics & metrics, DataFrames & scientific I/O, safe strings & NLP, computer vision & codecs, classical ML & HNSW, autograd, Transformers/LLMs, generative diffusion & FLUX.1-schnell, MPI/CUDA/Metal offload, and project-specific algorithms (`projects/`).
+- **🎯 Target Algorithms to Implement (Next Phase)** — dedicated tracker for upcoming algorithms to be implemented and verified in the next phase of the project.
+
+📖 *See the full catalog and next-phase target list in [**Algorithms.md**](Algorithms.md).*
+
+---
+
 ## 📁 Repository Architecture
 
 ```
