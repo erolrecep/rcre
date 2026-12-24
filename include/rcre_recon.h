@@ -31,6 +31,10 @@
 #include "rcre_autograd.h"
 #include "rcre_gen.h"
 
+typedef struct RCRE_ConvAE RCRE_ConvAE;
+typedef struct RCRE_TinyUNet RCRE_TinyUNet;
+typedef struct RCRE_DiffSchedule RCRE_DiffSchedule;
+
 #ifdef __cplusplus
 extern "C" {
 #endif

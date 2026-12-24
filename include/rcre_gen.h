@@ -40,7 +40,7 @@ typedef struct {
     bool   output_sigmoid;  /* true: [0,1] sigmoid; false: [-1,1] tanh      */
 } RCRE_ConvAEConfig;
 
-typedef struct {
+typedef struct RCRE_ConvAE {
     RCRE_ConvAEConfig cfg;
     size_t feat_h;          /* height / 4                                   */
     size_t feat_w;          /* width  / 4                                   */
@@ -169,7 +169,7 @@ typedef enum : uint8_t {
     RCRE_DIFF_SCHED_COSINE = 1
 } RCRE_DiffSchedType;
 
-typedef struct {
+typedef struct RCRE_DiffSchedule {
     size_t num_steps;                /* T (e.g., 50, 100, 1000) */
     RCRE_DiffSchedType type;
     float* betas;
@@ -220,7 +220,7 @@ typedef struct {
     RCRE_Tensor* skip_b;    /* [out_ch]              or NULL if in_ch == out_ch */
 } RCRE_UNetResBlock;
 
-typedef struct {
+typedef struct RCRE_TinyUNet {
     RCRE_TinyUNetConfig cfg;
 
     /* Time embedding MLP: [time_dim -> time_dim -> time_dim] */
