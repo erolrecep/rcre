@@ -1099,7 +1099,7 @@ t2i-lora-test:
 	    -Iinclude -Isrc/core -Isrc/gen -Itests \
 	    tests/test_flux_lora.c src/gen/flux_ops.c src/gen/flux_lora.c src/gen/flux_train.c \
 	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
-	    src/core/arena.c src/core/tensor.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
+	    src/core/arena.c src/core/tensor.c src/core/linalg.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
 	    src/core/threadpool.c src/core/prof.c \
 	    src/transformer/llm.c src/transformer/gguf.c src/transformer/nn.c \
 	    src/hal/cpu_probe.c src/hal/hal_dispatch.c src/hal/kernels_scalar.c src/hal/kernels_neon.c \
@@ -1114,7 +1114,7 @@ t2i-test: t2i-lora-test
 	    -Iinclude -Isrc/core -Isrc/gen -Itests \
 	    tests/test_flux.c src/gen/flux_ops.c src/gen/flux_tokenizers.c src/gen/flux_lora.c \
 	    $(if $(filter Darwin,$(UNAME_S)),src/extras/gpu_metal.m,src/extras/gpu_stub.c) \
-	    src/core/arena.c src/core/tensor.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
+	    src/core/arena.c src/core/tensor.c src/core/linalg.c src/core/rng.c src/core/io.c src/core/str.c src/core/slice.c \
 	    src/core/threadpool.c src/core/prof.c \
 	    src/transformer/llm.c src/transformer/gguf.c src/transformer/nn.c \
 	    src/hal/cpu_probe.c src/hal/hal_dispatch.c src/hal/kernels_scalar.c src/hal/kernels_neon.c \
