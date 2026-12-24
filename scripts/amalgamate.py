@@ -167,6 +167,8 @@ C_FILES = [
     SRC_DIR / "recon" / "inpaint.c",
     SRC_DIR / "recon" / "mfsr.c",
     SRC_DIR / "recon" / "pnp.c",
+    SRC_DIR / "recon" / "dip.c",
+    SRC_DIR / "recon" / "unrolled.c",
 ]
 
 PROFILES = {

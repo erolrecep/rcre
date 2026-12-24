@@ -745,6 +745,110 @@ RCRE_NODISCARD bool rcre_recon_red(
     RCRE_ReconSolverStats* out_stats
 );
 
+/* ========================================================================= */
+/* Phase R4: Deep Image Prior (DIP) & Unrolled Proximal Networks (ISTA-Net)  */
+/* ========================================================================= */
+
+typedef struct {
+    size_t   iters;          /* Optimization steps (default 150)             */
+    size_t   base_channels;  /* TinyUNet base channels (div by 4, def 8)     */
+    float    lr;             /* AdamW learning rate (default 0.01f)          */
+    float    reg_noise_std;  /* Input perturbation jitter (default 0.03f)    */
+    float    tv_weight;      /* Optional light TV penalty (default 0.0f)     */
+    float    ema_decay;      /* Output EMA smoothing in [0, 1) (def 0.90f)   */
+    float    max_grad_norm;  /* Gradient clipping threshold (default 2.0f)   */
+    uint64_t seed;           /* Deterministic PCG64 seed                     */
+} RCRE_ReconDIPConfig;
+
+/**
+ * @brief Deep Image Prior (Ulyanov et al., 2018): zero-dataset single-image
+ *        reconstruction by optimizing an untrained RCRE_TinyUNet against
+ *        any linear forward/adjoint operator `op` on RCRE_TensorTape.
+ * Requires `op->in_h` and `op->in_w` to be divisible by 4.
+ */
+RCRE_NODISCARD bool rcre_recon_dip(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDIPConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+#define RCRE_RECON_ISTANET_MAX_STAGES 16
+#define RCRE_RECON_ISTANET_PARAMS_PER_STAGE 5
+
+typedef struct {
+    size_t channels;         /* Image channels (1 or 3)                      */
+    size_t num_stages;       /* Unrolled proximal stages K (1..16, def 4)    */
+    size_t hidden_channels;  /* Residual conv proximal width (default 8)     */
+    float  step_init;        /* Initial learnable step size rho_k (def 0.5f) */
+    bool   clamp_output;     /* Clamp final stage output to [0, 1] at infer  */
+} RCRE_ReconISTANetConfig;
+
+typedef struct {
+    RCRE_Tensor* rho;        /* [1] learnable gradient descent step size     */
+    RCRE_Tensor* conv1_w;    /* [hidden, C, 3, 3]                            */
+    RCRE_Tensor* conv1_b;    /* [hidden]                                     */
+    RCRE_Tensor* conv2_w;    /* [C, hidden, 3, 3]                            */
+    RCRE_Tensor* conv2_b;    /* [C]                                          */
+} RCRE_ReconISTAStage;
+
+typedef struct {
+    RCRE_ReconISTANetConfig cfg;
+    RCRE_ReconISTAStage*    stages; /* [num_stages] arena-allocated          */
+} RCRE_ReconISTANet;
+
+RCRE_NODISCARD RCRE_ReconISTANet* rcre_recon_istanet_create(
+    RCRE_Arena* arena,
+    RCRE_ReconISTANetConfig cfg,
+    uint64_t* rng
+);
+
+RCRE_NODISCARD size_t rcre_recon_istanet_params(
+    const RCRE_ReconISTANet* net,
+    RCRE_Tensor** out_params,
+    size_t max_params
+);
+
+/**
+ * @brief Differentiable forward pass of unrolled K-stage ISTA-Net over `op`.
+ * Records exact linear-operator gradient steps and residual conv proximal
+ * blocks onto `tape`. Returns [1, C, H, W] reconstructed tensor.
+ */
+RCRE_NODISCARD RCRE_Tensor* rcre_recon_istanet_forward(
+    const RCRE_ReconISTANet* net,
+    const RCRE_ReconOp* op,
+    RCRE_TensorTape* tape,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init
+);
+
+/** One supervised MSE training step for ISTA-Net; returns scalar MSE loss. */
+RCRE_NODISCARD float rcre_recon_istanet_train_step(
+    RCRE_ReconISTANet* net,
+    const RCRE_ReconOp* op,
+    RCRE_TensorTape* tape,
+    RCRE_Arena* scratch,
+    RCRE_TensorOptim* opt,
+    const float* y,
+    const float* x_gt,
+    const float* x_init,
+    float max_grad_norm
+);
+
+RCRE_NODISCARD bool rcre_recon_istanet_save(
+    const RCRE_ReconISTANet* net,
+    const char* filepath,
+    RCRE_Arena* scratch
+);
+
+RCRE_NODISCARD bool rcre_recon_istanet_load(
+    RCRE_ReconISTANet* net,
+    const char* filepath
+);
+
 #ifdef __cplusplus
 }
 #endif

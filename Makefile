@@ -205,7 +205,9 @@ SRCS = src/core/arena.c \
        src/recon/denoise.c \
        src/recon/inpaint.c \
        src/recon/mfsr.c \
-       src/recon/pnp.c
+       src/recon/pnp.c \
+       src/recon/dip.c \
+       src/recon/unrolled.c
 SRCS += $(ZSTD_SRC)
 # H6: GPU bridge registry + CPU reference backend (zero-dependency, always
 # linked; the cuda backend objects are opt-in via HAVE_CUDA above).

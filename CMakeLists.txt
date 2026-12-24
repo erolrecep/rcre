@@ -89,6 +89,8 @@ set(RCRE_CORE_SRCS
     src/recon/inpaint.c
     src/recon/mfsr.c
     src/recon/pnp.c
+    src/recon/dip.c
+    src/recon/unrolled.c
 )
 
 if(APPLE)
