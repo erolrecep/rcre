@@ -83,6 +83,7 @@ set(RCRE_CORE_SRCS
     src/gen/flux_dataset.c
     src/gen/flux_train.c
     src/gen/lifecycle.c
+    src/recon/recon_ops.c
 )
 
 if(APPLE)

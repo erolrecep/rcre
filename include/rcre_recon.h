@@ -1,0 +1,326 @@
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file rcre_recon.h
+ * @brief RCRE 2D & 3D Image Reconstruction Engine (ISO C23)
+ *
+ * Zero-dependency, arena-backed, deterministic image reconstruction engine
+ * spanning classical inverse problems, non-local/patch denoising & inpainting,
+ * variational/Plug-and-Play solvers, Deep Image Prior, unrolled proximal
+ * networks, and diffusion posterior sampling.
+ *
+ * Image Layout Convention:
+ *   Contiguous planar CHW float buffers (`channels * height * width`), with
+ *   channel c, row y, col x at index `(c * H + y) * W + x`.
+ *   Pixel intensities are typically in [0, 1] (`max_val = 1.0f`).
+ *
+ * Non-Negotiables:
+ *   - Zero external dependencies.
+ *   - Zero heap allocations inside iterative reconstruction loops (`RCRE_Arena`).
+ *   - Bit-identical determinism across runs and `RCRE_ThreadPool` sizes.
+ */
+
+#ifndef RCRE_RECON_H
+#define RCRE_RECON_H
+
+#include "rcre.h"
+#include "rcre_autograd.h"
+#include "rcre_gen.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ========================================================================= */
+/* Phase R0: Linear Forward/Adjoint Operator ABI, Metrics & Phantoms         */
+/* ========================================================================= */
+
+typedef enum {
+    RCRE_RECON_BOUNDARY_REFLECT  = 0, /* Symmetric reflection at borders     */
+    RCRE_RECON_BOUNDARY_ZERO     = 1, /* Zero padding outside image domain   */
+    RCRE_RECON_BOUNDARY_CIRCULAR = 2  /* Periodic wrap-around (FFT-exact)    */
+} RCRE_ReconBoundary;
+
+typedef bool (*rcre_recon_apply_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+);
+
+typedef bool (*rcre_recon_adjoint_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+);
+
+typedef bool (*rcre_recon_pinv_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+);
+
+/**
+ * @brief Unified linear forward/adjoint operator descriptor for y = A(x) + n.
+ *
+ * Any operator implementing `apply` (A) and `adjoint` (A^T) must satisfy
+ * <Ax, y> == <x, A^T y> to floating-point precision. Optional `pinv` provides
+ * the Moore-Penrose pseudoinverse A^+ (e.g., for DDNM range-nullspace updates).
+ */
+typedef struct {
+    size_t                channels;
+    size_t                in_h;
+    size_t                in_w;
+    size_t                out_h;
+    size_t                out_w;
+    size_t                in_size;   /* channels * in_h * in_w               */
+    size_t                out_size;  /* channels * out_h * out_w             */
+    const void*           ctx;
+    rcre_recon_apply_fn   apply;
+    rcre_recon_adjoint_fn adjoint;
+    rcre_recon_pinv_fn    pinv;      /* Nullable                             */
+} RCRE_ReconOp;
+
+/* --- Built-in Operator Contexts ------------------------------------------ */
+
+typedef struct {
+    size_t channels;
+    size_t height;
+    size_t width;
+} RCRE_ReconIdentityCtx;
+
+typedef struct {
+    size_t             channels;
+    size_t             height;
+    size_t             width;
+    const float*       psf;      /* [kh * kw], caller/arena owned            */
+    size_t             kh;       /* Odd kernel height >= 1                   */
+    size_t             kw;       /* Odd kernel width  >= 1                   */
+    RCRE_ReconBoundary boundary;
+} RCRE_ReconBlurCtx;
+
+typedef struct {
+    size_t       channels;
+    size_t       height;
+    size_t       width;
+    const float* mask;           /* [height * width], 1=observed, 0=missing  */
+} RCRE_ReconMaskCtx;
+
+typedef struct {
+    size_t             channels;
+    size_t             in_h;
+    size_t             in_w;
+    size_t             scale;    /* Integer decimation factor >= 1           */
+    const float*       psf;      /* Optional pre-blur PSF [kh * kw], or NULL */
+    size_t             kh;
+    size_t             kw;
+    RCRE_ReconBoundary boundary; /* Used when psf != NULL                    */
+} RCRE_ReconDownsampleCtx;
+
+/** Initialize Identity operator A = I (A^T = I, A^+ = I). */
+RCRE_NODISCARD bool rcre_recon_op_identity_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconIdentityCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width
+);
+
+/** Initialize 2D Blur / PSF Convolution operator with exact mathematical adjoint. */
+RCRE_NODISCARD bool rcre_recon_op_blur_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconBlurCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+);
+
+/** Initialize 2D Inpainting Mask operator (exact adjoint and binary pinv). */
+RCRE_NODISCARD bool rcre_recon_op_mask_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconMaskCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* mask
+);
+
+/**
+ * @brief Initialize 2D Integer Downsampling operator.
+ *
+ * When `psf == NULL`, uses exact `scale x scale` box-average decimation with
+ * exact adjoint and exact Moore-Penrose pseudoinverse (`A A^+ = I`).
+ * When `psf != NULL`, applies `psf` convolution followed by stride-`scale`
+ * subsampling (with exact adjoint).
+ */
+RCRE_NODISCARD bool rcre_recon_op_downsample_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconDownsampleCtx* ctx,
+    size_t channels,
+    size_t in_h,
+    size_t in_w,
+    size_t scale,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+);
+
+/** Convenience wrappers calling op->apply / op->adjoint / op->pinv. */
+RCRE_NODISCARD bool rcre_recon_op_apply(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+);
+
+RCRE_NODISCARD bool rcre_recon_op_adjoint(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+);
+
+RCRE_NODISCARD bool rcre_recon_op_pinv(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+);
+
+/**
+ * @brief Randomized inner-product adjointness check:
+ *        |<Ax, y> - <x, A^T y>| / max(|<Ax, y>|, 1.0).
+ * Returns negative value on error.
+ */
+RCRE_NODISCARD double rcre_recon_check_adjoint(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    uint64_t seed
+);
+
+/* --- Point Spread Function (PSF) Builders -------------------------------- */
+
+/** Normalized 2D isotropic Gaussian PSF (kh x kw, both odd, sum == 1). */
+RCRE_NODISCARD bool rcre_recon_psf_gaussian(
+    float* out_psf,
+    size_t kh,
+    size_t kw,
+    float sigma
+);
+
+/** Normalized 2D linear motion-blur PSF of given length & angle (degrees). */
+RCRE_NODISCARD bool rcre_recon_psf_motion(
+    float* out_psf,
+    size_t ksize,
+    float angle_deg
+);
+
+/** Normalized 2D out-of-focus circular disk (pillbox) PSF. */
+RCRE_NODISCARD bool rcre_recon_psf_disk(
+    float* out_psf,
+    size_t ksize,
+    float radius
+);
+
+/* --- Reconstruction Quality Metrics & Diagnostics ------------------------ */
+
+typedef struct {
+    double mse;
+    double rmse;
+    double nrmse;
+    double psnr;
+    double ssim;
+} RCRE_ReconMetrics;
+
+RCRE_NODISCARD double rcre_recon_mse_f64(const float* ref, const float* est, size_t n);
+RCRE_NODISCARD double rcre_recon_psnr_f64(const float* ref, const float* est, size_t n, float max_val);
+
+/**
+ * @brief Mean Structural Similarity Index (Wang et al., 2004).
+ * Uses an 11x11 Gaussian window (sigma=1.5) when min(H,W) >= 11, or a
+ * matched smaller odd window for tiny images, averaged across channels.
+ */
+RCRE_NODISCARD double rcre_recon_ssim_f64(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* est,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float max_val
+);
+
+RCRE_NODISCARD bool rcre_recon_evaluate(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* est,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float max_val,
+    RCRE_ReconMetrics* out_metrics
+);
+
+/** Computes ||A(x) - y||_2 / max(||y||_2, 1e-12) in F64 accumulation. */
+RCRE_NODISCARD double rcre_recon_relative_residual_f64(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* x,
+    const float* y
+);
+
+/* --- Deterministic Synthetic Phantoms & Noise Models --------------------- */
+
+/** Classic modified Shepp-Logan 2D phantom in [0, 1] (single-channel H x W). */
+RCRE_NODISCARD bool rcre_recon_phantom_shepp_logan(float* out, size_t height, size_t width);
+
+/**
+ * @brief Multi-scale geometric test image (smooth ramp, sharp circles/bars,
+ *        and fine sinusoidal stripes) in [0, 1] for C=1 or C=3.
+ */
+RCRE_NODISCARD bool rcre_recon_phantom_geometric(
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width
+);
+
+/** Adds deterministic PCG64 Gaussian noise N(0, sigma^2), optionally clamping to [0, max_val]. */
+RCRE_NODISCARD bool rcre_recon_add_gaussian_noise(
+    const float* in,
+    float* out,
+    size_t n,
+    float sigma,
+    uint64_t seed,
+    bool clamp_unit
+);
+
+/**
+ * @brief Applies deterministic PCG64 Poisson shot noise at `peak_photons`
+ *        (`out[i] = Poisson(max(in[i], 0) * peak_photons) / peak_photons`).
+ */
+RCRE_NODISCARD bool rcre_recon_add_poisson_noise(
+    const float* in,
+    float* out,
+    size_t n,
+    float peak_photons,
+    uint64_t seed,
+    bool clamp_unit
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RCRE_RECON_H */

@@ -161,6 +161,7 @@ C_FILES = [
     SRC_DIR / "gen" / "vit_dit.c",
     SRC_DIR / "gen" / "text_dit.c",
     SRC_DIR / "gen" / "lifecycle.c",
+    SRC_DIR / "recon" / "recon_ops.c",
 ]
 
 PROFILES = {
@@ -201,6 +202,7 @@ PROFILES = {
             "rcre_str.h", "rcre_autograd.h", "rcre_transformer.h", "rcre_io.h",
             "rcre_llm.h", "rcre_codec.h", "rcre_df.h", "rcre_stat.h",
             "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h", "rcre_gen.h",
+            "rcre_recon.h",
         ],
         "append_headers": [
             ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
@@ -218,6 +220,7 @@ ALL_INLINE_HEADERS = [
     "rcre_str.h", "rcre_autograd.h", "rcre_transformer.h", "rcre_io.h",
     "rcre_llm.h", "rcre_codec.h", "rcre_df.h", "rcre_stat.h",
     "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h", "rcre_gen.h",
+    "rcre_recon.h",
 ]
 
 def clean_file_content(content: str) -> str:
@@ -226,7 +229,7 @@ def clean_file_content(content: str) -> str:
     for line in content.splitlines():
         # P4: also strip PATH-QUALIFIED local includes (e.g. "../core/rcre_rng.h")
         # that previously leaked into dist/rcre.h and broke out-of-tree builds.
-        if re.match(r'^\s*#include\s*["<]((?:\.\./)?(?:core|hal|ml|transformer|extras)/)?(rcre\.h|rcre_str\.h|rcre_nlp\.h|rcre_prof\.h|rcre_autograd\.h|rcre_transformer\.h|rcre_sparse\.h|rcre_io\.h|rcre_llm\.h|rcre_codec\.h|rcre_df\.h|rcre_stat\.h|rcre_prep\.h|rcre_metric\.h|rcre_vis_ds\.h|rcre_gen\.h|transformer_internal\.h|gen_diff_sample_int\.h|rcre_rng\.h|hal_internal\.h|gemm_presets\.h|gemm_blis\.h|ml_internal\.h|e_means_internal\.h|rcre_gpu\.h|rcre_mpi\.h|rng_pcg_table\.h|rng_sobol_table\.h)[">]', line):
+        if re.match(r'^\s*#include\s*["<]((?:\.\./)?(?:core|hal|ml|transformer|extras)/)?(rcre\.h|rcre_str\.h|rcre_nlp\.h|rcre_prof\.h|rcre_autograd\.h|rcre_transformer\.h|rcre_sparse\.h|rcre_io\.h|rcre_llm\.h|rcre_codec\.h|rcre_df\.h|rcre_stat\.h|rcre_prep\.h|rcre_metric\.h|rcre_vis_ds\.h|rcre_gen\.h|rcre_recon\.h|transformer_internal\.h|gen_diff_sample_int\.h|rcre_rng\.h|hal_internal\.h|gemm_presets\.h|gemm_blis\.h|ml_internal\.h|e_means_internal\.h|rcre_gpu\.h|rcre_mpi\.h|rng_pcg_table\.h|rng_sobol_table\.h)[">]', line):
             continue
         lines.append(line)
     return "\n".join(lines)

@@ -199,7 +199,8 @@ SRCS = src/core/arena.c \
        src/gen/flux_lora.c \
        src/gen/flux_dataset.c \
        src/gen/flux_train.c \
-       src/gen/lifecycle.c
+       src/gen/lifecycle.c \
+       src/recon/recon_ops.c
 SRCS += $(ZSTD_SRC)
 # H6: GPU bridge registry + CPU reference backend (zero-dependency, always
 # linked; the cuda backend objects are opt-in via HAVE_CUDA above).
@@ -277,7 +278,7 @@ all: $(LIB) $(DYLIB) $(AMALGAMATED_HEADER) $(EXAMPLE_BINS)
 
 dist: $(AMALGAMATED_HEADER)
 
-$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h include/rcre_transformer.h include/extras/rcre_gpu.h src/hal/gemm_presets.h src/hal/gemm_blis.h scripts/amalgamate.py
+$(AMALGAMATED_HEADER): $(SRCS) include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_gen.h include/rcre_recon.h include/rcre_transformer.h include/extras/rcre_gpu.h src/hal/gemm_presets.h src/hal/gemm_blis.h scripts/amalgamate.py
 	@mkdir -p dist
 	python3 scripts/amalgamate.py
 
@@ -873,7 +874,7 @@ test-all: audit-tests test test-sanitizers test-parity
 	@echo "=================================================================="
 
 clean:
-	rm -rf lib bin dist build src/core/*.o src/cv/*.o src/ml/*.o src/hal/*.o src/extras/*.o src/autograd/*.o src/nn/*.o src/transformer/*.o src/gen/*.o
+	rm -rf lib bin dist build src/core/*.o src/cv/*.o src/ml/*.o src/hal/*.o src/extras/*.o src/autograd/*.o src/nn/*.o src/transformer/*.o src/gen/*.o src/recon/*.o
 	@echo "🧹 Cleaned all build artifacts"
 
 docs:
