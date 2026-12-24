@@ -319,6 +319,115 @@ RCRE_NODISCARD bool rcre_recon_add_poisson_noise(
     bool clamp_unit
 );
 
+/* ========================================================================= */
+/* Phase R1: Classical Deconvolution & Non-Local Denoising (Part 1C.1)       */
+/* ========================================================================= */
+
+typedef struct {
+    size_t max_iters;       /* Default 30                                   */
+    float  tv_lambda;       /* Optional Dey-2006 TV damping (0 = pure RL)   */
+    float  eps;             /* Denominator floor (default 1e-6f)            */
+    float  clip_max;        /* > 0 clamps output to [0, clip_max]           */
+    double tol_rel_change;  /* Early stop on ||x_k - x_{k-1}||/||x_k||      */
+} RCRE_ReconRLConfig;
+
+typedef struct {
+    size_t iters_run;
+    double final_rel_change;
+    double final_rel_residual;
+} RCRE_ReconSolverStats;
+
+/**
+ * @brief Richardson-Lucy (and optional TV-damped RL) deconvolution over any
+ *        non-negative linear operator `op` (blur, downsample, etc.).
+ * `x_init` may be NULL (initializes to uniform positive mean or `y` when sizes match).
+ */
+RCRE_NODISCARD bool rcre_recon_richardson_lucy(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconRLConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t             outer_iters;     /* Alternating x/k rounds (default 12) */
+    size_t             img_iters;       /* RL steps per x update (default 5)   */
+    size_t             psf_iters;       /* RL steps per k update (default 5)   */
+    float              tv_lambda;       /* Mild TV damping on x (default 0.002)*/
+    RCRE_ReconBoundary boundary;        /* Default REFLECT                     */
+    bool               center_psf;      /* Recenter PSF center-of-mass         */
+} RCRE_ReconBlindDeconvConfig;
+
+/**
+ * @brief Alternating MAP Blind Deconvolution jointly estimating image `out_x`
+ *        and unknown PSF `out_psf` [kh * kw] (non-negative, sum == 1).
+ * `psf_init` may be NULL (starts from a mild Gaussian PSF).
+ */
+RCRE_NODISCARD bool rcre_recon_deconv_blind(
+    RCRE_Arena* scratch,
+    const float* y,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* psf_init,
+    size_t kh,
+    size_t kw,
+    float* out_x,
+    float* out_psf,
+    const RCRE_ReconBlindDeconvConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t           patch_rad;   /* Patch half-size (default 2 -> 5x5)        */
+    size_t           search_rad;  /* Search window half-size (default 7)       */
+    float            h;           /* Filter decay strength (e.g. 1.0*sigma)    */
+    float            sigma;       /* Expected noise std (bias correction)      */
+    RCRE_ThreadPool* pool;        /* Optional threadpool (bit-identical)       */
+} RCRE_ReconNLMConfig;
+
+/**
+ * @brief Integral-Image (SAT) Accelerated Non-Local Means Denoiser.
+ * Deterministic and bit-identical across serial (`pool == NULL`) and pooled runs.
+ */
+RCRE_NODISCARD bool rcre_recon_denoise_nlm(
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconNLMConfig* cfg
+);
+
+typedef struct {
+    float  sigma;          /* Noise standard deviation in same units as image  */
+    size_t patch_size;     /* 8 (default) or 4 for tiny images                 */
+    size_t search_rad;     /* Search half-window (default 10)                  */
+    size_t step;           /* Reference block stride (default 3)               */
+    size_t max_group;      /* Power of 2 in {4, 8, 16} (default 16)            */
+    float  hard_thresh;    /* 3D hard threshold multiplier (default 2.7f)      */
+} RCRE_ReconBM3DConfig;
+
+/**
+ * @brief 2-Stage BM3D / CBM3D Collaborative Filtering Denoiser (Dabov et al., 2007).
+ * Stage 1: Block matching + 2D DCT / 1D WHT collaborative hard-thresholding.
+ * Stage 2: Block matching on basic estimate + collaborative Wiener filtering.
+ * For RGB (C=3), performs luminance-chrominance (YCbCr) grouping (CBM3D).
+ */
+RCRE_NODISCARD bool rcre_recon_denoise_bm3d(
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconBM3DConfig* cfg
+);
+
 #ifdef __cplusplus
 }
 #endif

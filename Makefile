@@ -200,7 +200,9 @@ SRCS = src/core/arena.c \
        src/gen/flux_dataset.c \
        src/gen/flux_train.c \
        src/gen/lifecycle.c \
-       src/recon/recon_ops.c
+       src/recon/recon_ops.c \
+       src/recon/deconv.c \
+       src/recon/denoise.c
 SRCS += $(ZSTD_SRC)
 # H6: GPU bridge registry + CPU reference backend (zero-dependency, always
 # linked; the cuda backend objects are opt-in via HAVE_CUDA above).

@@ -162,6 +162,8 @@ C_FILES = [
     SRC_DIR / "gen" / "text_dit.c",
     SRC_DIR / "gen" / "lifecycle.c",
     SRC_DIR / "recon" / "recon_ops.c",
+    SRC_DIR / "recon" / "deconv.c",
+    SRC_DIR / "recon" / "denoise.c",
 ]
 
 PROFILES = {
