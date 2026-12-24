@@ -164,6 +164,8 @@ C_FILES = [
     SRC_DIR / "recon" / "recon_ops.c",
     SRC_DIR / "recon" / "deconv.c",
     SRC_DIR / "recon" / "denoise.c",
+    SRC_DIR / "recon" / "inpaint.c",
+    SRC_DIR / "recon" / "mfsr.c",
 ]
 
 PROFILES = {

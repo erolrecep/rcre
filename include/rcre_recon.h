@@ -428,6 +428,158 @@ RCRE_NODISCARD bool rcre_recon_denoise_bm3d(
     const RCRE_ReconBM3DConfig* cfg
 );
 
+/* ========================================================================= */
+/* Phase R2: Image Inpainting & Multi-Frame Super-Resolution (Part 1C.2)     */
+/* ========================================================================= */
+
+/**
+ * @brief Telea Fast Marching Method (FMM, 2004) inpainting.
+ * `mask[H * W]`: > 0.5f = known pixel, <= 0.5f = missing hole to inpaint.
+ * `radius`: neighborhood radius for gradient-weighted transport (default 3).
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_telea(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t radius
+);
+
+/**
+ * @brief Harmonic (order=1, Delta u = 0) or Biharmonic (order=2, Delta^2 u = 0)
+ *        PDE inpainting with Dirichlet boundary conditions from known pixels.
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_harmonic(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    int order,
+    size_t max_iters,
+    double tol
+);
+
+typedef struct {
+    size_t patch_rad;     /* Patch half-size (default 3 -> 7x7)               */
+    size_t search_rad;    /* 0 = full-image search; >0 = local search radius  */
+} RCRE_ReconCriminisiConfig;
+
+/**
+ * @brief Criminisi Exemplar-Based Inpainting (2004): prioritizes boundary
+ *        patches by confidence * isophote strength and copies best source patch.
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_criminisi(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconCriminisiConfig* cfg
+);
+
+typedef struct {
+    int32_t* off_y;       /* [H * W] matched source Y coordinate              */
+    int32_t* off_x;       /* [H * W] matched source X coordinate              */
+    float*   dist;        /* [H * W] patch SSD distance                       */
+    size_t   height;
+    size_t   width;
+} RCRE_ReconPatchMatchNNF;
+
+/**
+ * @brief Barnes et al. (2009) Randomized PatchMatch Nearest-Neighbor Field.
+ * Finds approximate nearest patches from `src` for every patch in `dst`.
+ * Optional `src_valid_mask[H * W]`: if non-NULL, only patches whose full footprint
+ * has `mask > 0.5f` are permitted as source candidates.
+ */
+RCRE_NODISCARD bool rcre_recon_patchmatch_nnf(
+    RCRE_Arena* scratch,
+    const float* dst,
+    const float* src,
+    const float* src_valid_mask,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t patch_rad,
+    size_t iters,
+    uint64_t seed,
+    RCRE_ReconPatchMatchNNF* out_nnf
+);
+
+/**
+ * @brief Iterative PatchMatch + Patch-Voting Inpainting for textured holes.
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_patchmatch(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t patch_rad,
+    size_t outer_iters,
+    size_t pm_iters,
+    uint64_t seed
+);
+
+/**
+ * @brief Estimates subpixel 2D translation (dy, dx) of `mov` relative to `ref`
+ *        such that `ref(y + dy, x + dx) ~= mov(y, x)` (matching MFSR forward warp)
+ *        via coarse-to-fine Gauss-Newton Lucas-Kanade alignment.
+ */
+RCRE_NODISCARD bool rcre_recon_estimate_shift_subpixel(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* mov,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float* out_dy,
+    float* out_dx
+);
+
+typedef struct {
+    size_t       scale;         /* Upscaling factor (e.g., 2 or 3)           */
+    size_t       max_iters;     /* IBP / MAP iterations (default 35)         */
+    float        step_size;     /* Gradient step (default 0.6f)              */
+    float        huber_lambda;  /* Huber-TV regularization weight (0 = IBP)  */
+    float        huber_delta;   /* Huber transition threshold (default 0.02) */
+    const float* psf;           /* Optional HR PSF [kh * kw]; NULL = box avg */
+    size_t       kh;
+    size_t       kw;
+    bool         estimate_shifts; /* true if shifts_y/x are NULL             */
+} RCRE_ReconMFSRConfig;
+
+/**
+ * @brief Multi-Frame Super-Resolution (MFSR) via Iterative Back-Projection
+ *        with optional Huber-TV MAP regularization.
+ * `frames`: array of `num_frames` LR images [C * lr_h * lr_w].
+ * `shifts_y`, `shifts_x`: optional LR subpixel shifts of each frame relative to
+ * frame 0 (if NULL and `cfg->estimate_shifts`, estimated automatically).
+ * `out_hr`: reconstructed HR image [C * (lr_h * scale) * (lr_w * scale)].
+ */
+RCRE_NODISCARD bool rcre_recon_mfsr(
+    RCRE_Arena* scratch,
+    const float* const* frames,
+    size_t num_frames,
+    const float* shifts_y,
+    const float* shifts_x,
+    size_t channels,
+    size_t lr_h,
+    size_t lr_w,
+    float* out_hr,
+    const RCRE_ReconMFSRConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
 #ifdef __cplusplus
 }
 #endif
