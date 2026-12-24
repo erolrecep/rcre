@@ -91,6 +91,7 @@ set(RCRE_CORE_SRCS
     src/recon/pnp.c
     src/recon/dip.c
     src/recon/unrolled.c
+    src/recon/diff_recon.c
 )
 
 if(APPLE)

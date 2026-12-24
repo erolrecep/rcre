@@ -3878,6 +3878,13 @@ RCRE_NODISCARD size_t rcre_onnx_build_mlp_protobuf(
 #endif
 
 /* ========================================================================= */
+/* 2D & 3D Image Reconstruction Engine (rcre_recon)                          */
+/* ========================================================================= */
+#ifndef RCRE_NO_RECON
+/* [rcre_recon.h omitted in --profile=cv] */
+#endif
+
+/* ========================================================================= */
 /* Data Science Terminal & ASCII Visualizations (rcre_vis_ds)                */
 /* ========================================================================= */
 #ifndef RCRE_NO_VIS_DS

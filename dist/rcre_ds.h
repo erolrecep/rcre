@@ -4578,6 +4578,13 @@ RCRE_NODISCARD int rcre_cv_stratified_kfold(
 #endif
 
 /* ========================================================================= */
+/* 2D & 3D Image Reconstruction Engine (rcre_recon)                          */
+/* ========================================================================= */
+#ifndef RCRE_NO_RECON
+/* [rcre_recon.h omitted in --profile=ds] */
+#endif
+
+/* ========================================================================= */
 /* Data Science Terminal & ASCII Visualizations (rcre_vis_ds)                */
 /* ========================================================================= */
 #ifndef RCRE_NO_VIS_DS

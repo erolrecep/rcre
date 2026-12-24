@@ -6574,6 +6574,920 @@ RCRE_NODISCARD RCRE_Tensor* rcre_spatialvae_decode(
 #endif
 
 /* ========================================================================= */
+/* 2D & 3D Image Reconstruction Engine (rcre_recon)                          */
+/* ========================================================================= */
+#ifndef RCRE_NO_RECON
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file rcre_recon.h
+ * @brief RCRE 2D & 3D Image Reconstruction Engine (ISO C23)
+ *
+ * Zero-dependency, arena-backed, deterministic image reconstruction engine
+ * spanning classical inverse problems, non-local/patch denoising & inpainting,
+ * variational/Plug-and-Play solvers, Deep Image Prior, unrolled proximal
+ * networks, and diffusion posterior sampling.
+ *
+ * Image Layout Convention:
+ *   Contiguous planar CHW float buffers (`channels * height * width`), with
+ *   channel c, row y, col x at index `(c * H + y) * W + x`.
+ *   Pixel intensities are typically in [0, 1] (`max_val = 1.0f`).
+ *
+ * Non-Negotiables:
+ *   - Zero external dependencies.
+ *   - Zero heap allocations inside iterative reconstruction loops (`RCRE_Arena`).
+ *   - Bit-identical determinism across runs and `RCRE_ThreadPool` sizes.
+ */
+
+#ifndef RCRE_RECON_H
+#define RCRE_RECON_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ========================================================================= */
+/* Phase R0: Linear Forward/Adjoint Operator ABI, Metrics & Phantoms         */
+/* ========================================================================= */
+
+typedef enum {
+    RCRE_RECON_BOUNDARY_REFLECT  = 0, /* Symmetric reflection at borders     */
+    RCRE_RECON_BOUNDARY_ZERO     = 1, /* Zero padding outside image domain   */
+    RCRE_RECON_BOUNDARY_CIRCULAR = 2  /* Periodic wrap-around (FFT-exact)    */
+} RCRE_ReconBoundary;
+
+typedef bool (*rcre_recon_apply_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+);
+
+typedef bool (*rcre_recon_adjoint_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+);
+
+typedef bool (*rcre_recon_pinv_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+);
+
+/**
+ * @brief Unified linear forward/adjoint operator descriptor for y = A(x) + n.
+ *
+ * Any operator implementing `apply` (A) and `adjoint` (A^T) must satisfy
+ * <Ax, y> == <x, A^T y> to floating-point precision. Optional `pinv` provides
+ * the Moore-Penrose pseudoinverse A^+ (e.g., for DDNM range-nullspace updates).
+ */
+typedef struct {
+    size_t                channels;
+    size_t                in_h;
+    size_t                in_w;
+    size_t                out_h;
+    size_t                out_w;
+    size_t                in_size;   /* channels * in_h * in_w               */
+    size_t                out_size;  /* channels * out_h * out_w             */
+    const void*           ctx;
+    rcre_recon_apply_fn   apply;
+    rcre_recon_adjoint_fn adjoint;
+    rcre_recon_pinv_fn    pinv;      /* Nullable                             */
+} RCRE_ReconOp;
+
+/* --- Built-in Operator Contexts ------------------------------------------ */
+
+typedef struct {
+    size_t channels;
+    size_t height;
+    size_t width;
+} RCRE_ReconIdentityCtx;
+
+typedef struct {
+    size_t             channels;
+    size_t             height;
+    size_t             width;
+    const float*       psf;      /* [kh * kw], caller/arena owned            */
+    size_t             kh;       /* Odd kernel height >= 1                   */
+    size_t             kw;       /* Odd kernel width  >= 1                   */
+    RCRE_ReconBoundary boundary;
+} RCRE_ReconBlurCtx;
+
+typedef struct {
+    size_t       channels;
+    size_t       height;
+    size_t       width;
+    const float* mask;           /* [height * width], 1=observed, 0=missing  */
+} RCRE_ReconMaskCtx;
+
+typedef struct {
+    size_t             channels;
+    size_t             in_h;
+    size_t             in_w;
+    size_t             scale;    /* Integer decimation factor >= 1           */
+    const float*       psf;      /* Optional pre-blur PSF [kh * kw], or NULL */
+    size_t             kh;
+    size_t             kw;
+    RCRE_ReconBoundary boundary; /* Used when psf != NULL                    */
+} RCRE_ReconDownsampleCtx;
+
+/** Initialize Identity operator A = I (A^T = I, A^+ = I). */
+RCRE_NODISCARD bool rcre_recon_op_identity_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconIdentityCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width
+);
+
+/** Initialize 2D Blur / PSF Convolution operator with exact mathematical adjoint. */
+RCRE_NODISCARD bool rcre_recon_op_blur_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconBlurCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+);
+
+/** Initialize 2D Inpainting Mask operator (exact adjoint and binary pinv). */
+RCRE_NODISCARD bool rcre_recon_op_mask_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconMaskCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* mask
+);
+
+/**
+ * @brief Initialize 2D Integer Downsampling operator.
+ *
+ * When `psf == NULL`, uses exact `scale x scale` box-average decimation with
+ * exact adjoint and exact Moore-Penrose pseudoinverse (`A A^+ = I`).
+ * When `psf != NULL`, applies `psf` convolution followed by stride-`scale`
+ * subsampling (with exact adjoint).
+ */
+RCRE_NODISCARD bool rcre_recon_op_downsample_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconDownsampleCtx* ctx,
+    size_t channels,
+    size_t in_h,
+    size_t in_w,
+    size_t scale,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+);
+
+/** Convenience wrappers calling op->apply / op->adjoint / op->pinv. */
+RCRE_NODISCARD bool rcre_recon_op_apply(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+);
+
+RCRE_NODISCARD bool rcre_recon_op_adjoint(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+);
+
+RCRE_NODISCARD bool rcre_recon_op_pinv(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+);
+
+/**
+ * @brief Randomized inner-product adjointness check:
+ *        |<Ax, y> - <x, A^T y>| / max(|<Ax, y>|, 1.0).
+ * Returns negative value on error.
+ */
+RCRE_NODISCARD double rcre_recon_check_adjoint(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    uint64_t seed
+);
+
+/* --- Point Spread Function (PSF) Builders -------------------------------- */
+
+/** Normalized 2D isotropic Gaussian PSF (kh x kw, both odd, sum == 1). */
+RCRE_NODISCARD bool rcre_recon_psf_gaussian(
+    float* out_psf,
+    size_t kh,
+    size_t kw,
+    float sigma
+);
+
+/** Normalized 2D linear motion-blur PSF of given length & angle (degrees). */
+RCRE_NODISCARD bool rcre_recon_psf_motion(
+    float* out_psf,
+    size_t ksize,
+    float angle_deg
+);
+
+/** Normalized 2D out-of-focus circular disk (pillbox) PSF. */
+RCRE_NODISCARD bool rcre_recon_psf_disk(
+    float* out_psf,
+    size_t ksize,
+    float radius
+);
+
+/* --- Reconstruction Quality Metrics & Diagnostics ------------------------ */
+
+typedef struct {
+    double mse;
+    double rmse;
+    double nrmse;
+    double psnr;
+    double ssim;
+} RCRE_ReconMetrics;
+
+RCRE_NODISCARD double rcre_recon_mse_f64(const float* ref, const float* est, size_t n);
+RCRE_NODISCARD double rcre_recon_psnr_f64(const float* ref, const float* est, size_t n, float max_val);
+
+/**
+ * @brief Mean Structural Similarity Index (Wang et al., 2004).
+ * Uses an 11x11 Gaussian window (sigma=1.5) when min(H,W) >= 11, or a
+ * matched smaller odd window for tiny images, averaged across channels.
+ */
+RCRE_NODISCARD double rcre_recon_ssim_f64(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* est,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float max_val
+);
+
+RCRE_NODISCARD bool rcre_recon_evaluate(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* est,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float max_val,
+    RCRE_ReconMetrics* out_metrics
+);
+
+/** Computes ||A(x) - y||_2 / max(||y||_2, 1e-12) in F64 accumulation. */
+RCRE_NODISCARD double rcre_recon_relative_residual_f64(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* x,
+    const float* y
+);
+
+/* --- Deterministic Synthetic Phantoms & Noise Models --------------------- */
+
+/** Classic modified Shepp-Logan 2D phantom in [0, 1] (single-channel H x W). */
+RCRE_NODISCARD bool rcre_recon_phantom_shepp_logan(float* out, size_t height, size_t width);
+
+/**
+ * @brief Multi-scale geometric test image (smooth ramp, sharp circles/bars,
+ *        and fine sinusoidal stripes) in [0, 1] for C=1 or C=3.
+ */
+RCRE_NODISCARD bool rcre_recon_phantom_geometric(
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width
+);
+
+/** Adds deterministic PCG64 Gaussian noise N(0, sigma^2), optionally clamping to [0, max_val]. */
+RCRE_NODISCARD bool rcre_recon_add_gaussian_noise(
+    const float* in,
+    float* out,
+    size_t n,
+    float sigma,
+    uint64_t seed,
+    bool clamp_unit
+);
+
+/**
+ * @brief Applies deterministic PCG64 Poisson shot noise at `peak_photons`
+ *        (`out[i] = Poisson(max(in[i], 0) * peak_photons) / peak_photons`).
+ */
+RCRE_NODISCARD bool rcre_recon_add_poisson_noise(
+    const float* in,
+    float* out,
+    size_t n,
+    float peak_photons,
+    uint64_t seed,
+    bool clamp_unit
+);
+
+/* ========================================================================= */
+/* Phase R1: Classical Deconvolution & Non-Local Denoising (Part 1C.1)       */
+/* ========================================================================= */
+
+typedef struct {
+    size_t max_iters;       /* Default 30                                   */
+    float  tv_lambda;       /* Optional Dey-2006 TV damping (0 = pure RL)   */
+    float  eps;             /* Denominator floor (default 1e-6f)            */
+    float  clip_max;        /* > 0 clamps output to [0, clip_max]           */
+    double tol_rel_change;  /* Early stop on ||x_k - x_{k-1}||/||x_k||      */
+} RCRE_ReconRLConfig;
+
+typedef struct {
+    size_t iters_run;
+    double final_rel_change;
+    double final_rel_residual;
+} RCRE_ReconSolverStats;
+
+/**
+ * @brief Richardson-Lucy (and optional TV-damped RL) deconvolution over any
+ *        non-negative linear operator `op` (blur, downsample, etc.).
+ * `x_init` may be NULL (initializes to uniform positive mean or `y` when sizes match).
+ */
+RCRE_NODISCARD bool rcre_recon_richardson_lucy(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconRLConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t             outer_iters;     /* Alternating x/k rounds (default 12) */
+    size_t             img_iters;       /* RL steps per x update (default 5)   */
+    size_t             psf_iters;       /* RL steps per k update (default 5)   */
+    float              tv_lambda;       /* Mild TV damping on x (default 0.002)*/
+    RCRE_ReconBoundary boundary;        /* Default REFLECT                     */
+    bool               center_psf;      /* Recenter PSF center-of-mass         */
+} RCRE_ReconBlindDeconvConfig;
+
+/**
+ * @brief Alternating MAP Blind Deconvolution jointly estimating image `out_x`
+ *        and unknown PSF `out_psf` [kh * kw] (non-negative, sum == 1).
+ * `psf_init` may be NULL (starts from a mild Gaussian PSF).
+ */
+RCRE_NODISCARD bool rcre_recon_deconv_blind(
+    RCRE_Arena* scratch,
+    const float* y,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* psf_init,
+    size_t kh,
+    size_t kw,
+    float* out_x,
+    float* out_psf,
+    const RCRE_ReconBlindDeconvConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t           patch_rad;   /* Patch half-size (default 2 -> 5x5)        */
+    size_t           search_rad;  /* Search window half-size (default 7)       */
+    float            h;           /* Filter decay strength (e.g. 1.0*sigma)    */
+    float            sigma;       /* Expected noise std (bias correction)      */
+    RCRE_ThreadPool* pool;        /* Optional threadpool (bit-identical)       */
+} RCRE_ReconNLMConfig;
+
+/**
+ * @brief Integral-Image (SAT) Accelerated Non-Local Means Denoiser.
+ * Deterministic and bit-identical across serial (`pool == NULL`) and pooled runs.
+ */
+RCRE_NODISCARD bool rcre_recon_denoise_nlm(
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconNLMConfig* cfg
+);
+
+typedef struct {
+    float  sigma;          /* Noise standard deviation in same units as image  */
+    size_t patch_size;     /* 8 (default) or 4 for tiny images                 */
+    size_t search_rad;     /* Search half-window (default 10)                  */
+    size_t step;           /* Reference block stride (default 3)               */
+    size_t max_group;      /* Power of 2 in {4, 8, 16} (default 16)            */
+    float  hard_thresh;    /* 3D hard threshold multiplier (default 2.7f)      */
+} RCRE_ReconBM3DConfig;
+
+/**
+ * @brief 2-Stage BM3D / CBM3D Collaborative Filtering Denoiser (Dabov et al., 2007).
+ * Stage 1: Block matching + 2D DCT / 1D WHT collaborative hard-thresholding.
+ * Stage 2: Block matching on basic estimate + collaborative Wiener filtering.
+ * For RGB (C=3), performs luminance-chrominance (YCbCr) grouping (CBM3D).
+ */
+RCRE_NODISCARD bool rcre_recon_denoise_bm3d(
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconBM3DConfig* cfg
+);
+
+/* ========================================================================= */
+/* Phase R2: Image Inpainting & Multi-Frame Super-Resolution (Part 1C.2)     */
+/* ========================================================================= */
+
+/**
+ * @brief Telea Fast Marching Method (FMM, 2004) inpainting.
+ * `mask[H * W]`: > 0.5f = known pixel, <= 0.5f = missing hole to inpaint.
+ * `radius`: neighborhood radius for gradient-weighted transport (default 3).
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_telea(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t radius
+);
+
+/**
+ * @brief Harmonic (order=1, Delta u = 0) or Biharmonic (order=2, Delta^2 u = 0)
+ *        PDE inpainting with Dirichlet boundary conditions from known pixels.
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_harmonic(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    int order,
+    size_t max_iters,
+    double tol
+);
+
+typedef struct {
+    size_t patch_rad;     /* Patch half-size (default 3 -> 7x7)               */
+    size_t search_rad;    /* 0 = full-image search; >0 = local search radius  */
+} RCRE_ReconCriminisiConfig;
+
+/**
+ * @brief Criminisi Exemplar-Based Inpainting (2004): prioritizes boundary
+ *        patches by confidence * isophote strength and copies best source patch.
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_criminisi(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconCriminisiConfig* cfg
+);
+
+typedef struct {
+    int32_t* off_y;       /* [H * W] matched source Y coordinate              */
+    int32_t* off_x;       /* [H * W] matched source X coordinate              */
+    float*   dist;        /* [H * W] patch SSD distance                       */
+    size_t   height;
+    size_t   width;
+} RCRE_ReconPatchMatchNNF;
+
+/**
+ * @brief Barnes et al. (2009) Randomized PatchMatch Nearest-Neighbor Field.
+ * Finds approximate nearest patches from `src` for every patch in `dst`.
+ * Optional `src_valid_mask[H * W]`: if non-NULL, only patches whose full footprint
+ * has `mask > 0.5f` are permitted as source candidates.
+ */
+RCRE_NODISCARD bool rcre_recon_patchmatch_nnf(
+    RCRE_Arena* scratch,
+    const float* dst,
+    const float* src,
+    const float* src_valid_mask,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t patch_rad,
+    size_t iters,
+    uint64_t seed,
+    RCRE_ReconPatchMatchNNF* out_nnf
+);
+
+/**
+ * @brief Iterative PatchMatch + Patch-Voting Inpainting for textured holes.
+ */
+RCRE_NODISCARD bool rcre_recon_inpaint_patchmatch(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t patch_rad,
+    size_t outer_iters,
+    size_t pm_iters,
+    uint64_t seed
+);
+
+/**
+ * @brief Estimates subpixel 2D translation (dy, dx) of `mov` relative to `ref`
+ *        such that `ref(y + dy, x + dx) ~= mov(y, x)` (matching MFSR forward warp)
+ *        via coarse-to-fine Gauss-Newton Lucas-Kanade alignment.
+ */
+RCRE_NODISCARD bool rcre_recon_estimate_shift_subpixel(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* mov,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float* out_dy,
+    float* out_dx
+);
+
+typedef struct {
+    size_t       scale;         /* Upscaling factor (e.g., 2 or 3)           */
+    size_t       max_iters;     /* IBP / MAP iterations (default 35)         */
+    float        step_size;     /* Gradient step (default 0.6f)              */
+    float        huber_lambda;  /* Huber-TV regularization weight (0 = IBP)  */
+    float        huber_delta;   /* Huber transition threshold (default 0.02) */
+    const float* psf;           /* Optional HR PSF [kh * kw]; NULL = box avg */
+    size_t       kh;
+    size_t       kw;
+    bool         estimate_shifts; /* true if shifts_y/x are NULL             */
+} RCRE_ReconMFSRConfig;
+
+/**
+ * @brief Multi-Frame Super-Resolution (MFSR) via Iterative Back-Projection
+ *        with optional Huber-TV MAP regularization.
+ * `frames`: array of `num_frames` LR images [C * lr_h * lr_w].
+ * `shifts_y`, `shifts_x`: optional LR subpixel shifts of each frame relative to
+ * frame 0 (if NULL and `cfg->estimate_shifts`, estimated automatically).
+ * `out_hr`: reconstructed HR image [C * (lr_h * scale) * (lr_w * scale)].
+ */
+RCRE_NODISCARD bool rcre_recon_mfsr(
+    RCRE_Arena* scratch,
+    const float* const* frames,
+    size_t num_frames,
+    const float* shifts_y,
+    const float* shifts_x,
+    size_t channels,
+    size_t lr_h,
+    size_t lr_w,
+    float* out_hr,
+    const RCRE_ReconMFSRConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+/* ========================================================================= */
+/* Phase R3: Variational Solvers (ADMM, PDHG) & Plug-and-Play (PnP / RED)    */
+/* ========================================================================= */
+
+/**
+ * @brief Chambolle (2004) isotropic Total Variation proximal operator:
+ *        argmin_u  0.5 * ||u - v||_2^2 + lambda * TV(u)
+ */
+RCRE_NODISCARD bool rcre_recon_prox_tv(
+    RCRE_Arena* scratch,
+    const float* v,
+    float* out_u,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float lambda,
+    size_t dual_iters
+);
+
+/** Pluggable denoiser callback ABI for Plug-and-Play (PnP) and RED solvers. */
+typedef bool (*rcre_recon_denoiser_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float sigma
+);
+
+typedef struct {
+    rcre_recon_denoiser_fn apply;
+    const void*            ctx;
+} RCRE_ReconDenoiser;
+
+/* Built-in PnP denoiser adapters */
+typedef struct {
+    size_t dual_iters;    /* Chambolle TV dual iters (default 20)             */
+} RCRE_ReconTVDenoiserCtx;
+
+typedef struct {
+    RCRE_ReconNLMConfig base;
+} RCRE_ReconNLMDenoiserCtx;
+
+typedef struct {
+    RCRE_ReconBM3DConfig base;
+} RCRE_ReconBM3DDenoiserCtx;
+
+typedef struct {
+    const RCRE_ConvAE* model;
+    RCRE_TensorTape*   tape;   /* Tape rewound cleanly on each denoiser call  */
+} RCRE_ReconConvAEDenoiserCtx;
+
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_tv(const RCRE_ReconTVDenoiserCtx* ctx);
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_nlm(const RCRE_ReconNLMDenoiserCtx* ctx);
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_bm3d(const RCRE_ReconBM3DDenoiserCtx* ctx);
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_convae(const RCRE_ReconConvAEDenoiserCtx* ctx);
+
+typedef struct {
+    size_t max_iters;       /* Outer ADMM iterations (default 25)             */
+    size_t cg_iters;        /* Inner matrix-free CG iterations (default 15)   */
+    float  rho;             /* Penalty parameter (default 0.1f)               */
+    float  sigma;           /* Denoiser strength (or TV lambda = rho*sigma)   */
+    float  clip_max;        /* > 0 clamps iterate to [0, clip_max]            */
+    double tol_rel_change;  /* Stopping tolerance on relative iterate change  */
+} RCRE_ReconPnPADMMConfig;
+
+/**
+ * @brief Plug-and-Play ADMM (Venkatakrishnan et al., 2013) over any RCRE_ReconOp.
+ * Matrix-free CG solves (A^T A + rho I)x = A^T y + rho(z - u); `denoiser` acts
+ * as the proximal prior on z = D_sigma(x + u).
+ */
+RCRE_NODISCARD bool rcre_recon_pnp_admm(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPnPADMMConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+/** Convenience TV-ADMM wrapper solving min 0.5||Ax-y||^2 + lambda*TV(x). */
+RCRE_NODISCARD bool rcre_recon_tv_admm(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    float tv_lambda,
+    float rho,
+    size_t max_iters,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t max_iters;       /* Default 80                                     */
+    float  tv_lambda;       /* Isotropic TV weight (default 0.01f)            */
+    float  tau;             /* Primal step size (default 0.25f)               */
+    float  sigma;           /* Dual step size (default 0.25f)                 */
+    float  theta;           /* Over-relaxation parameter (default 1.0f)       */
+    float  clip_max;        /* > 0 projects x onto [0, clip_max]              */
+} RCRE_ReconPDHGConfig;
+
+/**
+ * @brief Chambolle-Pock Primal-Dual Hybrid Gradient (PDHG) TV solver over
+ *        any linear operator `op` (requires no inner matrix-free CG solve).
+ */
+RCRE_NODISCARD bool rcre_recon_tv_pdhg(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPDHGConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t max_iters;       /* Default 30                                     */
+    float  step_size;       /* Gradient step tau <= 1/L (default 0.5f)        */
+    float  sigma;           /* Denoiser strength                              */
+    float  clip_max;        /* > 0 clamps output to [0, clip_max]             */
+} RCRE_ReconPnPFISTAConfig;
+
+/**
+ * @brief Plug-and-Play FISTA (Kamilov et al., 2017): Nesterov-accelerated
+ *        gradient step followed by pluggable denoiser prior.
+ */
+RCRE_NODISCARD bool rcre_recon_pnp_fista(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPnPFISTAConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t max_iters;       /* Default 30                                     */
+    float  lambda;          /* RED prior weight (default 0.05f)               */
+    float  step_size;       /* Gradient descent step (default 0.4f)           */
+    float  sigma;           /* Denoiser strength                              */
+    float  clip_max;        /* > 0 clamps output to [0, clip_max]             */
+} RCRE_ReconREDConfig;
+
+/**
+ * @brief Regularization by Denoising (RED, Romano et al., 2017):
+ *        minimizes 0.5||Ax - y||^2 + 0.5*lambda * x^T(x - D_sigma(x)).
+ */
+RCRE_NODISCARD bool rcre_recon_red(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconREDConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+/* ========================================================================= */
+/* Phase R4: Deep Image Prior (DIP) & Unrolled Proximal Networks (ISTA-Net)  */
+/* ========================================================================= */
+
+typedef struct {
+    size_t   iters;          /* Optimization steps (default 150)             */
+    size_t   base_channels;  /* TinyUNet base channels (div by 4, def 8)     */
+    float    lr;             /* AdamW learning rate (default 0.01f)          */
+    float    reg_noise_std;  /* Input perturbation jitter (default 0.03f)    */
+    float    tv_weight;      /* Optional light TV penalty (default 0.0f)     */
+    float    ema_decay;      /* Output EMA smoothing in [0, 1) (def 0.90f)   */
+    float    max_grad_norm;  /* Gradient clipping threshold (default 2.0f)   */
+    uint64_t seed;           /* Deterministic PCG64 seed                     */
+} RCRE_ReconDIPConfig;
+
+/**
+ * @brief Deep Image Prior (Ulyanov et al., 2018): zero-dataset single-image
+ *        reconstruction by optimizing an untrained RCRE_TinyUNet against
+ *        any linear forward/adjoint operator `op` on RCRE_TensorTape.
+ * Requires `op->in_h` and `op->in_w` to be divisible by 4.
+ */
+RCRE_NODISCARD bool rcre_recon_dip(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDIPConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+#define RCRE_RECON_ISTANET_MAX_STAGES 16
+#define RCRE_RECON_ISTANET_PARAMS_PER_STAGE 5
+
+typedef struct {
+    size_t channels;         /* Image channels (1 or 3)                      */
+    size_t num_stages;       /* Unrolled proximal stages K (1..16, def 4)    */
+    size_t hidden_channels;  /* Residual conv proximal width (default 8)     */
+    float  step_init;        /* Initial learnable step size rho_k (def 0.5f) */
+    bool   clamp_output;     /* Clamp final stage output to [0, 1] at infer  */
+} RCRE_ReconISTANetConfig;
+
+typedef struct {
+    RCRE_Tensor* rho;        /* [1] learnable gradient descent step size     */
+    RCRE_Tensor* conv1_w;    /* [hidden, C, 3, 3]                            */
+    RCRE_Tensor* conv1_b;    /* [hidden]                                     */
+    RCRE_Tensor* conv2_w;    /* [C, hidden, 3, 3]                            */
+    RCRE_Tensor* conv2_b;    /* [C]                                          */
+} RCRE_ReconISTAStage;
+
+typedef struct {
+    RCRE_ReconISTANetConfig cfg;
+    RCRE_ReconISTAStage*    stages; /* [num_stages] arena-allocated          */
+} RCRE_ReconISTANet;
+
+RCRE_NODISCARD RCRE_ReconISTANet* rcre_recon_istanet_create(
+    RCRE_Arena* arena,
+    RCRE_ReconISTANetConfig cfg,
+    uint64_t* rng
+);
+
+RCRE_NODISCARD size_t rcre_recon_istanet_params(
+    const RCRE_ReconISTANet* net,
+    RCRE_Tensor** out_params,
+    size_t max_params
+);
+
+/**
+ * @brief Differentiable forward pass of unrolled K-stage ISTA-Net over `op`.
+ * Records exact linear-operator gradient steps and residual conv proximal
+ * blocks onto `tape`. Returns [1, C, H, W] reconstructed tensor.
+ */
+RCRE_NODISCARD RCRE_Tensor* rcre_recon_istanet_forward(
+    const RCRE_ReconISTANet* net,
+    const RCRE_ReconOp* op,
+    RCRE_TensorTape* tape,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init
+);
+
+/** One supervised MSE training step for ISTA-Net; returns scalar MSE loss. */
+RCRE_NODISCARD float rcre_recon_istanet_train_step(
+    RCRE_ReconISTANet* net,
+    const RCRE_ReconOp* op,
+    RCRE_TensorTape* tape,
+    RCRE_Arena* scratch,
+    RCRE_TensorOptim* opt,
+    const float* y,
+    const float* x_gt,
+    const float* x_init,
+    float max_grad_norm
+);
+
+RCRE_NODISCARD bool rcre_recon_istanet_save(
+    const RCRE_ReconISTANet* net,
+    const char* filepath,
+    RCRE_Arena* scratch
+);
+
+RCRE_NODISCARD bool rcre_recon_istanet_load(
+    RCRE_ReconISTANet* net,
+    const char* filepath
+);
+
+/* ========================================================================= */
+/* Phase R5: Diffusion Posterior Sampling (DDNM & DPS, Part 1D.3)            */
+/* ========================================================================= */
+
+typedef struct {
+    size_t   ddim_steps;     /* Reverse sampling steps (default 20)          */
+    float    eta;            /* DDIM stochasticity (0.0f = deterministic)    */
+    float    sigma_y;        /* Measurement noise std (0 = exact DDNM; >0 = DDNM+) */
+    bool     model_in_neg1_1;/* true if model trained on [-1,1], false [0,1] */
+    uint64_t seed;           /* Deterministic PCG64 seed                     */
+} RCRE_ReconDDNMConfig;
+
+/**
+ * @brief Denoising Diffusion Null-Space Model (DDNM / DDNM+, Wang et al., 2023).
+ * Uses a pretrained RCRE_TinyUNet diffusion prior and enforces range-nullspace
+ * consistency x_{0|t} <- x_{0|t} + gamma_t * A^+(y - A x_{0|t}) at every
+ * reverse DDIM step. Requires `op->pinv != NULL` (e.g., mask or box downsample).
+ */
+RCRE_NODISCARD bool rcre_recon_ddnm(
+    const RCRE_ReconOp* op,
+    const RCRE_TinyUNet* model,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDDNMConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t   ddim_steps;     /* Reverse sampling steps (default 20)          */
+    float    eta;            /* DDIM stochasticity (0.0f = deterministic)    */
+    float    zeta;           /* Likelihood guidance step scale (def 0.5f)    */
+    float    grad_clip;      /* Max L2 norm of guidance gradient (def 2.0f)  */
+    bool     model_in_neg1_1;/* true if model trained on [-1,1], false [0,1] */
+    uint64_t seed;           /* Deterministic PCG64 seed                     */
+} RCRE_ReconDPSConfig;
+
+/**
+ * @brief Diffusion Posterior Sampling (DPS, Chung et al., 2023).
+ * Works with ANY linear operator `op` (including general 2D PSF blur without
+ * closed-form pseudoinverse) by backpropagating the measurement likelihood
+ * gradient d/dx_t ||y - A x_{0|t}(x_t)||_2 through RCRE_TinyUNet on RCRE_TensorTape.
+ */
+RCRE_NODISCARD bool rcre_recon_dps(
+    const RCRE_ReconOp* op,
+    const RCRE_TinyUNet* model,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDPSConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RCRE_RECON_H */
+#endif
+
+/* ========================================================================= */
 /* Data Science Terminal & ASCII Visualizations (rcre_vis_ds)                */
 /* ========================================================================= */
 #ifndef RCRE_NO_VIS_DS
@@ -58409,6 +59323,5420 @@ int rcre_gen_load_any(
 
     if (out_format && max_fmt > 0) snprintf(out_format, max_fmt, "SafeTensors/F32");
     return rcre_gen_load_safetensors(params, num_params, filepath);
+}
+
+/* --- Source: recon_ops.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file recon_ops.c
+ * @brief Phase R0: Linear Forward/Adjoint Operators, Quality Metrics & Phantoms
+ */
+
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* ========================================================================= */
+/* Internal Boundary Mapping Helpers (unique prefix: recon_ops_)             */
+/* ========================================================================= */
+
+static inline ptrdiff_t recon_ops_reflect_index(ptrdiff_t idx, ptrdiff_t n) {
+    if (n <= 1) return 0;
+    while (idx < 0 || idx >= n) {
+        if (idx < 0) idx = -idx - 1;
+        if (idx >= n) idx = 2 * n - idx - 1;
+    }
+    return idx;
+}
+
+static inline ptrdiff_t recon_ops_circular_index(ptrdiff_t idx, ptrdiff_t n) {
+    if (n <= 1) return 0;
+    ptrdiff_t m = idx % n;
+    return m < 0 ? m + n : m;
+}
+
+static inline bool recon_ops_map_coord(
+    ptrdiff_t idx,
+    ptrdiff_t n,
+    RCRE_ReconBoundary boundary,
+    size_t* out_idx
+) {
+    if (boundary == RCRE_RECON_BOUNDARY_ZERO) {
+        if (idx < 0 || idx >= n) return false;
+        *out_idx = (size_t)idx;
+        return true;
+    }
+    if (boundary == RCRE_RECON_BOUNDARY_CIRCULAR) {
+        *out_idx = (size_t)recon_ops_circular_index(idx, n);
+        return true;
+    }
+    *out_idx = (size_t)recon_ops_reflect_index(idx, n);
+    return true;
+}
+
+/* ========================================================================= */
+/* Identity Operator                                                         */
+/* ========================================================================= */
+
+static bool recon_ops_identity_apply(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+) {
+    (void)scratch;
+    if (!ctx_ptr || !x || !y) return false;
+    const RCRE_ReconIdentityCtx* ctx = (const RCRE_ReconIdentityCtx*)ctx_ptr;
+    size_t n = ctx->channels * ctx->height * ctx->width;
+    if (x != y) memcpy(y, x, n * sizeof(float));
+    return true;
+}
+
+bool rcre_recon_op_identity_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconIdentityCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width
+) {
+    if (!op || !ctx || channels == 0 || height == 0 || width == 0) return false;
+    ctx->channels = channels;
+    ctx->height = height;
+    ctx->width = width;
+    size_t n = channels * height * width;
+    op->channels = channels;
+    op->in_h = height;
+    op->in_w = width;
+    op->out_h = height;
+    op->out_w = width;
+    op->in_size = n;
+    op->out_size = n;
+    op->ctx = ctx;
+    op->apply = recon_ops_identity_apply;
+    op->adjoint = recon_ops_identity_apply;
+    op->pinv = recon_ops_identity_apply;
+    return true;
+}
+
+/* ========================================================================= */
+/* 2D Blur / PSF Convolution Operator (Exact Adjoint for all Boundary Modes) */
+/* ========================================================================= */
+
+static void recon_ops_conv2d_forward_plane(
+    const float* x,
+    float* y,
+    size_t h,
+    size_t w,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+) {
+    ptrdiff_t ry = (ptrdiff_t)(kh / 2);
+    ptrdiff_t rx = (ptrdiff_t)(kw / 2);
+    ptrdiff_t H = (ptrdiff_t)h;
+    ptrdiff_t W = (ptrdiff_t)w;
+
+    for (ptrdiff_t iy = 0; iy < H; ++iy) {
+        for (ptrdiff_t ix = 0; ix < W; ++ix) {
+            double acc = 0.0;
+            for (ptrdiff_t ky = 0; ky < (ptrdiff_t)kh; ++ky) {
+                size_t sy = 0;
+                if (!recon_ops_map_coord(iy + ky - ry, H, boundary, &sy)) continue;
+                const float* xrow = x + sy * w;
+                const float* krow = psf + (size_t)ky * kw;
+                for (ptrdiff_t kx = 0; kx < (ptrdiff_t)kw; ++kx) {
+                    size_t sx = 0;
+                    if (!recon_ops_map_coord(ix + kx - rx, W, boundary, &sx)) continue;
+                    acc += (double)xrow[sx] * (double)krow[kx];
+                }
+            }
+            y[(size_t)iy * w + (size_t)ix] = (float)acc;
+        }
+    }
+}
+
+/**
+ * Exact adjoint of recon_ops_conv2d_forward_plane:
+ * Since y[iy, ix] = sum_{ky,kx} psf[ky, kx] * x[map(iy+ky-ry), map(ix+kx-rx)],
+ * scattering r[iy, ix] * psf[ky, kx] into x_adj[map(iy+ky-ry), map(ix+kx-rx)]
+ * guarantees <Ax, r> == <x, A^T r> identically for ZERO, CIRCULAR, AND REFLECT.
+ */
+static void recon_ops_conv2d_adjoint_plane(
+    const float* r,
+    float* x_adj,
+    double* acc_buf,
+    size_t h,
+    size_t w,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+) {
+    size_t hw = h * w;
+    memset(acc_buf, 0, hw * sizeof(double));
+    ptrdiff_t ry = (ptrdiff_t)(kh / 2);
+    ptrdiff_t rx = (ptrdiff_t)(kw / 2);
+    ptrdiff_t H = (ptrdiff_t)h;
+    ptrdiff_t W = (ptrdiff_t)w;
+
+    for (ptrdiff_t iy = 0; iy < H; ++iy) {
+        const float* rrow = r + (size_t)iy * w;
+        for (ptrdiff_t ix = 0; ix < W; ++ix) {
+            double rv = (double)rrow[ix];
+            if (rv == 0.0) continue;
+            for (ptrdiff_t ky = 0; ky < (ptrdiff_t)kh; ++ky) {
+                size_t sy = 0;
+                if (!recon_ops_map_coord(iy + ky - ry, H, boundary, &sy)) continue;
+                double* arow = acc_buf + sy * w;
+                const float* krow = psf + (size_t)ky * kw;
+                for (ptrdiff_t kx = 0; kx < (ptrdiff_t)kw; ++kx) {
+                    size_t sx = 0;
+                    if (!recon_ops_map_coord(ix + kx - rx, W, boundary, &sx)) continue;
+                    arow[sx] += rv * (double)krow[kx];
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < hw; ++i) x_adj[i] = (float)acc_buf[i];
+}
+
+static bool recon_ops_blur_apply(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+) {
+    if (!ctx_ptr || !x || !y) return false;
+    const RCRE_ReconBlurCtx* ctx = (const RCRE_ReconBlurCtx*)ctx_ptr;
+    size_t hw = ctx->height * ctx->width;
+    const float* src = x;
+    RCRE_ArenaTemp tmp = {0};
+    if (x == y) {
+        if (!scratch) return false;
+        tmp = rcre_arena_temp_begin(scratch);
+        float* copy = (float*)rcre_arena_alloc(scratch, ctx->channels * hw * sizeof(float), 64);
+        if (!copy) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        memcpy(copy, x, ctx->channels * hw * sizeof(float));
+        src = copy;
+    }
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        recon_ops_conv2d_forward_plane(
+            src + c * hw, y + c * hw, ctx->height, ctx->width,
+            ctx->psf, ctx->kh, ctx->kw, ctx->boundary
+        );
+    }
+    if (x == y) rcre_arena_temp_end(tmp);
+    return true;
+}
+
+static bool recon_ops_blur_adjoint(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+) {
+    if (!ctx_ptr || !scratch || !r || !x_adj) return false;
+    const RCRE_ReconBlurCtx* ctx = (const RCRE_ReconBlurCtx*)ctx_ptr;
+    size_t hw = ctx->height * ctx->width;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    double* acc_buf = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    if (!acc_buf) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    const float* src = r;
+    if (r == x_adj) {
+        float* copy = (float*)rcre_arena_alloc(scratch, ctx->channels * hw * sizeof(float), 64);
+        if (!copy) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        memcpy(copy, r, ctx->channels * hw * sizeof(float));
+        src = copy;
+    }
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        recon_ops_conv2d_adjoint_plane(
+            src + c * hw, x_adj + c * hw, acc_buf, ctx->height, ctx->width,
+            ctx->psf, ctx->kh, ctx->kw, ctx->boundary
+        );
+    }
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+bool rcre_recon_op_blur_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconBlurCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+) {
+    if (!op || !ctx || !psf || channels == 0 || height == 0 || width == 0) return false;
+    if (kh == 0 || kw == 0 || (kh % 2) == 0 || (kw % 2) == 0) return false;
+    ctx->channels = channels;
+    ctx->height = height;
+    ctx->width = width;
+    ctx->psf = psf;
+    ctx->kh = kh;
+    ctx->kw = kw;
+    ctx->boundary = boundary;
+
+    size_t n = channels * height * width;
+    op->channels = channels;
+    op->in_h = height;
+    op->in_w = width;
+    op->out_h = height;
+    op->out_w = width;
+    op->in_size = n;
+    op->out_size = n;
+    op->ctx = ctx;
+    op->apply = recon_ops_blur_apply;
+    op->adjoint = recon_ops_blur_adjoint;
+    op->pinv = nullptr;
+    return true;
+}
+
+/* ========================================================================= */
+/* 2D Inpainting Mask Operator                                               */
+/* ========================================================================= */
+
+static bool recon_ops_mask_apply(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+) {
+    (void)scratch;
+    if (!ctx_ptr || !x || !y) return false;
+    const RCRE_ReconMaskCtx* ctx = (const RCRE_ReconMaskCtx*)ctx_ptr;
+    size_t hw = ctx->height * ctx->width;
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        const float* xc = x + c * hw;
+        float* yc = y + c * hw;
+        for (size_t i = 0; i < hw; ++i) {
+            yc[i] = xc[i] * ctx->mask[i];
+        }
+    }
+    return true;
+}
+
+static bool recon_ops_mask_pinv(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+) {
+    (void)scratch;
+    if (!ctx_ptr || !y || !x_pinv) return false;
+    const RCRE_ReconMaskCtx* ctx = (const RCRE_ReconMaskCtx*)ctx_ptr;
+    size_t hw = ctx->height * ctx->width;
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        const float* yc = y + c * hw;
+        float* xc = x_pinv + c * hw;
+        for (size_t i = 0; i < hw; ++i) {
+            float m = ctx->mask[i];
+            xc[i] = (fabsf(m) > 1e-12f) ? (yc[i] / m) : 0.0f;
+        }
+    }
+    return true;
+}
+
+bool rcre_recon_op_mask_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconMaskCtx* ctx,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* mask
+) {
+    if (!op || !ctx || !mask || channels == 0 || height == 0 || width == 0) return false;
+    ctx->channels = channels;
+    ctx->height = height;
+    ctx->width = width;
+    ctx->mask = mask;
+
+    size_t n = channels * height * width;
+    op->channels = channels;
+    op->in_h = height;
+    op->in_w = width;
+    op->out_h = height;
+    op->out_w = width;
+    op->in_size = n;
+    op->out_size = n;
+    op->ctx = ctx;
+    op->apply = recon_ops_mask_apply;
+    op->adjoint = recon_ops_mask_apply;
+    op->pinv = recon_ops_mask_pinv;
+    return true;
+}
+
+/* ========================================================================= */
+/* 2D Downsampling / Decimation Operator                                     */
+/* ========================================================================= */
+
+static bool recon_ops_downsample_apply(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+) {
+    if (!ctx_ptr || !x || !y) return false;
+    const RCRE_ReconDownsampleCtx* ctx = (const RCRE_ReconDownsampleCtx*)ctx_ptr;
+    size_t s = ctx->scale;
+    size_t oh = ctx->in_h / s;
+    size_t ow = ctx->in_w / s;
+    size_t in_hw = ctx->in_h * ctx->in_w;
+    size_t out_hw = oh * ow;
+
+    if (!ctx->psf) {
+        double inv_area = 1.0 / (double)(s * s);
+        for (size_t c = 0; c < ctx->channels; ++c) {
+            const float* xc = x + c * in_hw;
+            float* yc = y + c * out_hw;
+            for (size_t oy = 0; oy < oh; ++oy) {
+                for (size_t ox = 0; ox < ow; ++ox) {
+                    double sum = 0.0;
+                    for (size_t dy = 0; dy < s; ++dy) {
+                        const float* row = xc + (oy * s + dy) * ctx->in_w + ox * s;
+                        for (size_t dx = 0; dx < s; ++dx) sum += (double)row[dx];
+                    }
+                    yc[oy * ow + ox] = (float)(sum * inv_area);
+                }
+            }
+        }
+        return true;
+    }
+
+    if (!scratch) return false;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* blurred = (float*)rcre_arena_alloc(scratch, in_hw * sizeof(float), 64);
+    if (!blurred) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        recon_ops_conv2d_forward_plane(
+            x + c * in_hw, blurred, ctx->in_h, ctx->in_w,
+            ctx->psf, ctx->kh, ctx->kw, ctx->boundary
+        );
+        float* yc = y + c * out_hw;
+        for (size_t oy = 0; oy < oh; ++oy) {
+            for (size_t ox = 0; ox < ow; ++ox) {
+                yc[oy * ow + ox] = blurred[(oy * s) * ctx->in_w + (ox * s)];
+            }
+        }
+    }
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+static bool recon_ops_downsample_adjoint(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+) {
+    if (!ctx_ptr || !r || !x_adj) return false;
+    const RCRE_ReconDownsampleCtx* ctx = (const RCRE_ReconDownsampleCtx*)ctx_ptr;
+    size_t s = ctx->scale;
+    size_t oh = ctx->in_h / s;
+    size_t ow = ctx->in_w / s;
+    size_t in_hw = ctx->in_h * ctx->in_w;
+    size_t out_hw = oh * ow;
+
+    if (!ctx->psf) {
+        float inv_area = (float)(1.0 / (double)(s * s));
+        memset(x_adj, 0, ctx->channels * in_hw * sizeof(float));
+        for (size_t c = 0; c < ctx->channels; ++c) {
+            const float* rc = r + c * out_hw;
+            float* xc = x_adj + c * in_hw;
+            for (size_t oy = 0; oy < oh; ++oy) {
+                for (size_t ox = 0; ox < ow; ++ox) {
+                    float val = rc[oy * ow + ox] * inv_area;
+                    for (size_t dy = 0; dy < s; ++dy) {
+                        float* row = xc + (oy * s + dy) * ctx->in_w + ox * s;
+                        for (size_t dx = 0; dx < s; ++dx) row[dx] = val;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    if (!scratch) return false;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* upsampled = (float*)rcre_arena_alloc(scratch, in_hw * sizeof(float), 64);
+    double* acc_buf = (double*)rcre_arena_alloc(scratch, in_hw * sizeof(double), 64);
+    if (!upsampled || !acc_buf) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        memset(upsampled, 0, in_hw * sizeof(float));
+        const float* rc = r + c * out_hw;
+        for (size_t oy = 0; oy < oh; ++oy) {
+            for (size_t ox = 0; ox < ow; ++ox) {
+                upsampled[(oy * s) * ctx->in_w + (ox * s)] = rc[oy * ow + ox];
+            }
+        }
+        recon_ops_conv2d_adjoint_plane(
+            upsampled, x_adj + c * in_hw, acc_buf, ctx->in_h, ctx->in_w,
+            ctx->psf, ctx->kh, ctx->kw, ctx->boundary
+        );
+    }
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+static bool recon_ops_downsample_box_pinv(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+) {
+    (void)scratch;
+    if (!ctx_ptr || !y || !x_pinv) return false;
+    const RCRE_ReconDownsampleCtx* ctx = (const RCRE_ReconDownsampleCtx*)ctx_ptr;
+    size_t s = ctx->scale;
+    size_t oh = ctx->in_h / s;
+    size_t ow = ctx->in_w / s;
+    size_t in_hw = ctx->in_h * ctx->in_w;
+    size_t out_hw = oh * ow;
+
+    memset(x_pinv, 0, ctx->channels * in_hw * sizeof(float));
+    for (size_t c = 0; c < ctx->channels; ++c) {
+        const float* yc = y + c * out_hw;
+        float* xc = x_pinv + c * in_hw;
+        for (size_t oy = 0; oy < oh; ++oy) {
+            for (size_t ox = 0; ox < ow; ++ox) {
+                float val = yc[oy * ow + ox];
+                for (size_t dy = 0; dy < s; ++dy) {
+                    float* row = xc + (oy * s + dy) * ctx->in_w + ox * s;
+                    for (size_t dx = 0; dx < s; ++dx) row[dx] = val;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool rcre_recon_op_downsample_init(
+    RCRE_ReconOp* op,
+    RCRE_ReconDownsampleCtx* ctx,
+    size_t channels,
+    size_t in_h,
+    size_t in_w,
+    size_t scale,
+    const float* psf,
+    size_t kh,
+    size_t kw,
+    RCRE_ReconBoundary boundary
+) {
+    if (!op || !ctx || channels == 0 || scale == 0) return false;
+    if (in_h < scale || in_w < scale || (in_h % scale) != 0 || (in_w % scale) != 0) return false;
+    if (psf && (kh == 0 || kw == 0 || (kh % 2) == 0 || (kw % 2) == 0)) return false;
+
+    ctx->channels = channels;
+    ctx->in_h = in_h;
+    ctx->in_w = in_w;
+    ctx->scale = scale;
+    ctx->psf = psf;
+    ctx->kh = kh;
+    ctx->kw = kw;
+    ctx->boundary = boundary;
+
+    size_t oh = in_h / scale;
+    size_t ow = in_w / scale;
+    op->channels = channels;
+    op->in_h = in_h;
+    op->in_w = in_w;
+    op->out_h = oh;
+    op->out_w = ow;
+    op->in_size = channels * in_h * in_w;
+    op->out_size = channels * oh * ow;
+    op->ctx = ctx;
+    op->apply = recon_ops_downsample_apply;
+    op->adjoint = recon_ops_downsample_adjoint;
+    op->pinv = psf ? nullptr : recon_ops_downsample_box_pinv;
+    return true;
+}
+
+/* ========================================================================= */
+/* Operator Dispatch & Adjointness Check                                     */
+/* ========================================================================= */
+
+bool rcre_recon_op_apply(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* x,
+    float* y
+) {
+    if (!op || !op->apply || !x || !y) return false;
+    return op->apply(op->ctx, scratch, x, y);
+}
+
+bool rcre_recon_op_adjoint(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* r,
+    float* x_adj
+) {
+    if (!op || !op->adjoint || !r || !x_adj) return false;
+    return op->adjoint(op->ctx, scratch, r, x_adj);
+}
+
+bool rcre_recon_op_pinv(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* x_pinv
+) {
+    if (!op || !op->pinv || !y || !x_pinv) return false;
+    return op->pinv(op->ctx, scratch, y, x_pinv);
+}
+
+double rcre_recon_check_adjoint(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    uint64_t seed
+) {
+    if (!op || !scratch || !op->apply || !op->adjoint) return -1.0;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* x = (float*)rcre_arena_alloc(scratch, op->in_size * sizeof(float), 64);
+    float* y = (float*)rcre_arena_alloc(scratch, op->out_size * sizeof(float), 64);
+    float* Ax = (float*)rcre_arena_alloc(scratch, op->out_size * sizeof(float), 64);
+    float* ATy = (float*)rcre_arena_alloc(scratch, op->in_size * sizeof(float), 64);
+    if (!x || !y || !Ax || !ATy) {
+        rcre_arena_temp_end(tmp);
+        return -1.0;
+    }
+
+    RCRE_RNG rng;
+    rcre_rng_pcg_init(&rng, seed);
+    for (size_t i = 0; i < op->in_size; ++i) x[i] = (float)(2.0 * rcre_rng_pcg_next_f64(&rng) - 1.0);
+    for (size_t i = 0; i < op->out_size; ++i) y[i] = (float)(2.0 * rcre_rng_pcg_next_f64(&rng) - 1.0);
+
+    if (!rcre_recon_op_apply(op, scratch, x, Ax) ||
+        !rcre_recon_op_adjoint(op, scratch, y, ATy)) {
+        rcre_arena_temp_end(tmp);
+        return -1.0;
+    }
+
+    double lhs = 0.0;
+    double rhs = 0.0;
+    for (size_t i = 0; i < op->out_size; ++i) lhs += (double)Ax[i] * (double)y[i];
+    for (size_t i = 0; i < op->in_size; ++i) rhs += (double)x[i] * (double)ATy[i];
+
+    rcre_arena_temp_end(tmp);
+    double denom = fabs(lhs) > 1.0 ? fabs(lhs) : 1.0;
+    return fabs(lhs - rhs) / denom;
+}
+
+/* ========================================================================= */
+/* PSF Builders                                                              */
+/* ========================================================================= */
+
+bool rcre_recon_psf_gaussian(float* out_psf, size_t kh, size_t kw, float sigma) {
+    if (!out_psf || kh == 0 || kw == 0 || (kh % 2) == 0 || (kw % 2) == 0) return false;
+    if (sigma <= 0.0f) {
+        memset(out_psf, 0, kh * kw * sizeof(float));
+        out_psf[(kh / 2) * kw + (kw / 2)] = 1.0f;
+        return true;
+    }
+    double cy = 0.5 * (double)(kh - 1);
+    double cx = 0.5 * (double)(kw - 1);
+    double inv_2s2 = 1.0 / (2.0 * (double)sigma * (double)sigma);
+    double sum = 0.0;
+    for (size_t y = 0; y < kh; ++y) {
+        double dy = (double)y - cy;
+        for (size_t x = 0; x < kw; ++x) {
+            double dx = (double)x - cx;
+            double v = exp(-(dx * dx + dy * dy) * inv_2s2);
+            out_psf[y * kw + x] = (float)v;
+            sum += v;
+        }
+    }
+    if (sum <= 0.0) return false;
+    double inv = 1.0 / sum;
+    for (size_t i = 0; i < kh * kw; ++i) out_psf[i] = (float)((double)out_psf[i] * inv);
+    return true;
+}
+
+bool rcre_recon_psf_motion(float* out_psf, size_t ksize, float angle_deg) {
+    if (!out_psf || ksize == 0 || (ksize % 2) == 0) return false;
+    memset(out_psf, 0, ksize * ksize * sizeof(float));
+    if (ksize == 1) {
+        out_psf[0] = 1.0f;
+        return true;
+    }
+    double rad = (double)angle_deg * M_PI / 180.0;
+    double ca = cos(rad);
+    double sa = sin(rad);
+    double c = 0.5 * (double)(ksize - 1);
+    size_t samples = ksize * 8;
+    double half_len = c;
+    double sum = 0.0;
+    for (size_t s = 0; s <= samples; ++s) {
+        double t = -half_len + (2.0 * half_len * (double)s) / (double)samples;
+        double fx = c + t * ca;
+        double fy = c + t * sa;
+        ptrdiff_t x0 = (ptrdiff_t)floor(fx);
+        ptrdiff_t y0 = (ptrdiff_t)floor(fy);
+        double wx = fx - (double)x0;
+        double wy = fy - (double)y0;
+        for (ptrdiff_t dy = 0; dy <= 1; ++dy) {
+            ptrdiff_t py = y0 + dy;
+            if (py < 0 || py >= (ptrdiff_t)ksize) continue;
+            double wyv = dy == 0 ? (1.0 - wy) : wy;
+            for (ptrdiff_t dx = 0; dx <= 1; ++dx) {
+                ptrdiff_t px = x0 + dx;
+                if (px < 0 || px >= (ptrdiff_t)ksize) continue;
+                double wxv = dx == 0 ? (1.0 - wx) : wx;
+                double wv = wxv * wyv;
+                out_psf[(size_t)py * ksize + (size_t)px] += (float)wv;
+                sum += wv;
+            }
+        }
+    }
+    if (sum <= 0.0) {
+        out_psf[(ksize / 2) * ksize + (ksize / 2)] = 1.0f;
+        return true;
+    }
+    double inv = 1.0 / sum;
+    for (size_t i = 0; i < ksize * ksize; ++i) out_psf[i] = (float)((double)out_psf[i] * inv);
+    return true;
+}
+
+bool rcre_recon_psf_disk(float* out_psf, size_t ksize, float radius) {
+    if (!out_psf || ksize == 0 || (ksize % 2) == 0 || radius < 0.0f) return false;
+    memset(out_psf, 0, ksize * ksize * sizeof(float));
+    if (radius <= 0.0f || ksize == 1) {
+        out_psf[(ksize / 2) * ksize + (ksize / 2)] = 1.0f;
+        return true;
+    }
+    double c = 0.5 * (double)(ksize - 1);
+    double r2 = (double)radius * (double)radius;
+    double sum = 0.0;
+    /* 4x4 subpixel antialiasing per tap for smooth pillbox PSF */
+    for (size_t y = 0; y < ksize; ++y) {
+        for (size_t x = 0; x < ksize; ++x) {
+            int inside = 0;
+            for (int sy = 0; sy < 4; ++sy) {
+                double dy = ((double)y - c) + ((double)sy - 1.5) * 0.25;
+                for (int sx = 0; sx < 4; ++sx) {
+                    double dx = ((double)x - c) + ((double)sx - 1.5) * 0.25;
+                    if (dx * dx + dy * dy <= r2) inside++;
+                }
+            }
+            double v = (double)inside / 16.0;
+            out_psf[y * ksize + x] = (float)v;
+            sum += v;
+        }
+    }
+    if (sum <= 0.0) {
+        out_psf[(ksize / 2) * ksize + (ksize / 2)] = 1.0f;
+        return true;
+    }
+    double inv = 1.0 / sum;
+    for (size_t i = 0; i < ksize * ksize; ++i) out_psf[i] = (float)((double)out_psf[i] * inv);
+    return true;
+}
+
+/* ========================================================================= */
+/* Reconstruction Quality Metrics (PSNR, SSIM, NRMSE, Residual)              */
+/* ========================================================================= */
+
+double rcre_recon_mse_f64(const float* ref, const float* est, size_t n) {
+    if (!ref || !est || n == 0) return -1.0;
+    double sum = 0.0;
+    double c = 0.0; /* Neumaier compensation */
+    for (size_t i = 0; i < n; ++i) {
+        double d = (double)ref[i] - (double)est[i];
+        double v = d * d;
+        double t = sum + v;
+        if (fabs(sum) >= fabs(v)) c += (sum - t) + v;
+        else c += (v - t) + sum;
+        sum = t;
+    }
+    return (sum + c) / (double)n;
+}
+
+double rcre_recon_psnr_f64(const float* ref, const float* est, size_t n, float max_val) {
+    if (!ref || !est || n == 0 || max_val <= 0.0f) return -1.0;
+    double mse = rcre_recon_mse_f64(ref, est, n);
+    if (mse <= 1e-18) return 100.0;
+    double mv = (double)max_val;
+    return 10.0 * log10((mv * mv) / mse);
+}
+
+static void recon_ops_sep_gauss_f64(
+    const double* in,
+    double* tmp_buf,
+    double* out,
+    size_t h,
+    size_t w,
+    const double* w1d,
+    size_t ksize
+) {
+    ptrdiff_t rad = (ptrdiff_t)(ksize / 2);
+    ptrdiff_t H = (ptrdiff_t)h;
+    ptrdiff_t W = (ptrdiff_t)w;
+    for (ptrdiff_t y = 0; y < H; ++y) {
+        const double* irow = in + (size_t)y * w;
+        double* trow = tmp_buf + (size_t)y * w;
+        for (ptrdiff_t x = 0; x < W; ++x) {
+            double acc = 0.0;
+            for (ptrdiff_t k = -rad; k <= rad; ++k) {
+                size_t sx = (size_t)recon_ops_reflect_index(x + k, W);
+                acc += irow[sx] * w1d[(size_t)(k + rad)];
+            }
+            trow[x] = acc;
+        }
+    }
+    for (ptrdiff_t y = 0; y < H; ++y) {
+        double* orow = out + (size_t)y * w;
+        for (ptrdiff_t x = 0; x < W; ++x) {
+            double acc = 0.0;
+            for (ptrdiff_t k = -rad; k <= rad; ++k) {
+                size_t sy = (size_t)recon_ops_reflect_index(y + k, H);
+                acc += tmp_buf[sy * w + (size_t)x] * w1d[(size_t)(k + rad)];
+            }
+            orow[x] = acc;
+        }
+    }
+}
+
+double rcre_recon_ssim_f64(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* est,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float max_val
+) {
+    if (!scratch || !ref || !est || channels == 0 || height == 0 || width == 0 || max_val <= 0.0f) {
+        return -2.0;
+    }
+    size_t min_dim = height < width ? height : width;
+    size_t win = min_dim >= 11 ? 11 : (min_dim % 2 == 1 ? min_dim : (min_dim > 1 ? min_dim - 1 : 1));
+    double w1d[11];
+    double sigma = 1.5;
+    double wsum = 0.0;
+    double half = 0.5 * (double)(win - 1);
+    for (size_t i = 0; i < win; ++i) {
+        double d = (double)i - half;
+        w1d[i] = (win == 1) ? 1.0 : exp(-(d * d) / (2.0 * sigma * sigma));
+        wsum += w1d[i];
+    }
+    for (size_t i = 0; i < win; ++i) w1d[i] /= wsum;
+
+    size_t hw = height * width;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    double* a = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* b = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* tmp_buf = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* mu_x = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* mu_y = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* sig_x2 = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* sig_y2 = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* sig_xy = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    if (!a || !b || !tmp_buf || !mu_x || !mu_y || !sig_x2 || !sig_y2 || !sig_xy) {
+        rcre_arena_temp_end(tmp);
+        return -2.0;
+    }
+
+    double L = (double)max_val;
+    double C1 = (0.01 * L) * (0.01 * L);
+    double C2 = (0.03 * L) * (0.03 * L);
+    double total_ssim = 0.0;
+
+    for (size_t c = 0; c < channels; ++c) {
+        const float* rc = ref + c * hw;
+        const float* ec = est + c * hw;
+        for (size_t i = 0; i < hw; ++i) {
+            a[i] = (double)rc[i];
+            b[i] = (double)ec[i];
+        }
+        recon_ops_sep_gauss_f64(a, tmp_buf, mu_x, height, width, w1d, win);
+        recon_ops_sep_gauss_f64(b, tmp_buf, mu_y, height, width, w1d, win);
+
+        for (size_t i = 0; i < hw; ++i) a[i] = (double)rc[i] * (double)rc[i];
+        recon_ops_sep_gauss_f64(a, tmp_buf, sig_x2, height, width, w1d, win);
+
+        for (size_t i = 0; i < hw; ++i) b[i] = (double)ec[i] * (double)ec[i];
+        recon_ops_sep_gauss_f64(b, tmp_buf, sig_y2, height, width, w1d, win);
+
+        for (size_t i = 0; i < hw; ++i) a[i] = (double)rc[i] * (double)ec[i];
+        recon_ops_sep_gauss_f64(a, tmp_buf, sig_xy, height, width, w1d, win);
+
+        double ch_ssim = 0.0;
+        for (size_t i = 0; i < hw; ++i) {
+            double mx = mu_x[i];
+            double my = mu_y[i];
+            double vx = sig_x2[i] - mx * mx;
+            double vy = sig_y2[i] - my * my;
+            double vxy = sig_xy[i] - mx * my;
+            if (vx < 0.0) vx = 0.0;
+            if (vy < 0.0) vy = 0.0;
+            double num = (2.0 * mx * my + C1) * (2.0 * vxy + C2);
+            double den = (mx * mx + my * my + C1) * (vx + vy + C2);
+            ch_ssim += num / den;
+        }
+        total_ssim += ch_ssim / (double)hw;
+    }
+
+    rcre_arena_temp_end(tmp);
+    return total_ssim / (double)channels;
+}
+
+bool rcre_recon_evaluate(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* est,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float max_val,
+    RCRE_ReconMetrics* out_metrics
+) {
+    if (!scratch || !ref || !est || !out_metrics || channels == 0 || height == 0 || width == 0 || max_val <= 0.0f) {
+        return false;
+    }
+    size_t n = channels * height * width;
+    double mse = rcre_recon_mse_f64(ref, est, n);
+    double ref_sq = 0.0;
+    for (size_t i = 0; i < n; ++i) ref_sq += (double)ref[i] * (double)ref[i];
+    double rmse = sqrt(mse > 0.0 ? mse : 0.0);
+    double ref_rms = sqrt(ref_sq / (double)n);
+
+    out_metrics->mse = mse;
+    out_metrics->rmse = rmse;
+    out_metrics->nrmse = (ref_rms > 1e-12) ? (rmse / ref_rms) : rmse;
+    out_metrics->psnr = rcre_recon_psnr_f64(ref, est, n, max_val);
+    out_metrics->ssim = rcre_recon_ssim_f64(scratch, ref, est, channels, height, width, max_val);
+    return out_metrics->ssim >= -1.0;
+}
+
+double rcre_recon_relative_residual_f64(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* x,
+    const float* y
+) {
+    if (!op || !scratch || !x || !y) return -1.0;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* Ax = (float*)rcre_arena_alloc(scratch, op->out_size * sizeof(float), 64);
+    if (!Ax || !rcre_recon_op_apply(op, scratch, x, Ax)) {
+        rcre_arena_temp_end(tmp);
+        return -1.0;
+    }
+    double diff_sq = 0.0;
+    double y_sq = 0.0;
+    for (size_t i = 0; i < op->out_size; ++i) {
+        double d = (double)Ax[i] - (double)y[i];
+        diff_sq += d * d;
+        y_sq += (double)y[i] * (double)y[i];
+    }
+    rcre_arena_temp_end(tmp);
+    double denom = sqrt(y_sq);
+    if (denom < 1e-12) denom = 1e-12;
+    return sqrt(diff_sq) / denom;
+}
+
+/* ========================================================================= */
+/* Deterministic Synthetic Phantoms & Noise Models                           */
+/* ========================================================================= */
+
+bool rcre_recon_phantom_shepp_logan(float* out, size_t height, size_t width) {
+    if (!out || height == 0 || width == 0) return false;
+    /* Modified Shepp-Logan parameters: {A, a, b, x0, y0, phi_deg} */
+    static const double ellipses[10][6] = {
+        { 1.00, 0.6900, 0.9200,  0.0000,  0.0000,   0.0 },
+        {-0.80, 0.6624, 0.8740,  0.0000, -0.0184,   0.0 },
+        {-0.20, 0.1100, 0.3100,  0.2200,  0.0000, -18.0 },
+        {-0.20, 0.1600, 0.4100, -0.2200,  0.0000,  18.0 },
+        { 0.10, 0.2100, 0.2500,  0.0000,  0.3500,   0.0 },
+        { 0.10, 0.0460, 0.0460,  0.0000,  0.1000,   0.0 },
+        { 0.10, 0.0460, 0.0460,  0.0000, -0.1000,   0.0 },
+        { 0.10, 0.0460, 0.0230, -0.0800, -0.6050,   0.0 },
+        { 0.10, 0.0230, 0.0230,  0.0000, -0.6060,   0.0 },
+        { 0.10, 0.0230, 0.0460,  0.0600, -0.6050,   0.0 }
+    };
+
+    double cos_t[10], sin_t[10];
+    for (int e = 0; e < 10; ++e) {
+        double rad = ellipses[e][5] * M_PI / 180.0;
+        cos_t[e] = cos(rad);
+        sin_t[e] = sin(rad);
+    }
+
+    for (size_t iy = 0; iy < height; ++iy) {
+        double y = 1.0 - 2.0 * ((double)iy + 0.5) / (double)height;
+        for (size_t ix = 0; ix < width; ++ix) {
+            double x = -1.0 + 2.0 * ((double)ix + 0.5) / (double)width;
+            double v = 0.0;
+            for (int e = 0; e < 10; ++e) {
+                double dx = x - ellipses[e][3];
+                double dy = y - ellipses[e][4];
+                double rx = dx * cos_t[e] + dy * sin_t[e];
+                double ry = -dx * sin_t[e] + dy * cos_t[e];
+                double u = rx / ellipses[e][1];
+                double w = ry / ellipses[e][2];
+                if (u * u + w * w <= 1.0) v += ellipses[e][0];
+            }
+            if (v < 0.0) v = 0.0;
+            if (v > 1.0) v = 1.0;
+            out[iy * width + ix] = (float)v;
+        }
+    }
+    return true;
+}
+
+bool rcre_recon_phantom_geometric(
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width
+) {
+    if (!out || (channels != 1 && channels != 3) || height == 0 || width == 0) return false;
+    size_t hw = height * width;
+    for (size_t iy = 0; iy < height; ++iy) {
+        double v = ((double)iy + 0.5) / (double)height;
+        for (size_t ix = 0; ix < width; ++ix) {
+            double u = ((double)ix + 0.5) / (double)width;
+            double base = 0.12 + 0.25 * u + 0.18 * v;
+            double r = base, g = base, b = base;
+
+            /* Sharp bright circle (top-left) */
+            double dc = hypot(u - 0.28, v - 0.30);
+            if (dc < 0.16) {
+                r = 0.92; g = 0.32; b = 0.24;
+            }
+            /* Sharp high-contrast square (top-right) */
+            if (u > 0.58 && u < 0.86 && v > 0.14 && v < 0.42) {
+                r = 0.20; g = 0.78; b = 0.88;
+            }
+            /* Sinusoidal stripe patch (bottom-left) for texture/SR tests */
+            if (u > 0.10 && u < 0.46 && v > 0.56 && v < 0.88) {
+                double s = 0.5 + 0.42 * sin(2.0 * M_PI * (u * 10.0 + v * 4.0));
+                r = s; g = 0.85 * s + 0.10; b = 0.55 * s + 0.20;
+            }
+            /* Concentric ring target (bottom-right) */
+            double dr = hypot(u - 0.72, v - 0.72);
+            if (dr < 0.18) {
+                double ring = (fmod(dr * 28.0, 2.0) < 1.0) ? 0.95 : 0.12;
+                r = ring; g = ring * 0.92; b = ring * 0.70;
+            }
+
+            if (channels == 1) {
+                out[iy * width + ix] = (float)(0.299 * r + 0.587 * g + 0.114 * b);
+            } else {
+                out[0 * hw + iy * width + ix] = (float)r;
+                out[1 * hw + iy * width + ix] = (float)g;
+                out[2 * hw + iy * width + ix] = (float)b;
+            }
+        }
+    }
+    return true;
+}
+
+static inline double recon_ops_pcg_normal(RCRE_RNG* rng) {
+    double u1 = rcre_rng_pcg_next_f64(rng);
+    double u2 = rcre_rng_pcg_next_f64(rng);
+    if (u1 < 1e-15) u1 = 1e-15;
+    return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+}
+
+bool rcre_recon_add_gaussian_noise(
+    const float* in,
+    float* out,
+    size_t n,
+    float sigma,
+    uint64_t seed,
+    bool clamp_unit
+) {
+    if (!in || !out || n == 0 || sigma < 0.0f) return false;
+    RCRE_RNG rng;
+    rcre_rng_pcg_init(&rng, seed);
+    for (size_t i = 0; i < n; ++i) {
+        double v = (double)in[i] + (double)sigma * recon_ops_pcg_normal(&rng);
+        if (clamp_unit) {
+            if (v < 0.0) v = 0.0;
+            if (v > 1.0) v = 1.0;
+        }
+        out[i] = (float)v;
+    }
+    return true;
+}
+
+bool rcre_recon_add_poisson_noise(
+    const float* in,
+    float* out,
+    size_t n,
+    float peak_photons,
+    uint64_t seed,
+    bool clamp_unit
+) {
+    if (!in || !out || n == 0 || peak_photons <= 0.0f) return false;
+    RCRE_RNG rng;
+    rcre_rng_pcg_init(&rng, seed);
+    double peak = (double)peak_photons;
+    double inv_peak = 1.0 / peak;
+
+    for (size_t i = 0; i < n; ++i) {
+        double lam = (double)in[i] * peak;
+        double sample = 0.0;
+        if (lam <= 0.0) {
+            sample = 0.0;
+        } else if (lam < 30.0) {
+            /* Exact Knuth algorithm for small lambda */
+            double L = exp(-lam);
+            double p = 1.0;
+            int k = 0;
+            do {
+                k++;
+                p *= rcre_rng_pcg_next_f64(&rng);
+            } while (p > L);
+            sample = (double)(k - 1);
+        } else {
+            /* Normal approximation with continuity correction for large lambda */
+            double z = lam + sqrt(lam) * recon_ops_pcg_normal(&rng);
+            sample = z > 0.0 ? floor(z + 0.5) : 0.0;
+        }
+        double v = sample * inv_peak;
+        if (clamp_unit) {
+            if (v < 0.0) v = 0.0;
+            if (v > 1.0) v = 1.0;
+        }
+        out[i] = (float)v;
+    }
+    return true;
+}
+
+/* --- Source: deconv.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file deconv.c
+ * @brief Phase R1: Richardson-Lucy (with optional TV damping) & Alternating Blind Deconvolution
+ */
+
+#include <math.h>
+#include <string.h>
+
+/* ========================================================================= */
+/* Internal Helpers (unique prefix: recon_deconv_)                           */
+/* ========================================================================= */
+
+static inline ptrdiff_t recon_deconv_reflect(ptrdiff_t idx, ptrdiff_t n) {
+    if (n <= 1) return 0;
+    while (idx < 0 || idx >= n) {
+        if (idx < 0) idx = -idx - 1;
+        if (idx >= n) idx = 2 * n - idx - 1;
+    }
+    return idx;
+}
+
+static inline ptrdiff_t recon_deconv_circular(ptrdiff_t idx, ptrdiff_t n) {
+    if (n <= 1) return 0;
+    ptrdiff_t m = idx % n;
+    return m < 0 ? m + n : m;
+}
+
+static inline bool recon_deconv_map(ptrdiff_t idx, ptrdiff_t n, RCRE_ReconBoundary b, size_t* out) {
+    if (b == RCRE_RECON_BOUNDARY_ZERO) {
+        if (idx < 0 || idx >= n) return false;
+        *out = (size_t)idx;
+        return true;
+    }
+    if (b == RCRE_RECON_BOUNDARY_CIRCULAR) {
+        *out = (size_t)recon_deconv_circular(idx, n);
+        return true;
+    }
+    *out = (size_t)recon_deconv_reflect(idx, n);
+    return true;
+}
+
+/**
+ * Computes isotropic Total Variation divergence div(grad(u) / |grad(u)|_eps)
+ * per channel into `div_out` for Dey et al. (2006) RL-TV damping.
+ */
+static void recon_deconv_tv_div(
+    const float* u,
+    float* gx,
+    float* gy,
+    float* div_out,
+    size_t channels,
+    size_t h,
+    size_t w
+) {
+    size_t hw = h * w;
+    const double eps = 1e-6;
+    for (size_t c = 0; c < channels; ++c) {
+        const float* uc = u + c * hw;
+        float* dc = div_out + c * hw;
+        for (size_t y = 0; y < h; ++y) {
+            for (size_t x = 0; x < w; ++x) {
+                size_t i = y * w + x;
+                double dx = (x + 1 < w) ? ((double)uc[i + 1] - (double)uc[i]) : 0.0;
+                double dy = (y + 1 < h) ? ((double)uc[i + w] - (double)uc[i]) : 0.0;
+                double norm = sqrt(dx * dx + dy * dy + eps * eps);
+                gx[i] = (float)(dx / norm);
+                gy[i] = (float)(dy / norm);
+            }
+        }
+        for (size_t y = 0; y < h; ++y) {
+            for (size_t x = 0; x < w; ++x) {
+                size_t i = y * w + x;
+                double px = (x + 1 < w) ? (double)gx[i] : 0.0;
+                double px_prev = (x > 0) ? (double)gx[i - 1] : 0.0;
+                double py = (y + 1 < h) ? (double)gy[i] : 0.0;
+                double py_prev = (y > 0) ? (double)gy[i - w] : 0.0;
+                dc[i] = (float)((px - px_prev) + (py - py_prev));
+            }
+        }
+    }
+}
+
+/* ========================================================================= */
+/* Richardson-Lucy Deconvolution (with optional Dey-2006 TV Damping)         */
+/* ========================================================================= */
+
+bool rcre_recon_richardson_lucy(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconRLConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !scratch || !y || !out_x || !op->apply || !op->adjoint) return false;
+
+    RCRE_ReconRLConfig cfg = {
+        .max_iters = 30,
+        .tv_lambda = 0.0f,
+        .eps = 1e-6f,
+        .clip_max = 0.0f,
+        .tol_rel_change = 0.0
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.max_iters == 0) cfg.max_iters = 30;
+    if (cfg.eps <= 0.0f) cfg.eps = 1e-6f;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* ones = (float*)rcre_arena_alloc(scratch, op->out_size * sizeof(float), 64);
+    float* sens = (float*)rcre_arena_alloc(scratch, op->in_size * sizeof(float), 64);
+    float* ax = (float*)rcre_arena_alloc(scratch, op->out_size * sizeof(float), 64);
+    float* ratio = (float*)rcre_arena_alloc(scratch, op->out_size * sizeof(float), 64);
+    float* corr = (float*)rcre_arena_alloc(scratch, op->in_size * sizeof(float), 64);
+    float* x_cur = (float*)rcre_arena_alloc(scratch, op->in_size * sizeof(float), 64);
+    float* gx = nullptr;
+    float* gy = nullptr;
+    float* tv_div = nullptr;
+    if (cfg.tv_lambda > 0.0f) {
+        size_t hw = op->in_h * op->in_w;
+        gx = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+        gy = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+        tv_div = (float*)rcre_arena_alloc(scratch, op->in_size * sizeof(float), 64);
+    }
+
+    if (!ones || !sens || !ax || !ratio || !corr || !x_cur ||
+        (cfg.tv_lambda > 0.0f && (!gx || !gy || !tv_div))) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    /* Sensitivity map: A^T(1) */
+    for (size_t i = 0; i < op->out_size; ++i) ones[i] = 1.0f;
+    if (!rcre_recon_op_adjoint(op, scratch, ones, sens)) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    /* Initialize x_cur strictly positive */
+    if (x_init) {
+        for (size_t i = 0; i < op->in_size; ++i) {
+            x_cur[i] = x_init[i] > cfg.eps ? x_init[i] : cfg.eps;
+        }
+    } else if (op->in_size == op->out_size) {
+        for (size_t i = 0; i < op->in_size; ++i) {
+            x_cur[i] = y[i] > cfg.eps ? y[i] : cfg.eps;
+        }
+    } else {
+        double mean_y = 0.0;
+        for (size_t i = 0; i < op->out_size; ++i) mean_y += (double)(y[i] > 0.0f ? y[i] : 0.0f);
+        float init_v = (float)(mean_y / (double)op->out_size);
+        if (init_v < 0.1f) init_v = 0.1f;
+        for (size_t i = 0; i < op->in_size; ++i) x_cur[i] = init_v;
+    }
+
+    size_t iters_done = 0;
+    double rel_change = 0.0;
+
+    for (size_t it = 0; it < cfg.max_iters; ++it) {
+        if (!rcre_recon_op_apply(op, scratch, x_cur, ax)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        for (size_t i = 0; i < op->out_size; ++i) {
+            double yi = y[i] > 0.0f ? (double)y[i] : 0.0;
+            double denom = ax[i] > cfg.eps ? (double)ax[i] : (double)cfg.eps;
+            ratio[i] = (float)(yi / denom);
+        }
+        if (!rcre_recon_op_adjoint(op, scratch, ratio, corr)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        if (cfg.tv_lambda > 0.0f) {
+            recon_deconv_tv_div(x_cur, gx, gy, tv_div, op->channels, op->in_h, op->in_w);
+        }
+
+        double diff_sq = 0.0;
+        double norm_sq = 0.0;
+        for (size_t i = 0; i < op->in_size; ++i) {
+            double denom = sens[i] > cfg.eps ? (double)sens[i] : (double)cfg.eps;
+            if (cfg.tv_lambda > 0.0f) {
+                double reg = 1.0 - (double)cfg.tv_lambda * (double)tv_div[i];
+                if (reg < 0.1) reg = 0.1;
+                denom *= reg;
+            }
+            double x_next = ((double)x_cur[i] * (double)corr[i]) / denom;
+            if (x_next < 0.0) x_next = 0.0;
+            if (cfg.clip_max > 0.0f && x_next > (double)cfg.clip_max) x_next = (double)cfg.clip_max;
+            double d = x_next - (double)x_cur[i];
+            diff_sq += d * d;
+            norm_sq += x_next * x_next;
+            x_cur[i] = (float)x_next;
+        }
+        iters_done = it + 1;
+        rel_change = sqrt(diff_sq) / (sqrt(norm_sq) > 1e-12 ? sqrt(norm_sq) : 1e-12);
+        if (cfg.tol_rel_change > 0.0 && rel_change < cfg.tol_rel_change) break;
+    }
+
+    memcpy(out_x, x_cur, op->in_size * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = iters_done;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* Alternating Blind Deconvolution (Image + PSF Simplex Estimation)          */
+/* ========================================================================= */
+
+static void recon_deconv_project_psf_simplex(float* psf, size_t n) {
+    double sum = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        if (psf[i] < 0.0f) psf[i] = 0.0f;
+        sum += (double)psf[i];
+    }
+    if (sum <= 1e-12) {
+        for (size_t i = 0; i < n; ++i) psf[i] = 0.0f;
+        psf[n / 2] = 1.0f;
+        return;
+    }
+    double inv = 1.0 / sum;
+    for (size_t i = 0; i < n; ++i) psf[i] = (float)((double)psf[i] * inv);
+}
+
+static void recon_deconv_center_psf(float* psf, float* tmp_psf, size_t kh, size_t kw) {
+    double cy = 0.0, cx = 0.0, sum = 0.0;
+    for (size_t y = 0; y < kh; ++y) {
+        for (size_t x = 0; x < kw; ++x) {
+            double v = (double)psf[y * kw + x];
+            cy += (double)y * v;
+            cx += (double)x * v;
+            sum += v;
+        }
+    }
+    if (sum <= 1e-12) return;
+    cy /= sum;
+    cx /= sum;
+    double target_y = 0.5 * (double)(kh - 1);
+    double target_x = 0.5 * (double)(kw - 1);
+    double dy = cy - target_y;
+    double dx = cx - target_x;
+    if (fabs(dy) < 0.25 && fabs(dx) < 0.25) return;
+
+    /* Bilinear shift to recenter center of mass */
+    memset(tmp_psf, 0, kh * kw * sizeof(float));
+    for (size_t y = 0; y < kh; ++y) {
+        double sy = (double)y + dy;
+        ptrdiff_t y0 = (ptrdiff_t)floor(sy);
+        double wy = sy - (double)y0;
+        for (size_t x = 0; x < kw; ++x) {
+            double sx = (double)x + dx;
+            ptrdiff_t x0 = (ptrdiff_t)floor(sx);
+            double wx = sx - (double)x0;
+            double acc = 0.0;
+            for (ptrdiff_t oy = 0; oy <= 1; ++oy) {
+                ptrdiff_t py = y0 + oy;
+                if (py < 0 || py >= (ptrdiff_t)kh) continue;
+                double wyv = oy == 0 ? (1.0 - wy) : wy;
+                for (ptrdiff_t ox = 0; ox <= 1; ++ox) {
+                    ptrdiff_t px = x0 + ox;
+                    if (px < 0 || px >= (ptrdiff_t)kw) continue;
+                    double wxv = ox == 0 ? (1.0 - wx) : wx;
+                    acc += wyv * wxv * (double)psf[(size_t)py * kw + (size_t)px];
+                }
+            }
+            tmp_psf[y * kw + x] = (float)acc;
+        }
+    }
+    memcpy(psf, tmp_psf, kh * kw * sizeof(float));
+    recon_deconv_project_psf_simplex(psf, kh * kw);
+}
+
+bool rcre_recon_deconv_blind(
+    RCRE_Arena* scratch,
+    const float* y,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const float* psf_init,
+    size_t kh,
+    size_t kw,
+    float* out_x,
+    float* out_psf,
+    const RCRE_ReconBlindDeconvConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!scratch || !y || !out_x || !out_psf || channels == 0 || height == 0 || width == 0) return false;
+    if (kh == 0 || kw == 0 || (kh % 2) == 0 || (kw % 2) == 0) return false;
+
+    RCRE_ReconBlindDeconvConfig cfg = {
+        .outer_iters = 12,
+        .img_iters = 5,
+        .psf_iters = 5,
+        .tv_lambda = 0.002f,
+        .boundary = RCRE_RECON_BOUNDARY_REFLECT,
+        .center_psf = true
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.outer_iters == 0) cfg.outer_iters = 12;
+    if (cfg.img_iters == 0) cfg.img_iters = 5;
+    if (cfg.psf_iters == 0) cfg.psf_iters = 5;
+
+    size_t hw = height * width;
+    size_t n = channels * hw;
+    size_t kn = kh * kw;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* x_cur = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* k_cur = (float*)rcre_arena_alloc(scratch, kn * sizeof(float), 64);
+    float* k_tmp = (float*)rcre_arena_alloc(scratch, kn * sizeof(float), 64);
+    float* kx = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ratio = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    double* k_num = (double*)rcre_arena_alloc(scratch, kn * sizeof(double), 64);
+    double* k_den = (double*)rcre_arena_alloc(scratch, kn * sizeof(double), 64);
+    if (!x_cur || !k_cur || !k_tmp || !kx || !ratio || !k_num || !k_den) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    for (size_t i = 0; i < n; ++i) x_cur[i] = y[i] > 1e-4f ? y[i] : 1e-4f;
+    if (psf_init) {
+        memcpy(k_cur, psf_init, kn * sizeof(float));
+        recon_deconv_project_psf_simplex(k_cur, kn);
+    } else {
+        float sigma0 = 0.25f * (float)(kh < kw ? kh : kw);
+        if (sigma0 < 0.7f) sigma0 = 0.7f;
+        if (!rcre_recon_psf_gaussian(k_cur, kh, kw, sigma0)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    }
+
+    ptrdiff_t ry = (ptrdiff_t)(kh / 2);
+    ptrdiff_t rx = (ptrdiff_t)(kw / 2);
+    ptrdiff_t H = (ptrdiff_t)height;
+    ptrdiff_t W = (ptrdiff_t)width;
+    const double eps = 1e-6;
+
+    RCRE_ReconOp blur_op;
+    RCRE_ReconBlurCtx blur_ctx;
+
+    for (size_t outer = 0; outer < cfg.outer_iters; ++outer) {
+        /* 1. Update image x given current PSF k_cur via RL-TV */
+        if (!rcre_recon_op_blur_init(&blur_op, &blur_ctx, channels, height, width, k_cur, kh, kw, cfg.boundary)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        RCRE_ReconRLConfig rl_cfg = {
+            .max_iters = cfg.img_iters,
+            .tv_lambda = cfg.tv_lambda,
+            .eps = 1e-6f,
+            .clip_max = 1.0f,
+            .tol_rel_change = 0.0
+        };
+        if (!rcre_recon_richardson_lucy(&blur_op, scratch, y, x_cur, x_cur, &rl_cfg, nullptr)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+
+        /* 2. Update PSF k_cur given current image x_cur via multiplicative RL */
+        for (size_t kit = 0; kit < cfg.psf_iters; ++kit) {
+            if (!rcre_recon_op_apply(&blur_op, scratch, x_cur, kx)) {
+                rcre_arena_temp_end(tmp);
+                return false;
+            }
+            for (size_t i = 0; i < n; ++i) {
+                double yi = y[i] > 0.0f ? (double)y[i] : 0.0;
+                double d = kx[i] > eps ? (double)kx[i] : eps;
+                ratio[i] = (float)(yi / d);
+            }
+            memset(k_num, 0, kn * sizeof(double));
+            memset(k_den, 0, kn * sizeof(double));
+
+            for (size_t c = 0; c < channels; ++c) {
+                const float* xc = x_cur + c * hw;
+                const float* rc = ratio + c * hw;
+                for (ptrdiff_t ky = 0; ky < (ptrdiff_t)kh; ++ky) {
+                    for (ptrdiff_t kxp = 0; kxp < (ptrdiff_t)kw; ++kxp) {
+                        double num = 0.0, den = 0.0;
+                        for (ptrdiff_t iy = 0; iy < H; ++iy) {
+                            size_t sy = 0;
+                            if (!recon_deconv_map(iy + ky - ry, H, cfg.boundary, &sy)) continue;
+                            const float* xrow = xc + sy * width;
+                            const float* rrow = rc + (size_t)iy * width;
+                            for (ptrdiff_t ix = 0; ix < W; ++ix) {
+                                size_t sx = 0;
+                                if (!recon_deconv_map(ix + kxp - rx, W, cfg.boundary, &sx)) continue;
+                                double xv = (double)xrow[sx];
+                                num += (double)rrow[ix] * xv;
+                                den += xv;
+                            }
+                        }
+                        size_t ki = (size_t)ky * kw + (size_t)kxp;
+                        k_num[ki] += num;
+                        k_den[ki] += den;
+                    }
+                }
+            }
+            for (size_t ki = 0; ki < kn; ++ki) {
+                double den = k_den[ki] > eps ? k_den[ki] : eps;
+                k_cur[ki] = (float)(((double)k_cur[ki] * k_num[ki]) / den);
+            }
+            recon_deconv_project_psf_simplex(k_cur, kn);
+        }
+        if (cfg.center_psf) {
+            recon_deconv_center_psf(k_cur, k_tmp, kh, kw);
+        }
+    }
+
+    memcpy(out_x, x_cur, n * sizeof(float));
+    memcpy(out_psf, k_cur, kn * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = cfg.outer_iters;
+        out_stats->final_rel_change = 0.0;
+        if (rcre_recon_op_blur_init(&blur_op, &blur_ctx, channels, height, width, out_psf, kh, kw, cfg.boundary)) {
+            out_stats->final_rel_residual = rcre_recon_relative_residual_f64(&blur_op, scratch, out_x, y);
+        } else {
+            out_stats->final_rel_residual = -1.0;
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* --- Source: denoise.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file denoise.c
+ * @brief Phase R1: Integral-Image (SAT) Non-Local Means & 2-Stage BM3D/CBM3D
+ */
+
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* ========================================================================= */
+/* Internal Helpers (unique prefix: recon_denoise_)                          */
+/* ========================================================================= */
+
+static inline ptrdiff_t recon_denoise_reflect(ptrdiff_t idx, ptrdiff_t n) {
+    if (n <= 1) return 0;
+    while (idx < 0 || idx >= n) {
+        if (idx < 0) idx = -idx - 1;
+        if (idx >= n) idx = 2 * n - idx - 1;
+    }
+    return idx;
+}
+
+/* ========================================================================= */
+/* 1. Integral-Image (SAT) Accelerated Non-Local Means (Bit-Identical MT)    */
+/* ========================================================================= */
+
+typedef struct {
+    const float*  in;
+    const double* sat;       /* [(H + 2*p + 1) * (W + 2*p + 1)]              */
+    double*       acc_num;   /* [C * H * W]                                  */
+    double*       acc_den;   /* [H * W]                                      */
+    size_t        channels;
+    size_t        h;
+    size_t        w;
+    size_t        p;         /* patch_rad                                    */
+    size_t        sat_w;     /* W + 2*p + 1                                  */
+    ptrdiff_t     dy;
+    ptrdiff_t     dx;
+    double        inv_patch_elems;
+    double        bias_2sig2;
+    double        inv_h2;
+} ReconNLMPassCtx;
+
+static void recon_denoise_nlm_row_task(void* arg, size_t y) {
+    ReconNLMPassCtx* ctx = (ReconNLMPassCtx*)arg;
+    size_t H = ctx->h, W = ctx->w, C = ctx->channels, p = ctx->p;
+    size_t sw = ctx->sat_w;
+    size_t hw = H * W;
+    size_t k = 2 * p + 1;
+    size_t sy = (size_t)recon_denoise_reflect((ptrdiff_t)y + ctx->dy, (ptrdiff_t)H);
+
+    const double* row_top = ctx->sat + y * sw;
+    const double* row_bot = ctx->sat + (y + k) * sw;
+    double* den_row = ctx->acc_den + y * W;
+
+    for (size_t x = 0; x < W; ++x) {
+        double patch_sum = row_bot[x + k] - row_top[x + k] - row_bot[x] + row_top[x];
+        double mse = patch_sum * ctx->inv_patch_elems;
+        double adj = mse - ctx->bias_2sig2;
+        if (adj < 0.0) adj = 0.0;
+        double wgt = exp(-adj * ctx->inv_h2);
+        den_row[x] += wgt;
+        size_t sx = (size_t)recon_denoise_reflect((ptrdiff_t)x + ctx->dx, (ptrdiff_t)W);
+        for (size_t c = 0; c < C; ++c) {
+            ctx->acc_num[c * hw + y * W + x] += wgt * (double)ctx->in[c * hw + sy * W + sx];
+        }
+    }
+}
+
+bool rcre_recon_denoise_nlm(
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconNLMConfig* cfg_in
+) {
+    if (!scratch || !in || !out || channels == 0 || height == 0 || width == 0) return false;
+
+    RCRE_ReconNLMConfig cfg = {
+        .patch_rad = 2,
+        .search_rad = 7,
+        .h = 0.08f,
+        .sigma = 0.0f,
+        .pool = nullptr
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.h <= 1e-6f) cfg.h = 0.05f;
+
+    size_t p = cfg.patch_rad;
+    size_t s = cfg.search_rad;
+    size_t hw = height * width;
+    size_t pad_h = height + 2 * p;
+    size_t pad_w = width + 2 * p;
+    size_t sat_h = pad_h + 1;
+    size_t sat_w = pad_w + 1;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    double* sat = (double*)rcre_arena_alloc(scratch, sat_h * sat_w * sizeof(double), 64);
+    double* acc_num = (double*)rcre_arena_alloc(scratch, channels * hw * sizeof(double), 64);
+    double* acc_den = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    if (!sat || !acc_num || !acc_den) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    memset(acc_num, 0, channels * hw * sizeof(double));
+    memset(acc_den, 0, hw * sizeof(double));
+
+    double patch_elems = (double)((2 * p + 1) * (2 * p + 1) * channels);
+    ReconNLMPassCtx pass = {
+        .in = in,
+        .sat = sat,
+        .acc_num = acc_num,
+        .acc_den = acc_den,
+        .channels = channels,
+        .h = height,
+        .w = width,
+        .p = p,
+        .sat_w = sat_w,
+        .dy = 0,
+        .dx = 0,
+        .inv_patch_elems = 1.0 / patch_elems,
+        .bias_2sig2 = 2.0 * (double)cfg.sigma * (double)cfg.sigma,
+        .inv_h2 = 1.0 / ((double)cfg.h * (double)cfg.h)
+    };
+
+    /* Iterate displacements in fixed deterministic order; parallelize across output rows */
+    for (ptrdiff_t dy = -(ptrdiff_t)s; dy <= (ptrdiff_t)s; ++dy) {
+        for (ptrdiff_t dx = -(ptrdiff_t)s; dx <= (ptrdiff_t)s; ++dx) {
+            /* Build 2D SAT of squared pixel differences for displacement (dy, dx) */
+            memset(sat, 0, sat_w * sizeof(double));
+            for (size_t py = 0; py < pad_h; ++py) {
+                ptrdiff_t iy = (ptrdiff_t)py - (ptrdiff_t)p;
+                size_t y0 = (size_t)recon_denoise_reflect(iy, (ptrdiff_t)height);
+                size_t y1 = (size_t)recon_denoise_reflect(iy + dy, (ptrdiff_t)height);
+                double* s_cur = sat + (py + 1) * sat_w;
+                const double* s_prev = sat + py * sat_w;
+                s_cur[0] = 0.0;
+                double row_sum = 0.0;
+                for (size_t px = 0; px < pad_w; ++px) {
+                    ptrdiff_t ix = (ptrdiff_t)px - (ptrdiff_t)p;
+                    size_t x0 = (size_t)recon_denoise_reflect(ix, (ptrdiff_t)width);
+                    size_t x1 = (size_t)recon_denoise_reflect(ix + dx, (ptrdiff_t)width);
+                    double d2 = 0.0;
+                    for (size_t c = 0; c < channels; ++c) {
+                        double d = (double)in[c * hw + y0 * width + x0] -
+                                   (double)in[c * hw + y1 * width + x1];
+                        d2 += d * d;
+                    }
+                    row_sum += d2;
+                    s_cur[px + 1] = s_prev[px + 1] + row_sum;
+                }
+            }
+
+            pass.dy = dy;
+            pass.dx = dx;
+            if (cfg.pool) {
+                rcre_threadpool_parallel_for(cfg.pool, height, recon_denoise_nlm_row_task, &pass);
+            } else {
+                for (size_t y = 0; y < height; ++y) {
+                    recon_denoise_nlm_row_task(&pass, y);
+                }
+            }
+        }
+    }
+
+    for (size_t c = 0; c < channels; ++c) {
+        for (size_t i = 0; i < hw; ++i) {
+            double d = acc_den[i] > 1e-12 ? acc_den[i] : 1.0;
+            out[c * hw + i] = (float)(acc_num[c * hw + i] / d);
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 2. 2-Stage BM3D / CBM3D Collaborative Filtering (Dabov et al., 2007)      */
+/* ========================================================================= */
+
+#define RECON_BM3D_MAX_N1 8
+#define RECON_BM3D_MAX_N2 16
+
+typedef struct {
+    size_t y;
+    size_t x;
+    double dist;
+} ReconBM3DMatch;
+
+static void recon_denoise_build_dct_mat(double* C, size_t n) {
+    double s0 = sqrt(1.0 / (double)n);
+    double sk = sqrt(2.0 / (double)n);
+    for (size_t k = 0; k < n; ++k) {
+        double scale = (k == 0) ? s0 : sk;
+        for (size_t i = 0; i < n; ++i) {
+            C[k * n + i] = scale * cos(M_PI * (2.0 * (double)i + 1.0) * (double)k / (2.0 * (double)n));
+        }
+    }
+}
+
+static void recon_denoise_dct2d_fwd(const double* C, const double* in, double* out, size_t n) {
+    double tmp[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    /* tmp = C * in */
+    for (size_t r = 0; r < n; ++r) {
+        for (size_t c = 0; c < n; ++c) {
+            double acc = 0.0;
+            for (size_t k = 0; k < n; ++k) acc += C[r * n + k] * in[k * n + c];
+            tmp[r * n + c] = acc;
+        }
+    }
+    /* out = tmp * C^T */
+    for (size_t r = 0; r < n; ++r) {
+        for (size_t c = 0; c < n; ++c) {
+            double acc = 0.0;
+            for (size_t k = 0; k < n; ++k) acc += tmp[r * n + k] * C[c * n + k];
+            out[r * n + c] = acc;
+        }
+    }
+}
+
+static void recon_denoise_dct2d_inv(const double* C, const double* in, double* out, size_t n) {
+    double tmp[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    /* tmp = C^T * in */
+    for (size_t r = 0; r < n; ++r) {
+        for (size_t c = 0; c < n; ++c) {
+            double acc = 0.0;
+            for (size_t k = 0; k < n; ++k) acc += C[k * n + r] * in[k * n + c];
+            tmp[r * n + c] = acc;
+        }
+    }
+    /* out = tmp * C */
+    for (size_t r = 0; r < n; ++r) {
+        for (size_t c = 0; c < n; ++c) {
+            double acc = 0.0;
+            for (size_t k = 0; k < n; ++k) acc += tmp[r * n + k] * C[k * n + c];
+            out[r * n + c] = acc;
+        }
+    }
+}
+
+/** Orthonormal 1D Walsh-Hadamard Transform (self-inverse!) for power-of-2 m <= 16 */
+static void recon_denoise_wht1d_ortho(double* v, size_t m) {
+    if (m <= 1) return;
+    for (size_t len = 1; len < m; len <<= 1) {
+        for (size_t i = 0; i < m; i += (len << 1)) {
+            for (size_t j = 0; j < len; ++j) {
+                double a = v[i + j];
+                double b = v[i + j + len];
+                v[i + j] = a + b;
+                v[i + j + len] = a - b;
+            }
+        }
+    }
+    double inv_sqrt = 1.0 / sqrt((double)m);
+    for (size_t i = 0; i < m; ++i) v[i] *= inv_sqrt;
+}
+
+static double recon_denoise_bessel_i0(double x) {
+    double sum = 1.0;
+    double term = 1.0;
+    double half_x = 0.5 * x;
+    for (int k = 1; k <= 16; ++k) {
+        term *= (half_x / (double)k) * (half_x / (double)k);
+        sum += term;
+    }
+    return sum;
+}
+
+static void recon_denoise_build_kaiser2d(double* win, size_t n, double beta) {
+    double w1d[RECON_BM3D_MAX_N1];
+    double denom = recon_denoise_bessel_i0(beta);
+    for (size_t i = 0; i < n; ++i) {
+        double t = (n > 1) ? (2.0 * (double)i / (double)(n - 1) - 1.0) : 0.0;
+        double arg = 1.0 - t * t;
+        w1d[i] = recon_denoise_bessel_i0(beta * sqrt(arg > 0.0 ? arg : 0.0)) / denom;
+    }
+    for (size_t y = 0; y < n; ++y) {
+        for (size_t x = 0; x < n; ++x) {
+            win[y * n + x] = w1d[y] * w1d[x];
+        }
+    }
+}
+
+static size_t recon_denoise_floor_pow2(size_t n) {
+    size_t p = 1;
+    while ((p << 1) <= n) p <<= 1;
+    return p;
+}
+
+static size_t recon_denoise_find_matches(
+    const float* ref_plane,
+    size_t h,
+    size_t w,
+    size_t ry,
+    size_t rx,
+    size_t n1,
+    size_t search_rad,
+    size_t max_group,
+    double tau_match,
+    ReconBM3DMatch* out_matches
+) {
+    size_t max_y = h - n1;
+    size_t max_x = w - n1;
+    size_t y0 = (ry > search_rad) ? (ry - search_rad) : 0;
+    size_t y1 = (ry + search_rad < max_y) ? (ry + search_rad) : max_y;
+    size_t x0 = (rx > search_rad) ? (rx - search_rad) : 0;
+    size_t x1 = (rx + search_rad < max_x) ? (rx + search_rad) : max_x;
+
+    size_t count = 0;
+    double inv_n1_sq = 1.0 / (double)(n1 * n1);
+
+    /* Reference patch is always match 0 with distance 0 */
+    out_matches[count++] = (ReconBM3DMatch){ .y = ry, .x = rx, .dist = 0.0 };
+
+    for (size_t cy = y0; cy <= y1; ++cy) {
+        for (size_t cx = x0; cx <= x1; ++cx) {
+            if (cy == ry && cx == rx) continue;
+            double d2 = 0.0;
+            for (size_t py = 0; py < n1; ++py) {
+                const float* rp = ref_plane + (ry + py) * w + rx;
+                const float* cp = ref_plane + (cy + py) * w + cx;
+                for (size_t px = 0; px < n1; ++px) {
+                    double d = (double)rp[px] - (double)cp[px];
+                    d2 += d * d;
+                }
+            }
+            double mse = d2 * inv_n1_sq;
+            if (mse > tau_match) continue;
+
+            if (count < max_group) {
+                /* Insertion sort by ascending distance */
+                size_t pos = count++;
+                while (pos > 1 && out_matches[pos - 1].dist > mse) {
+                    out_matches[pos] = out_matches[pos - 1];
+                    pos--;
+                }
+                out_matches[pos] = (ReconBM3DMatch){ .y = cy, .x = cx, .dist = mse };
+            } else if (mse < out_matches[max_group - 1].dist) {
+                size_t pos = max_group - 1;
+                while (pos > 1 && out_matches[pos - 1].dist > mse) {
+                    out_matches[pos] = out_matches[pos - 1];
+                    pos--;
+                }
+                out_matches[pos] = (ReconBM3DMatch){ .y = cy, .x = cx, .dist = mse };
+            }
+        }
+    }
+    return recon_denoise_floor_pow2(count);
+}
+
+static void recon_denoise_bm3d_stage1_channel(
+    const float* noisy_ch,
+    const float* guide_ch,
+    float* basic_ch,
+    double* num_buf,
+    double* den_buf,
+    size_t h,
+    size_t w,
+    size_t n1,
+    size_t search_rad,
+    size_t step,
+    size_t max_group,
+    double sigma,
+    double hard_thresh,
+    const double* dct_c,
+    const double* kaiser
+) {
+    size_t hw = h * w;
+    size_t n1_sq = n1 * n1;
+    memset(num_buf, 0, hw * sizeof(double));
+    memset(den_buf, 0, hw * sizeof(double));
+
+    double tau_match = 2.5 * sigma * sigma + 0.03;
+    double thresh = hard_thresh * sigma;
+    double inv_sig2 = 1.0 / (sigma * sigma > 1e-12 ? sigma * sigma : 1e-12);
+
+    double group_dct[RECON_BM3D_MAX_N2 * RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double patch_in[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double patch_out[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double z_vec[RECON_BM3D_MAX_N2];
+    ReconBM3DMatch matches[RECON_BM3D_MAX_N2];
+
+    size_t max_y = h - n1;
+    size_t max_x = w - n1;
+
+    for (size_t ry = 0; ; ry += step) {
+        if (ry > max_y) ry = max_y;
+        for (size_t rx = 0; ; rx += step) {
+            if (rx > max_x) rx = max_x;
+
+            size_t M = recon_denoise_find_matches(
+                guide_ch, h, w, ry, rx, n1, search_rad, max_group, tau_match, matches
+            );
+
+            /* 2D DCT of every patch in group */
+            for (size_t m = 0; m < M; ++m) {
+                for (size_t py = 0; py < n1; ++py) {
+                    const float* row = noisy_ch + (matches[m].y + py) * w + matches[m].x;
+                    for (size_t px = 0; px < n1; ++px) patch_in[py * n1 + px] = (double)row[px];
+                }
+                recon_denoise_dct2d_fwd(dct_c, patch_in, group_dct + m * n1_sq, n1);
+            }
+
+            /* 1D WHT along 3rd dimension + hard thresholding + inverse 1D WHT */
+            size_t nz_count = 0;
+            for (size_t p = 0; p < n1_sq; ++p) {
+                for (size_t m = 0; m < M; ++m) z_vec[m] = group_dct[m * n1_sq + p];
+                recon_denoise_wht1d_ortho(z_vec, M);
+                for (size_t m = 0; m < M; ++m) {
+                    /* Preserve 3D DC coefficient (p == 0 && m == 0) */
+                    if ((p == 0 && m == 0) || fabs(z_vec[m]) >= thresh) {
+                        nz_count++;
+                    } else {
+                        z_vec[m] = 0.0;
+                    }
+                }
+                recon_denoise_wht1d_ortho(z_vec, M);
+                for (size_t m = 0; m < M; ++m) group_dct[m * n1_sq + p] = z_vec[m];
+            }
+
+            double group_w = (nz_count > 0) ? (inv_sig2 / (double)nz_count) : inv_sig2;
+
+            /* Inverse 2D DCT + Kaiser-weighted aggregation */
+            for (size_t m = 0; m < M; ++m) {
+                recon_denoise_dct2d_inv(dct_c, group_dct + m * n1_sq, patch_out, n1);
+                for (size_t py = 0; py < n1; ++py) {
+                    size_t dst_row = (matches[m].y + py) * w + matches[m].x;
+                    for (size_t px = 0; px < n1; ++px) {
+                        double wk = group_w * kaiser[py * n1 + px];
+                        num_buf[dst_row + px] += wk * patch_out[py * n1 + px];
+                        den_buf[dst_row + px] += wk;
+                    }
+                }
+            }
+
+            if (rx == max_x) break;
+        }
+        if (ry == max_y) break;
+    }
+
+    for (size_t i = 0; i < hw; ++i) {
+        basic_ch[i] = (den_buf[i] > 1e-12) ? (float)(num_buf[i] / den_buf[i]) : noisy_ch[i];
+    }
+}
+
+static void recon_denoise_bm3d_stage2_channel(
+    const float* noisy_ch,
+    const float* basic_ch,
+    const float* guide_basic,
+    float* out_ch,
+    double* num_buf,
+    double* den_buf,
+    size_t h,
+    size_t w,
+    size_t n1,
+    size_t search_rad,
+    size_t step,
+    size_t max_group,
+    double sigma,
+    const double* dct_c,
+    const double* kaiser
+) {
+    size_t hw = h * w;
+    size_t n1_sq = n1 * n1;
+    memset(num_buf, 0, hw * sizeof(double));
+    memset(den_buf, 0, hw * sizeof(double));
+
+    double sig2 = sigma * sigma > 1e-12 ? sigma * sigma : 1e-12;
+    double tau_match = 1.5 * sig2 + 0.004;
+
+    double g_noisy[RECON_BM3D_MAX_N2 * RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double g_basic[RECON_BM3D_MAX_N2 * RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double patch_in[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double patch_out[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double zn[RECON_BM3D_MAX_N2];
+    double zb[RECON_BM3D_MAX_N2];
+    ReconBM3DMatch matches[RECON_BM3D_MAX_N2];
+
+    size_t max_y = h - n1;
+    size_t max_x = w - n1;
+
+    for (size_t ry = 0; ; ry += step) {
+        if (ry > max_y) ry = max_y;
+        for (size_t rx = 0; ; rx += step) {
+            if (rx > max_x) rx = max_x;
+
+            size_t M = recon_denoise_find_matches(
+                guide_basic, h, w, ry, rx, n1, search_rad, max_group, tau_match, matches
+            );
+
+            for (size_t m = 0; m < M; ++m) {
+                for (size_t py = 0; py < n1; ++py) {
+                    const float* rn = noisy_ch + (matches[m].y + py) * w + matches[m].x;
+                    for (size_t px = 0; px < n1; ++px) patch_in[py * n1 + px] = (double)rn[px];
+                }
+                recon_denoise_dct2d_fwd(dct_c, patch_in, g_noisy + m * n1_sq, n1);
+
+                for (size_t py = 0; py < n1; ++py) {
+                    const float* rb = basic_ch + (matches[m].y + py) * w + matches[m].x;
+                    for (size_t px = 0; px < n1; ++px) patch_in[py * n1 + px] = (double)rb[px];
+                }
+                recon_denoise_dct2d_fwd(dct_c, patch_in, g_basic + m * n1_sq, n1);
+            }
+
+            /* Empirical 3D Wiener shrinkage */
+            double wie_sum_sq = 0.0;
+            for (size_t p = 0; p < n1_sq; ++p) {
+                for (size_t m = 0; m < M; ++m) {
+                    zn[m] = g_noisy[m * n1_sq + p];
+                    zb[m] = g_basic[m * n1_sq + p];
+                }
+                recon_denoise_wht1d_ortho(zn, M);
+                recon_denoise_wht1d_ortho(zb, M);
+                for (size_t m = 0; m < M; ++m) {
+                    double b2 = zb[m] * zb[m];
+                    double w_wie = (p == 0 && m == 0) ? 1.0 : (b2 / (b2 + sig2));
+                    zn[m] *= w_wie;
+                    wie_sum_sq += w_wie * w_wie;
+                }
+                recon_denoise_wht1d_ortho(zn, M);
+                for (size_t m = 0; m < M; ++m) g_noisy[m * n1_sq + p] = zn[m];
+            }
+
+            double group_w = (wie_sum_sq > 1e-12) ? (1.0 / (sig2 * wie_sum_sq)) : (1.0 / sig2);
+
+            for (size_t m = 0; m < M; ++m) {
+                recon_denoise_dct2d_inv(dct_c, g_noisy + m * n1_sq, patch_out, n1);
+                for (size_t py = 0; py < n1; ++py) {
+                    size_t dst_row = (matches[m].y + py) * w + matches[m].x;
+                    for (size_t px = 0; px < n1; ++px) {
+                        double wk = group_w * kaiser[py * n1 + px];
+                        num_buf[dst_row + px] += wk * patch_out[py * n1 + px];
+                        den_buf[dst_row + px] += wk;
+                    }
+                }
+            }
+
+            if (rx == max_x) break;
+        }
+        if (ry == max_y) break;
+    }
+
+    for (size_t i = 0; i < hw; ++i) {
+        out_ch[i] = (den_buf[i] > 1e-12) ? (float)(num_buf[i] / den_buf[i]) : basic_ch[i];
+    }
+}
+
+bool rcre_recon_denoise_bm3d(
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconBM3DConfig* cfg_in
+) {
+    if (!scratch || !in || !out || channels == 0 || height == 0 || width == 0) return false;
+
+    RCRE_ReconBM3DConfig cfg = {
+        .sigma = 0.05f,
+        .patch_size = 8,
+        .search_rad = 10,
+        .step = 3,
+        .max_group = 16,
+        .hard_thresh = 2.7f
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.sigma <= 0.0f) {
+        memcpy(out, in, channels * height * width * sizeof(float));
+        return true;
+    }
+
+    size_t n1 = cfg.patch_size == 4 ? 4 : 8;
+    if (height < n1 || width < n1) n1 = 4;
+    if (height < n1 || width < n1) return false;
+
+    size_t step = cfg.step > 0 ? cfg.step : 3;
+    size_t max_group = cfg.max_group;
+    if (max_group == 0 || max_group > RECON_BM3D_MAX_N2) max_group = RECON_BM3D_MAX_N2;
+    max_group = recon_denoise_floor_pow2(max_group);
+    double hard_thresh = cfg.hard_thresh > 0.0f ? (double)cfg.hard_thresh : 2.7;
+
+    double dct_c[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    double kaiser[RECON_BM3D_MAX_N1 * RECON_BM3D_MAX_N1];
+    recon_denoise_build_dct_mat(dct_c, n1);
+    recon_denoise_build_kaiser2d(kaiser, n1, 2.0);
+
+    size_t hw = height * width;
+    size_t n = channels * hw;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* work_in = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* basic = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* work_out = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    double* num_buf = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* den_buf = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    if (!work_in || !basic || !work_out || !num_buf || !den_buf) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    if (channels == 3) {
+        /* Exact orthonormal Opponent Color Transform (Q^T Q = I) for CBM3D:
+         * preserves IID N(0, sigma^2) noise independence & variance across all 3 channels. */
+        const double inv_s3 = 1.0 / sqrt(3.0);
+        const double inv_s2 = 1.0 / sqrt(2.0);
+        const double inv_s6 = 1.0 / sqrt(6.0);
+        const float* R = in;
+        const float* G = in + hw;
+        const float* B = in + 2 * hw;
+        float* Y = work_in;
+        float* U = work_in + hw;
+        float* V = work_in + 2 * hw;
+        for (size_t i = 0; i < hw; ++i) {
+            double r = R[i], g = G[i], b = B[i];
+            Y[i] = (float)(inv_s3 * (r + g + b));
+            U[i] = (float)(inv_s2 * (r - b));
+            V[i] = (float)(inv_s6 * (r - 2.0 * g + b));
+        }
+        /* Collaboratively filter decorrelated Opponent channels (Y, U, V) with exact sigma */
+        for (size_t c = 0; c < 3; ++c) {
+            recon_denoise_bm3d_stage1_channel(
+                work_in + c * hw, work_in + c * hw, basic + c * hw, num_buf, den_buf,
+                height, width, n1, cfg.search_rad, step, max_group,
+                (double)cfg.sigma, hard_thresh, dct_c, kaiser
+            );
+        }
+        for (size_t c = 0; c < 3; ++c) {
+            recon_denoise_bm3d_stage2_channel(
+                work_in + c * hw, basic + c * hw, basic + c * hw, work_out + c * hw, num_buf, den_buf,
+                height, width, n1, cfg.search_rad, step, max_group,
+                (double)cfg.sigma, dct_c, kaiser
+            );
+        }
+        /* Exact transpose inverse Q^T -> RGB */
+        float* Ro = out;
+        float* Go = out + hw;
+        float* Bo = out + 2 * hw;
+        const float* Yo = work_out;
+        const float* Uo = work_out + hw;
+        const float* Vo = work_out + 2 * hw;
+        for (size_t i = 0; i < hw; ++i) {
+            double yv = Yo[i], uv = Uo[i], vv = Vo[i];
+            Ro[i] = (float)(inv_s3 * yv + inv_s2 * uv + inv_s6 * vv);
+            Go[i] = (float)(inv_s3 * yv - 2.0 * inv_s6 * vv);
+            Bo[i] = (float)(inv_s3 * yv - inv_s2 * uv + inv_s6 * vv);
+        }
+    } else {
+        for (size_t c = 0; c < channels; ++c) {
+            recon_denoise_bm3d_stage1_channel(
+                in + c * hw, in + c * hw, basic + c * hw, num_buf, den_buf,
+                height, width, n1, cfg.search_rad, step, max_group,
+                (double)cfg.sigma, hard_thresh, dct_c, kaiser
+            );
+            recon_denoise_bm3d_stage2_channel(
+                in + c * hw, basic + c * hw, basic + c * hw, out + c * hw, num_buf, den_buf,
+                height, width, n1, cfg.search_rad, step, max_group,
+                (double)cfg.sigma, dct_c, kaiser
+            );
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* --- Source: inpaint.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file inpaint.c
+ * @brief Phase R2: Telea FMM, Harmonic/Biharmonic PDE, Criminisi Exemplar & PatchMatch Inpainting
+ */
+
+#include <math.h>
+#include <string.h>
+
+/* ========================================================================= */
+/* Internal Helpers (unique prefix: recon_inpaint_)                          */
+/* ========================================================================= */
+
+enum {
+    RECON_FMM_KNOWN   = 0,
+    RECON_FMM_BAND    = 1,
+    RECON_FMM_UNKNOWN = 2
+};
+
+typedef struct {
+    size_t idx;
+    float  t;
+} ReconFMMNode;
+
+typedef struct {
+    ReconFMMNode* data;
+    size_t        size;
+    size_t        cap;
+} ReconFMMHeap;
+
+static void recon_inpaint_heap_push(ReconFMMHeap* h, size_t idx, float t) {
+    if (h->size >= h->cap) return;
+    size_t i = h->size++;
+    h->data[i] = (ReconFMMNode){ .idx = idx, .t = t };
+    while (i > 0) {
+        size_t p = (i - 1) >> 1;
+        if (h->data[p].t <= h->data[i].t) break;
+        ReconFMMNode tmp = h->data[p];
+        h->data[p] = h->data[i];
+        h->data[i] = tmp;
+        i = p;
+    }
+}
+
+static ReconFMMNode recon_inpaint_heap_pop(ReconFMMHeap* h) {
+    ReconFMMNode top = h->data[0];
+    h->data[0] = h->data[--h->size];
+    size_t i = 0;
+    for (;;) {
+        size_t l = (i << 1) + 1;
+        size_t r = l + 1;
+        size_t s = i;
+        if (l < h->size && h->data[l].t < h->data[s].t) s = l;
+        if (r < h->size && h->data[r].t < h->data[s].t) s = r;
+        if (s == i) break;
+        ReconFMMNode tmp = h->data[i];
+        h->data[i] = h->data[s];
+        h->data[s] = tmp;
+        i = s;
+    }
+    return top;
+}
+
+static float recon_inpaint_solve_eikonal(
+    const float* T,
+    const uint8_t* flag,
+    size_t h,
+    size_t w,
+    size_t y1,
+    size_t x1,
+    size_t y2,
+    size_t x2
+) {
+    const float big = 1e6f;
+    bool k1 = (y1 < h && x1 < w && flag[y1 * w + x1] == RECON_FMM_KNOWN);
+    bool k2 = (y2 < h && x2 < w && flag[y2 * w + x2] == RECON_FMM_KNOWN);
+    if (k1 && k2) {
+        float t1 = T[y1 * w + x1];
+        float t2 = T[y2 * w + x2];
+        float r = sqrtf(fmaxf(2.0f - (t1 - t2) * (t1 - t2), 0.0f));
+        float s = 0.5f * (t1 + t2 + r);
+        if (s >= t1 && s >= t2) return s;
+        return (t1 < t2 ? t1 : t2) + 1.0f;
+    }
+    if (k1) return T[y1 * w + x1] + 1.0f;
+    if (k2) return T[y2 * w + x2] + 1.0f;
+    return big;
+}
+
+static float recon_inpaint_fmm_distance(
+    const float* T,
+    const uint8_t* flag,
+    size_t h,
+    size_t w,
+    size_t y,
+    size_t x
+) {
+    size_t ym = (y > 0) ? (y - 1) : h;
+    size_t yp = (y + 1 < h) ? (y + 1) : h;
+    size_t xm = (x > 0) ? (x - 1) : w;
+    size_t xp = (x + 1 < w) ? (x + 1) : w;
+
+    float d0 = recon_inpaint_solve_eikonal(T, flag, h, w, ym, x, y, xm);
+    float d1 = recon_inpaint_solve_eikonal(T, flag, h, w, yp, x, y, xm);
+    float d2 = recon_inpaint_solve_eikonal(T, flag, h, w, ym, x, y, xp);
+    float d3 = recon_inpaint_solve_eikonal(T, flag, h, w, yp, x, y, xp);
+    float m01 = d0 < d1 ? d0 : d1;
+    float m23 = d2 < d3 ? d2 : d3;
+    return m01 < m23 ? m01 : m23;
+}
+
+/* ========================================================================= */
+/* 1. Telea Fast Marching Method (FMM) Inpainting                            */
+/* ========================================================================= */
+
+bool rcre_recon_inpaint_telea(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t radius
+) {
+    if (!scratch || !in || !mask || !out || channels == 0 || height == 0 || width == 0) return false;
+    if (radius == 0) radius = 3;
+
+    size_t hw = height * width;
+    if (out != in) memcpy(out, in, channels * hw * sizeof(float));
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    uint8_t* flag = (uint8_t*)rcre_arena_alloc(scratch, hw * sizeof(uint8_t), 64);
+    float* T = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+    /* Allow duplicate heap entries on decrease-key up to 8*hw */
+    size_t heap_cap = hw * 8 + 64;
+    ReconFMMNode* heap_buf = (ReconFMMNode*)rcre_arena_alloc(scratch, heap_cap * sizeof(ReconFMMNode), 64);
+    if (!flag || !T || !heap_buf) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    for (size_t i = 0; i < hw; ++i) {
+        if (mask[i] > 0.5f) {
+            flag[i] = RECON_FMM_KNOWN;
+            T[i] = 0.0f;
+        } else {
+            flag[i] = RECON_FMM_UNKNOWN;
+            T[i] = 1e6f;
+        }
+    }
+
+    ReconFMMHeap heap = { .data = heap_buf, .size = 0, .cap = heap_cap };
+    static const ptrdiff_t dy4[4] = { -1, 1, 0, 0 };
+    static const ptrdiff_t dx4[4] = { 0, 0, -1, 1 };
+
+    /* Seed narrow band with unknown pixels 4-adjacent to known pixels */
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            size_t idx = y * width + x;
+            if (flag[idx] != RECON_FMM_UNKNOWN) continue;
+            bool touches_known = false;
+            for (int d = 0; d < 4; ++d) {
+                ptrdiff_t ny = (ptrdiff_t)y + dy4[d];
+                ptrdiff_t nx = (ptrdiff_t)x + dx4[d];
+                if (ny >= 0 && ny < (ptrdiff_t)height && nx >= 0 && nx < (ptrdiff_t)width) {
+                    if (flag[(size_t)ny * width + (size_t)nx] == RECON_FMM_KNOWN) {
+                        touches_known = true;
+                        break;
+                    }
+                }
+            }
+            if (touches_known) {
+                flag[idx] = RECON_FMM_BAND;
+                T[idx] = recon_inpaint_fmm_distance(T, flag, height, width, y, x);
+                recon_inpaint_heap_push(&heap, idx, T[idx]);
+            }
+        }
+    }
+
+    ptrdiff_t rad = (ptrdiff_t)radius;
+    double rad2 = (double)(radius * radius);
+
+    while (heap.size > 0) {
+        ReconFMMNode cur = recon_inpaint_heap_pop(&heap);
+        size_t idx = cur.idx;
+        if (flag[idx] == RECON_FMM_KNOWN) continue;
+
+        size_t y = idx / width;
+        size_t x = idx % width;
+
+        /* Estimate normal grad(T) at (y, x) */
+        double grad_tx = 0.0, grad_ty = 0.0;
+        if (x > 0 && x + 1 < width && flag[y * width + x - 1] == RECON_FMM_KNOWN && flag[y * width + x + 1] == RECON_FMM_KNOWN) {
+            grad_tx = 0.5 * ((double)T[y * width + x + 1] - (double)T[y * width + x - 1]);
+        } else if (x > 0 && flag[y * width + x - 1] == RECON_FMM_KNOWN) {
+            grad_tx = (double)T[idx] - (double)T[y * width + x - 1];
+        } else if (x + 1 < width && flag[y * width + x + 1] == RECON_FMM_KNOWN) {
+            grad_tx = (double)T[y * width + x + 1] - (double)T[idx];
+        }
+        if (y > 0 && y + 1 < height && flag[(y - 1) * width + x] == RECON_FMM_KNOWN && flag[(y + 1) * width + x] == RECON_FMM_KNOWN) {
+            grad_ty = 0.5 * ((double)T[(y + 1) * width + x] - (double)T[(y - 1) * width + x]);
+        } else if (y > 0 && flag[(y - 1) * width + x] == RECON_FMM_KNOWN) {
+            grad_ty = (double)T[idx] - (double)T[(y - 1) * width + x];
+        } else if (y + 1 < height && flag[(y + 1) * width + x] == RECON_FMM_KNOWN) {
+            grad_ty = (double)T[(y + 1) * width + x] - (double)T[idx];
+        }
+        double gn = hypot(grad_tx, grad_ty);
+        if (gn > 1e-8) { grad_tx /= gn; grad_ty /= gn; }
+
+        /* Telea weighted gradient transport over known neighbors within radius */
+        for (size_t c = 0; c < channels; ++c) {
+            float* oc = out + c * hw;
+            double ia_num = 0.0;
+            double w_sum = 0.0;
+
+            for (ptrdiff_t dy = -rad; dy <= rad; ++dy) {
+                ptrdiff_t qy = (ptrdiff_t)y + dy;
+                if (qy < 0 || qy >= (ptrdiff_t)height) continue;
+                for (ptrdiff_t dx = -rad; dx <= rad; ++dx) {
+                    ptrdiff_t qx = (ptrdiff_t)x + dx;
+                    if (qx < 0 || qx >= (ptrdiff_t)width) continue;
+                    double r2 = (double)(dy * dy + dx * dx);
+                    if (r2 == 0.0 || r2 > rad2) continue;
+                    size_t qidx = (size_t)qy * width + (size_t)qx;
+                    if (flag[qidx] != RECON_FMM_KNOWN) continue;
+
+                    double r_len = sqrt(r2);
+                    double rx = (double)((ptrdiff_t)x - qx);
+                    double ry = (double)((ptrdiff_t)y - qy);
+                    double dir = fabs((rx * grad_tx + ry * grad_ty) / r_len);
+                    if (dir < 1e-6) dir = 1e-6;
+                    double dst = 1.0 / (r2 * r_len);
+                    double lev = 1.0 / (1.0 + fabs((double)T[idx] - (double)T[qidx]));
+                    double wgt = dir * dst * lev;
+
+                    /* Image gradient at q using known neighbors */
+                    double gix = 0.0, giy = 0.0;
+                    if (qx > 0 && qx + 1 < (ptrdiff_t)width &&
+                        flag[(size_t)qy * width + (size_t)(qx - 1)] == RECON_FMM_KNOWN &&
+                        flag[(size_t)qy * width + (size_t)(qx + 1)] == RECON_FMM_KNOWN) {
+                        gix = 0.5 * ((double)oc[(size_t)qy * width + (size_t)(qx + 1)] -
+                                     (double)oc[(size_t)qy * width + (size_t)(qx - 1)]);
+                    }
+                    if (qy > 0 && qy + 1 < (ptrdiff_t)height &&
+                        flag[(size_t)(qy - 1) * width + (size_t)qx] == RECON_FMM_KNOWN &&
+                        flag[(size_t)(qy + 1) * width + (size_t)qx] == RECON_FMM_KNOWN) {
+                        giy = 0.5 * ((double)oc[(size_t)(qy + 1) * width + (size_t)qx] -
+                                     (double)oc[(size_t)(qy - 1) * width + (size_t)qx]);
+                    }
+
+                    double val = (double)oc[qidx] + gix * rx + giy * ry;
+                    ia_num += wgt * val;
+                    w_sum += wgt;
+                }
+            }
+            if (w_sum > 1e-12) {
+                double v = ia_num / w_sum;
+                if (v < 0.0) v = 0.0;
+                if (v > 1.0) v = 1.0;
+                oc[idx] = (float)v;
+            }
+        }
+
+        flag[idx] = RECON_FMM_KNOWN;
+
+        /* Advance narrow band to 4-neighbors */
+        for (int d = 0; d < 4; ++d) {
+            ptrdiff_t ny = (ptrdiff_t)y + dy4[d];
+            ptrdiff_t nx = (ptrdiff_t)x + dx4[d];
+            if (ny < 0 || ny >= (ptrdiff_t)height || nx < 0 || nx >= (ptrdiff_t)width) continue;
+            size_t nidx = (size_t)ny * width + (size_t)nx;
+            if (flag[nidx] == RECON_FMM_KNOWN) continue;
+            float new_t = recon_inpaint_fmm_distance(T, flag, height, width, (size_t)ny, (size_t)nx);
+            if (flag[nidx] == RECON_FMM_UNKNOWN || new_t < T[nidx]) {
+                T[nidx] = new_t;
+                flag[nidx] = RECON_FMM_BAND;
+                recon_inpaint_heap_push(&heap, nidx, new_t);
+            }
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 2. Harmonic (order=1) & Biharmonic (order=2) PDE Inpainting               */
+/* ========================================================================= */
+
+bool rcre_recon_inpaint_harmonic(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    int order,
+    size_t max_iters,
+    double tol
+) {
+    if (!scratch || !in || !mask || !out || channels == 0 || height == 0 || width == 0) return false;
+    if (order != 1 && order != 2) return false;
+    if (max_iters == 0) max_iters = 400;
+    if (tol <= 0.0) tol = 1e-5;
+
+    /* Warm-start with Telea FMM for rapid PDE convergence */
+    if (!rcre_recon_inpaint_telea(scratch, in, mask, out, channels, height, width, 3)) {
+        return false;
+    }
+
+    size_t hw = height * width;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    double* u = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* v = (order == 2) ? (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64) : nullptr;
+    if (!u || (order == 2 && !v)) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    const double omega = (order == 1) ? 1.75 : 1.0;
+
+    for (size_t c = 0; c < channels; ++c) {
+        float* oc = out + c * hw;
+        for (size_t i = 0; i < hw; ++i) u[i] = (double)oc[i];
+
+        if (order == 1) {
+            /* Red-Black SOR for discrete Laplace equation Delta u = 0 */
+            for (size_t it = 0; it < max_iters; ++it) {
+                double max_diff = 0.0;
+                for (int color = 0; color < 2; ++color) {
+                    for (size_t y = 0; y < height; ++y) {
+                        for (size_t x = (y + (size_t)color) & 1u; x < width; x += 2) {
+                            size_t idx = y * width + x;
+                            if (mask[idx] > 0.5f) continue;
+                            double sum = 0.0;
+                            int cnt = 0;
+                            if (y > 0) { sum += u[idx - width]; cnt++; }
+                            if (y + 1 < height) { sum += u[idx + width]; cnt++; }
+                            if (x > 0) { sum += u[idx - 1]; cnt++; }
+                            if (x + 1 < width) { sum += u[idx + 1]; cnt++; }
+                            if (cnt == 0) continue;
+                            double gs = sum / (double)cnt;
+                            double next = u[idx] + omega * (gs - u[idx]);
+                            double diff = fabs(next - u[idx]);
+                            if (diff > max_diff) max_diff = diff;
+                            u[idx] = next;
+                        }
+                    }
+                }
+                if (max_diff < tol) break;
+            }
+        } else {
+            /* Biharmonic Delta^2 u = 0 via damped (omega = 0.5) 13-point stencil:
+             * lambda_max(Delta_h^2) = 64 -> undamped Jacobi (64/20 = 3.2) diverges,
+             * while omega = 0.5 gives spectral radius < 1 and monotone convergence. */
+            const double biharm_omega = 0.5;
+            for (size_t it = 0; it < max_iters; ++it) {
+                memcpy(v, u, hw * sizeof(double));
+                double max_diff = 0.0;
+                for (size_t y = 0; y < height; ++y) {
+                    for (size_t x = 0; x < width; ++x) {
+                        size_t idx = y * width + x;
+                        if (mask[idx] > 0.5f) continue;
+                        if (y >= 2 && y + 2 < height && x >= 2 && x + 2 < width) {
+                            double n1 = v[(y - 1) * width + x] + v[(y + 1) * width + x] +
+                                        v[y * width + (x - 1)] + v[y * width + (x + 1)];
+                            double d1 = v[(y - 1) * width + (x - 1)] + v[(y - 1) * width + (x + 1)] +
+                                        v[(y + 1) * width + (x - 1)] + v[(y + 1) * width + (x + 1)];
+                            double n2 = v[(y - 2) * width + x] + v[(y + 2) * width + x] +
+                                        v[y * width + (x - 2)] + v[y * width + (x + 2)];
+                            /* 20*u = 8*n1 - 2*d1 - n2 */
+                            double target = (8.0 * n1 - 2.0 * d1 - n2) / 20.0;
+                            double next = v[idx] + biharm_omega * (target - v[idx]);
+                            double diff = fabs(next - v[idx]);
+                            if (diff > max_diff) max_diff = diff;
+                            u[idx] = next;
+                        } else {
+                            /* Fallback harmonic at 2-pixel image border */
+                            double sum = 0.0;
+                            int cnt = 0;
+                            if (y > 0) { sum += v[idx - width]; cnt++; }
+                            if (y + 1 < height) { sum += v[idx + width]; cnt++; }
+                            if (x > 0) { sum += v[idx - 1]; cnt++; }
+                            if (x + 1 < width) { sum += v[idx + 1]; cnt++; }
+                            if (cnt > 0) u[idx] = sum / (double)cnt;
+                        }
+                    }
+                }
+                if (max_diff < tol) break;
+            }
+        }
+
+        for (size_t i = 0; i < hw; ++i) {
+            if (mask[i] <= 0.5f) {
+                double val = u[i];
+                if (val < 0.0) val = 0.0;
+                if (val > 1.0) val = 1.0;
+                oc[i] = (float)val;
+            }
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 3. Criminisi Exemplar-Based Inpainting (2004)                             */
+/* ========================================================================= */
+
+bool rcre_recon_inpaint_criminisi(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    const RCRE_ReconCriminisiConfig* cfg_in
+) {
+    if (!scratch || !in || !mask || !out || channels == 0 || height == 0 || width == 0) return false;
+
+    RCRE_ReconCriminisiConfig cfg = { .patch_rad = 3, .search_rad = 0 };
+    if (cfg_in) cfg = *cfg_in;
+    size_t pr = cfg.patch_rad > 0 ? cfg.patch_rad : 3;
+    if (2 * pr + 1 >= height || 2 * pr + 1 >= width) {
+        pr = (height < width ? height : width) / 4;
+        if (pr == 0) return rcre_recon_inpaint_telea(scratch, in, mask, out, channels, height, width, 2);
+    }
+
+    size_t hw = height * width;
+    if (out != in) memcpy(out, in, channels * hw * sizeof(float));
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    uint8_t* filled = (uint8_t*)rcre_arena_alloc(scratch, hw * sizeof(uint8_t), 64);
+    uint8_t* valid_src = (uint8_t*)rcre_arena_alloc(scratch, hw * sizeof(uint8_t), 64);
+    float* conf = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+    if (!filled || !valid_src || !conf) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    size_t remaining = 0;
+    for (size_t i = 0; i < hw; ++i) {
+        if (mask[i] > 0.5f) {
+            filled[i] = 1;
+            conf[i] = 1.0f;
+        } else {
+            filled[i] = 0;
+            conf[i] = 0.0f;
+            remaining++;
+        }
+    }
+    if (remaining == 0) {
+        rcre_arena_temp_end(tmp);
+        return true;
+    }
+
+    /* Precompute centers of completely known source patches (never overlap initial hole) */
+    memset(valid_src, 0, hw * sizeof(uint8_t));
+    size_t num_valid_src = 0;
+    for (size_t y = pr; y + pr < height; ++y) {
+        for (size_t x = pr; x + pr < width; ++x) {
+            bool ok = true;
+            for (ptrdiff_t dy = -(ptrdiff_t)pr; dy <= (ptrdiff_t)pr && ok; ++dy) {
+                for (ptrdiff_t dx = -(ptrdiff_t)pr; dx <= (ptrdiff_t)pr; ++dx) {
+                    if (mask[(size_t)((ptrdiff_t)y + dy) * width + (size_t)((ptrdiff_t)x + dx)] <= 0.5f) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok) {
+                valid_src[y * width + x] = 1;
+                num_valid_src++;
+            }
+        }
+    }
+    if (num_valid_src == 0) {
+        rcre_arena_temp_end(tmp);
+        return rcre_recon_inpaint_telea(scratch, in, mask, out, channels, height, width, 3);
+    }
+
+    ptrdiff_t ipr = (ptrdiff_t)pr;
+    double patch_area = (double)((2 * pr + 1) * (2 * pr + 1));
+
+    while (remaining > 0) {
+        /* 1. Find highest-priority boundary pixel p* = argmax C(p) * D(p) */
+        bool found_front = false;
+        size_t best_y = 0, best_x = 0;
+        double best_prio = -1.0;
+        float best_conf = 0.0f;
+
+        for (size_t y = 0; y < height; ++y) {
+            for (size_t x = 0; x < width; ++x) {
+                size_t idx = y * width + x;
+                if (filled[idx]) continue;
+                bool on_front = (y > 0 && filled[idx - width]) ||
+                                (y + 1 < height && filled[idx + width]) ||
+                                (x > 0 && filled[idx - 1]) ||
+                                (x + 1 < width && filled[idx + 1]);
+                if (!on_front) continue;
+
+                /* Confidence C(p) */
+                double c_sum = 0.0;
+                /* Normal n_p = grad(filled) */
+                double nx = ((x + 1 < width ? (double)filled[idx + 1] : 1.0) -
+                             (x > 0 ? (double)filled[idx - 1] : 1.0)) * 0.5;
+                double ny = ((y + 1 < height ? (double)filled[idx + width] : 1.0) -
+                             (y > 0 ? (double)filled[idx - width] : 1.0)) * 0.5;
+                double nlen = hypot(nx, ny);
+                if (nlen > 1e-8) { nx /= nlen; ny /= nlen; }
+
+                /* Strongest isophote in known part of patch */
+                double max_iso_dot = 0.01;
+                for (ptrdiff_t dy = -ipr; dy <= ipr; ++dy) {
+                    ptrdiff_t py = (ptrdiff_t)y + dy;
+                    if (py < 0 || py >= (ptrdiff_t)height) continue;
+                    for (ptrdiff_t dx = -ipr; dx <= ipr; ++dx) {
+                        ptrdiff_t px = (ptrdiff_t)x + dx;
+                        if (px < 0 || px >= (ptrdiff_t)width) continue;
+                        size_t pidx = (size_t)py * width + (size_t)px;
+                        if (!filled[pidx]) continue;
+                        c_sum += (double)conf[pidx];
+                        if (px > 0 && px + 1 < (ptrdiff_t)width && py > 0 && py + 1 < (ptrdiff_t)height &&
+                            filled[pidx - 1] && filled[pidx + 1] && filled[pidx - width] && filled[pidx + width]) {
+                            double gx = 0.0, gy = 0.0;
+                            for (size_t c = 0; c < channels; ++c) {
+                                const float* oc = out + c * hw;
+                                gx += 0.5 * ((double)oc[pidx + 1] - (double)oc[pidx - 1]);
+                                gy += 0.5 * ((double)oc[pidx + width] - (double)oc[pidx - width]);
+                            }
+                            gx /= (double)channels;
+                            gy /= (double)channels;
+                            /* Isophote = (-gy, gx) */
+                            double d = fabs((-gy) * nx + gx * ny);
+                            if (d > max_iso_dot) max_iso_dot = d;
+                        }
+                    }
+                }
+                double cp = c_sum / patch_area;
+                double prio = cp * max_iso_dot;
+                if (!found_front || prio > best_prio) {
+                    found_front = true;
+                    best_prio = prio;
+                    best_y = y;
+                    best_x = x;
+                    best_conf = (float)cp;
+                }
+            }
+        }
+        if (!found_front) break;
+
+        /* 2. Search best exemplar source patch q* minimizing SSD on known pixels */
+        size_t sy0 = pr, sy1 = height - pr - 1;
+        size_t sx0 = pr, sx1 = width - pr - 1;
+        if (cfg.search_rad > 0) {
+            size_t sr = cfg.search_rad;
+            if (best_y > sr + pr) sy0 = best_y - sr;
+            if (best_y + sr < sy1) sy1 = best_y + sr;
+            if (best_x > sr + pr) sx0 = best_x - sr;
+            if (best_x + sr < sx1) sx1 = best_x + sr;
+        }
+
+        size_t src_y = pr, src_x = pr;
+        double best_ssd = 1e30;
+        bool found_src = false;
+
+        for (size_t qy = sy0; qy <= sy1; ++qy) {
+            for (size_t qx = sx0; qx <= sx1; ++qx) {
+                if (!valid_src[qy * width + qx]) continue;
+                double ssd = 0.0;
+                for (ptrdiff_t dy = -ipr; dy <= ipr; ++dy) {
+                    ptrdiff_t ty = (ptrdiff_t)best_y + dy;
+                    if (ty < 0 || ty >= (ptrdiff_t)height) continue;
+                    size_t src_row = (size_t)((ptrdiff_t)qy + dy) * width;
+                    size_t dst_row = (size_t)ty * width;
+                    for (ptrdiff_t dx = -ipr; dx <= ipr; ++dx) {
+                        ptrdiff_t tx = (ptrdiff_t)best_x + dx;
+                        if (tx < 0 || tx >= (ptrdiff_t)width) continue;
+                        size_t tidx = dst_row + (size_t)tx;
+                        if (!filled[tidx]) continue;
+                        size_t sidx = src_row + (size_t)((ptrdiff_t)qx + dx);
+                        for (size_t c = 0; c < channels; ++c) {
+                            double d = (double)out[c * hw + tidx] - (double)out[c * hw + sidx];
+                            ssd += d * d;
+                        }
+                    }
+                    if (ssd >= best_ssd) break;
+                }
+                if (ssd < best_ssd) {
+                    best_ssd = ssd;
+                    src_y = qy;
+                    src_x = qx;
+                    found_src = true;
+                }
+            }
+        }
+        if (!found_src) {
+            /* Fall back to full scan if local search window had no fully valid source patch */
+            for (size_t qy = pr; qy + pr < height; ++qy) {
+                for (size_t qx = pr; qx + pr < width; ++qx) {
+                    if (valid_src[qy * width + qx]) { src_y = qy; src_x = qx; found_src = true; break; }
+                }
+                if (found_src) break;
+            }
+            if (!found_src) break;
+        }
+
+        /* 3. Copy missing pixels from best source patch and update confidence */
+        size_t newly_filled = 0;
+        for (ptrdiff_t dy = -ipr; dy <= ipr; ++dy) {
+            ptrdiff_t ty = (ptrdiff_t)best_y + dy;
+            if (ty < 0 || ty >= (ptrdiff_t)height) continue;
+            for (ptrdiff_t dx = -ipr; dx <= ipr; ++dx) {
+                ptrdiff_t tx = (ptrdiff_t)best_x + dx;
+                if (tx < 0 || tx >= (ptrdiff_t)width) continue;
+                size_t tidx = (size_t)ty * width + (size_t)tx;
+                if (filled[tidx]) continue;
+                size_t sidx = (size_t)((ptrdiff_t)src_y + dy) * width + (size_t)((ptrdiff_t)src_x + dx);
+                for (size_t c = 0; c < channels; ++c) {
+                    out[c * hw + tidx] = out[c * hw + sidx];
+                }
+                filled[tidx] = 1;
+                conf[tidx] = best_conf;
+                newly_filled++;
+            }
+        }
+        if (newly_filled == 0) break;
+        remaining -= newly_filled;
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 4. Barnes et al. (2009) PatchMatch NNF & Patch-Voting Inpainting          */
+/* ========================================================================= */
+
+static float recon_inpaint_patch_ssd(
+    const float* dst,
+    const float* src,
+    size_t channels,
+    size_t h,
+    size_t w,
+    size_t dy0,
+    size_t dx0,
+    size_t sy0,
+    size_t sx0,
+    size_t pr
+) {
+    size_t hw = h * w;
+    double acc = 0.0;
+    size_t cnt = 0;
+    ptrdiff_t ipr = (ptrdiff_t)pr;
+    for (ptrdiff_t dy = -ipr; dy <= ipr; ++dy) {
+        ptrdiff_t ty = (ptrdiff_t)dy0 + dy;
+        ptrdiff_t sy = (ptrdiff_t)sy0 + dy;
+        if (ty < 0 || ty >= (ptrdiff_t)h || sy < 0 || sy >= (ptrdiff_t)h) continue;
+        for (ptrdiff_t dx = -ipr; dx <= ipr; ++dx) {
+            ptrdiff_t tx = (ptrdiff_t)dx0 + dx;
+            ptrdiff_t sx = (ptrdiff_t)sx0 + dx;
+            if (tx < 0 || tx >= (ptrdiff_t)w || sx < 0 || sx >= (ptrdiff_t)w) continue;
+            size_t ti = (size_t)ty * w + (size_t)tx;
+            size_t si = (size_t)sy * w + (size_t)sx;
+            for (size_t c = 0; c < channels; ++c) {
+                double d = (double)dst[c * hw + ti] - (double)src[c * hw + si];
+                acc += d * d;
+            }
+            cnt++;
+        }
+    }
+    return cnt > 0 ? (float)(acc / (double)(cnt * channels)) : 1e30f;
+}
+
+bool rcre_recon_patchmatch_nnf(
+    RCRE_Arena* scratch,
+    const float* dst,
+    const float* src,
+    const float* src_valid_mask,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t patch_rad,
+    size_t iters,
+    uint64_t seed,
+    RCRE_ReconPatchMatchNNF* out_nnf
+) {
+    if (!scratch || !dst || !src || !out_nnf || channels == 0 || height == 0 || width == 0) return false;
+    if (!out_nnf->off_y || !out_nnf->off_x || !out_nnf->dist) return false;
+    if (iters == 0) iters = 4;
+
+    size_t hw = height * width;
+    out_nnf->height = height;
+    out_nnf->width = width;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    uint8_t* valid = (uint8_t*)rcre_arena_alloc(scratch, hw * sizeof(uint8_t), 64);
+    size_t* valid_list = (size_t*)rcre_arena_alloc(scratch, hw * sizeof(size_t), 64);
+    if (!valid || !valid_list) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    size_t valid_count = 0;
+    ptrdiff_t ipr = (ptrdiff_t)patch_rad;
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            bool ok = true;
+            if (src_valid_mask) {
+                for (ptrdiff_t dy = -ipr; dy <= ipr && ok; ++dy) {
+                    ptrdiff_t py = (ptrdiff_t)y + dy;
+                    if (py < 0 || py >= (ptrdiff_t)height) { ok = false; break; }
+                    for (ptrdiff_t dx = -ipr; dx <= ipr; ++dx) {
+                        ptrdiff_t px = (ptrdiff_t)x + dx;
+                        if (px < 0 || px >= (ptrdiff_t)width ||
+                            src_valid_mask[(size_t)py * width + (size_t)px] <= 0.5f) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            valid[y * width + x] = ok ? 1 : 0;
+            if (ok) valid_list[valid_count++] = y * width + x;
+        }
+    }
+    if (valid_count == 0) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    RCRE_RNG rng;
+    rcre_rng_pcg_init(&rng, seed);
+
+    /* Random initialization from valid source candidates */
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            size_t idx = y * width + x;
+            size_t pick = valid_list[rcre_rng_pcg_next_u64(&rng) % valid_count];
+            size_t sy = pick / width;
+            size_t sx = pick % width;
+            out_nnf->off_y[idx] = (int32_t)sy;
+            out_nnf->off_x[idx] = (int32_t)sx;
+            out_nnf->dist[idx] = recon_inpaint_patch_ssd(dst, src, channels, height, width, y, x, sy, sx, patch_rad);
+        }
+    }
+
+    size_t max_rad = height > width ? height : width;
+
+    for (size_t it = 0; it < iters; ++it) {
+        bool fwd = (it % 2) == 0;
+        ptrdiff_t y_start = fwd ? 0 : (ptrdiff_t)height - 1;
+        ptrdiff_t y_end   = fwd ? (ptrdiff_t)height : -1;
+        ptrdiff_t y_step  = fwd ? 1 : -1;
+        ptrdiff_t x_start = fwd ? 0 : (ptrdiff_t)width - 1;
+        ptrdiff_t x_end   = fwd ? (ptrdiff_t)width : -1;
+        ptrdiff_t x_step  = fwd ? 1 : -1;
+
+        for (ptrdiff_t y = y_start; y != y_end; y += y_step) {
+            for (ptrdiff_t x = x_start; x != x_end; x += x_step) {
+                size_t idx = (size_t)y * width + (size_t)x;
+                int32_t best_y = out_nnf->off_y[idx];
+                int32_t best_x = out_nnf->off_x[idx];
+                float best_d = out_nnf->dist[idx];
+
+                /* 1. Spatial propagation from already-visited neighbors */
+                ptrdiff_t ny = y - y_step;
+                if (ny >= 0 && ny < (ptrdiff_t)height) {
+                    size_t nidx = (size_t)ny * width + (size_t)x;
+                    ptrdiff_t cy = (ptrdiff_t)out_nnf->off_y[nidx] + y_step;
+                    ptrdiff_t cx = (ptrdiff_t)out_nnf->off_x[nidx];
+                    if (cy >= 0 && cy < (ptrdiff_t)height && cx >= 0 && cx < (ptrdiff_t)width &&
+                        valid[(size_t)cy * width + (size_t)cx]) {
+                        float d = recon_inpaint_patch_ssd(dst, src, channels, height, width, (size_t)y, (size_t)x, (size_t)cy, (size_t)cx, patch_rad);
+                        if (d < best_d) { best_d = d; best_y = (int32_t)cy; best_x = (int32_t)cx; }
+                    }
+                }
+                ptrdiff_t nx = x - x_step;
+                if (nx >= 0 && nx < (ptrdiff_t)width) {
+                    size_t nidx = (size_t)y * width + (size_t)nx;
+                    ptrdiff_t cy = (ptrdiff_t)out_nnf->off_y[nidx];
+                    ptrdiff_t cx = (ptrdiff_t)out_nnf->off_x[nidx] + x_step;
+                    if (cy >= 0 && cy < (ptrdiff_t)height && cx >= 0 && cx < (ptrdiff_t)width &&
+                        valid[(size_t)cy * width + (size_t)cx]) {
+                        float d = recon_inpaint_patch_ssd(dst, src, channels, height, width, (size_t)y, (size_t)x, (size_t)cy, (size_t)cx, patch_rad);
+                        if (d < best_d) { best_d = d; best_y = (int32_t)cy; best_x = (int32_t)cx; }
+                    }
+                }
+
+                /* 2. Exponentially decaying random search */
+                for (size_t rad = max_rad; rad >= 1; rad >>= 1) {
+                    ptrdiff_t ymin = (ptrdiff_t)best_y - (ptrdiff_t)rad;
+                    ptrdiff_t ymax = (ptrdiff_t)best_y + (ptrdiff_t)rad;
+                    ptrdiff_t xmin = (ptrdiff_t)best_x - (ptrdiff_t)rad;
+                    ptrdiff_t xmax = (ptrdiff_t)best_x + (ptrdiff_t)rad;
+                    if (ymin < 0) ymin = 0;
+                    if (ymax >= (ptrdiff_t)height) ymax = (ptrdiff_t)height - 1;
+                    if (xmin < 0) xmin = 0;
+                    if (xmax >= (ptrdiff_t)width) xmax = (ptrdiff_t)width - 1;
+                    size_t ry = (size_t)(ymin + (ptrdiff_t)(rcre_rng_pcg_next_u64(&rng) % (uint64_t)(ymax - ymin + 1)));
+                    size_t rx = (size_t)(xmin + (ptrdiff_t)(rcre_rng_pcg_next_u64(&rng) % (uint64_t)(xmax - xmin + 1)));
+                    if (valid[ry * width + rx]) {
+                        float d = recon_inpaint_patch_ssd(dst, src, channels, height, width, (size_t)y, (size_t)x, ry, rx, patch_rad);
+                        if (d < best_d) { best_d = d; best_y = (int32_t)ry; best_x = (int32_t)rx; }
+                    }
+                }
+
+                out_nnf->off_y[idx] = best_y;
+                out_nnf->off_x[idx] = best_x;
+                out_nnf->dist[idx] = best_d;
+            }
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+bool rcre_recon_inpaint_patchmatch(
+    RCRE_Arena* scratch,
+    const float* in,
+    const float* mask,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    size_t patch_rad,
+    size_t outer_iters,
+    size_t pm_iters,
+    uint64_t seed
+) {
+    if (!scratch || !in || !mask || !out || channels == 0 || height == 0 || width == 0) return false;
+    if (patch_rad == 0) patch_rad = 2;
+    if (outer_iters == 0) outer_iters = 6;
+    if (pm_iters == 0) pm_iters = 4;
+
+    /* Warm start hole using Telea FMM */
+    if (!rcre_recon_inpaint_telea(scratch, in, mask, out, channels, height, width, 3)) return false;
+
+    size_t hw = height * width;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    RCRE_ReconPatchMatchNNF nnf = {
+        .off_y = (int32_t*)rcre_arena_alloc(scratch, hw * sizeof(int32_t), 64),
+        .off_x = (int32_t*)rcre_arena_alloc(scratch, hw * sizeof(int32_t), 64),
+        .dist  = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64),
+        .height = height,
+        .width  = width
+    };
+    double* vote_num = (double*)rcre_arena_alloc(scratch, channels * hw * sizeof(double), 64);
+    double* vote_den = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    if (!nnf.off_y || !nnf.off_x || !nnf.dist || !vote_num || !vote_den) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    ptrdiff_t ipr = (ptrdiff_t)patch_rad;
+    for (size_t iter = 0; iter < outer_iters; ++iter) {
+        if (!rcre_recon_patchmatch_nnf(scratch, out, in, mask, channels, height, width,
+                                       patch_rad, pm_iters, seed + iter * 1009u, &nnf)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        memset(vote_num, 0, channels * hw * sizeof(double));
+        memset(vote_den, 0, hw * sizeof(double));
+
+        /* Patch voting across all overlapping matched patches */
+        for (size_t y = 0; y < height; ++y) {
+            for (size_t x = 0; x < width; ++x) {
+                size_t idx = y * width + x;
+                size_t sy = (size_t)nnf.off_y[idx];
+                size_t sx = (size_t)nnf.off_x[idx];
+                double wgt = 1.0 / (1e-4 + (double)nnf.dist[idx]);
+                for (ptrdiff_t dy = -ipr; dy <= ipr; ++dy) {
+                    ptrdiff_t ty = (ptrdiff_t)y + dy;
+                    ptrdiff_t qy = (ptrdiff_t)sy + dy;
+                    if (ty < 0 || ty >= (ptrdiff_t)height || qy < 0 || qy >= (ptrdiff_t)height) continue;
+                    for (ptrdiff_t dx = -ipr; dx <= ipr; ++dx) {
+                        ptrdiff_t tx = (ptrdiff_t)x + dx;
+                        ptrdiff_t qx = (ptrdiff_t)sx + dx;
+                        if (tx < 0 || tx >= (ptrdiff_t)width || qx < 0 || qx >= (ptrdiff_t)width) continue;
+                        size_t ti = (size_t)ty * width + (size_t)tx;
+                        if (mask[ti] > 0.5f) continue;
+                        size_t qi = (size_t)qy * width + (size_t)qx;
+                        vote_den[ti] += wgt;
+                        for (size_t c = 0; c < channels; ++c) {
+                            vote_num[c * hw + ti] += wgt * (double)in[c * hw + qi];
+                        }
+                    }
+                }
+            }
+        }
+        for (size_t i = 0; i < hw; ++i) {
+            if (mask[i] <= 0.5f && vote_den[i] > 1e-12) {
+                for (size_t c = 0; c < channels; ++c) {
+                    out[c * hw + i] = (float)(vote_num[c * hw + i] / vote_den[i]);
+                }
+            }
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* --- Source: mfsr.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file mfsr.c
+ * @brief Phase R2: Subpixel Shift Registration & Multi-Frame Super-Resolution (IBP + Huber-TV MAP)
+ */
+
+#include <math.h>
+#include <string.h>
+
+/* ========================================================================= */
+/* Internal Helpers (unique prefix: recon_mfsr_)                             */
+/* ========================================================================= */
+
+static inline ptrdiff_t recon_mfsr_clamp(ptrdiff_t v, ptrdiff_t n) {
+    if (v < 0) return 0;
+    if (v >= n) return n - 1;
+    return v;
+}
+
+static inline float recon_mfsr_sample_bilinear(
+    const float* img,
+    size_t h,
+    size_t w,
+    double y,
+    double x
+) {
+    ptrdiff_t y0 = (ptrdiff_t)floor(y);
+    ptrdiff_t x0 = (ptrdiff_t)floor(x);
+    double wy = y - (double)y0;
+    double wx = x - (double)x0;
+    size_t cy0 = (size_t)recon_mfsr_clamp(y0, (ptrdiff_t)h);
+    size_t cy1 = (size_t)recon_mfsr_clamp(y0 + 1, (ptrdiff_t)h);
+    size_t cx0 = (size_t)recon_mfsr_clamp(x0, (ptrdiff_t)w);
+    size_t cx1 = (size_t)recon_mfsr_clamp(x0 + 1, (ptrdiff_t)w);
+
+    double v00 = (double)img[cy0 * w + cx0];
+    double v01 = (double)img[cy0 * w + cx1];
+    double v10 = (double)img[cy1 * w + cx0];
+    double v11 = (double)img[cy1 * w + cx1];
+    double top = v00 * (1.0 - wx) + v01 * wx;
+    double bot = v10 * (1.0 - wx) + v11 * wx;
+    return (float)(top * (1.0 - wy) + bot * wy);
+}
+
+/** Forward bilinear warp: out[y, x] = in(y + dy, x + dx) */
+static void recon_mfsr_warp_forward(
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t h,
+    size_t w,
+    double dy,
+    double dx
+) {
+    size_t hw = h * w;
+    for (size_t c = 0; c < channels; ++c) {
+        const float* ic = in + c * hw;
+        float* oc = out + c * hw;
+        for (size_t y = 0; y < h; ++y) {
+            double sy = (double)y + dy;
+            for (size_t x = 0; x < w; ++x) {
+                oc[y * w + x] = recon_mfsr_sample_bilinear(ic, h, w, sy, (double)x + dx);
+            }
+        }
+    }
+}
+
+/** Exact mathematical adjoint (scatter transpose) of recon_mfsr_warp_forward */
+static void recon_mfsr_warp_adjoint(
+    const float* r,
+    float* x_adj,
+    double* acc_buf,
+    size_t channels,
+    size_t h,
+    size_t w,
+    double dy,
+    double dx
+) {
+    size_t hw = h * w;
+    for (size_t c = 0; c < channels; ++c) {
+        const float* rc = r + c * hw;
+        float* xc = x_adj + c * hw;
+        memset(acc_buf, 0, hw * sizeof(double));
+        for (size_t y = 0; y < h; ++y) {
+            double sy = (double)y + dy;
+            ptrdiff_t y0 = (ptrdiff_t)floor(sy);
+            double wy = sy - (double)y0;
+            size_t cy0 = (size_t)recon_mfsr_clamp(y0, (ptrdiff_t)h);
+            size_t cy1 = (size_t)recon_mfsr_clamp(y0 + 1, (ptrdiff_t)h);
+            for (size_t x = 0; x < w; ++x) {
+                double rv = (double)rc[y * w + x];
+                if (rv == 0.0) continue;
+                double sx = (double)x + dx;
+                ptrdiff_t x0 = (ptrdiff_t)floor(sx);
+                double wx = sx - (double)x0;
+                size_t cx0 = (size_t)recon_mfsr_clamp(x0, (ptrdiff_t)w);
+                size_t cx1 = (size_t)recon_mfsr_clamp(x0 + 1, (ptrdiff_t)w);
+                acc_buf[cy0 * w + cx0] += rv * (1.0 - wy) * (1.0 - wx);
+                acc_buf[cy0 * w + cx1] += rv * (1.0 - wy) * wx;
+                acc_buf[cy1 * w + cx0] += rv * wy * (1.0 - wx);
+                acc_buf[cy1 * w + cx1] += rv * wy * wx;
+            }
+        }
+        for (size_t i = 0; i < hw; ++i) xc[i] = (float)acc_buf[i];
+    }
+}
+
+/* ========================================================================= */
+/* 1. Subpixel Translation Estimation (Gauss-Newton Lucas-Kanade)            */
+/* ========================================================================= */
+
+bool rcre_recon_estimate_shift_subpixel(
+    RCRE_Arena* scratch,
+    const float* ref,
+    const float* mov,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float* out_dy,
+    float* out_dx
+) {
+    if (!scratch || !ref || !mov || !out_dy || !out_dx || channels == 0 || height < 4 || width < 4) {
+        return false;
+    }
+
+    size_t hw = height * width;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* ref_g = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+    float* mov_g = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+    if (!ref_g || !mov_g) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    /* Average channels into luma proxy and apply light separable [1,2,1]/4 smoothing
+     * so Gauss-Newton gradients are well-conditioned across sharp subpixel edges. */
+    float* ref_s = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+    float* mov_s = (float*)rcre_arena_alloc(scratch, hw * sizeof(float), 64);
+    if (!ref_s || !mov_s) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    double inv_c = 1.0 / (double)channels;
+    for (size_t i = 0; i < hw; ++i) {
+        double sr = 0.0, sm = 0.0;
+        for (size_t c = 0; c < channels; ++c) {
+            sr += (double)ref[c * hw + i];
+            sm += (double)mov[c * hw + i];
+        }
+        ref_g[i] = (float)(sr * inv_c);
+        mov_g[i] = (float)(sm * inv_c);
+    }
+    for (size_t y = 0; y < height; ++y) {
+        size_t ym = y > 0 ? y - 1 : 0;
+        size_t yp = y + 1 < height ? y + 1 : height - 1;
+        for (size_t x = 0; x < width; ++x) {
+            size_t xm = x > 0 ? x - 1 : 0;
+            size_t xp = x + 1 < width ? x + 1 : width - 1;
+            ref_s[y * width + x] = 0.25f * ref_g[y * width + x] +
+                0.125f * (ref_g[ym * width + x] + ref_g[yp * width + x] + ref_g[y * width + xm] + ref_g[y * width + xp]) +
+                0.0625f * (ref_g[ym * width + xm] + ref_g[ym * width + xp] + ref_g[yp * width + xm] + ref_g[yp * width + xp]);
+            mov_s[y * width + x] = 0.25f * mov_g[y * width + x] +
+                0.125f * (mov_g[ym * width + x] + mov_g[yp * width + x] + mov_g[y * width + xm] + mov_g[y * width + xp]) +
+                0.0625f * (mov_g[ym * width + xm] + mov_g[ym * width + xp] + mov_g[yp * width + xm] + mov_g[yp * width + xp]);
+        }
+    }
+
+    /* Coarse integer search in [-2, 2]^2 solving ref(y + dy, x + dx) ~= mov(y, x) */
+    double dy = 0.0, dx = 0.0;
+    double best_ssd = 1e30;
+    ptrdiff_t margin = 4;
+    if ((ptrdiff_t)height <= 2 * margin || (ptrdiff_t)width <= 2 * margin) margin = 1;
+
+    for (ptrdiff_t cy = -2; cy <= 2; ++cy) {
+        for (ptrdiff_t cx = -2; cx <= 2; ++cx) {
+            double ssd = 0.0;
+            for (ptrdiff_t y = margin; y < (ptrdiff_t)height - margin; ++y) {
+                for (ptrdiff_t x = margin; x < (ptrdiff_t)width - margin; ++x) {
+                    size_t ry = (size_t)recon_mfsr_clamp(y + cy, (ptrdiff_t)height);
+                    size_t rx = (size_t)recon_mfsr_clamp(x + cx, (ptrdiff_t)width);
+                    double d = (double)ref_s[ry * width + rx] - (double)mov_s[(size_t)y * width + (size_t)x];
+                    ssd += d * d;
+                }
+            }
+            if (ssd < best_ssd) {
+                best_ssd = ssd;
+                dy = (double)cy;
+                dx = (double)cx;
+            }
+        }
+    }
+
+    /* Subpixel Gauss-Newton refinement with exact analytical bilinear derivatives */
+    for (int iter = 0; iter < 30; ++iter) {
+        double hxx = 0.0, hxy = 0.0, hyy = 0.0;
+        double bx = 0.0, by = 0.0;
+        for (ptrdiff_t y = margin; y < (ptrdiff_t)height - margin; ++y) {
+            for (ptrdiff_t x = margin; x < (ptrdiff_t)width - margin; ++x) {
+                double sy = (double)y + dy;
+                double sx = (double)x + dx;
+                ptrdiff_t y0 = (ptrdiff_t)floor(sy);
+                ptrdiff_t x0 = (ptrdiff_t)floor(sx);
+                double wy = sy - (double)y0;
+                double wx = sx - (double)x0;
+                size_t cy0 = (size_t)recon_mfsr_clamp(y0, (ptrdiff_t)height);
+                size_t cy1 = (size_t)recon_mfsr_clamp(y0 + 1, (ptrdiff_t)height);
+                size_t cx0 = (size_t)recon_mfsr_clamp(x0, (ptrdiff_t)width);
+                size_t cx1 = (size_t)recon_mfsr_clamp(x0 + 1, (ptrdiff_t)width);
+                double v00 = (double)ref_s[cy0 * width + cx0];
+                double v01 = (double)ref_s[cy0 * width + cx1];
+                double v10 = (double)ref_s[cy1 * width + cx0];
+                double v11 = (double)ref_s[cy1 * width + cx1];
+                double rv = (v00 * (1.0 - wx) + v01 * wx) * (1.0 - wy) +
+                            (v10 * (1.0 - wx) + v11 * wx) * wy;
+                double gx = (1.0 - wy) * (v01 - v00) + wy * (v11 - v10);
+                double gy = (1.0 - wx) * (v10 - v00) + wx * (v11 - v01);
+                double r = rv - (double)mov_s[(size_t)y * width + (size_t)x];
+                hxx += gx * gx;
+                hxy += gx * gy;
+                hyy += gy * gy;
+                bx += gx * r;
+                by += gy * r;
+            }
+        }
+        double det = hxx * hyy - hxy * hxy;
+        if (fabs(det) < 1e-12) break;
+        double d_dx = -(hyy * bx - hxy * by) / det;
+        double d_dy = -(-hxy * bx + hxx * by) / det;
+        if (d_dx > 0.5) d_dx = 0.5;
+        if (d_dx < -0.5) d_dx = -0.5;
+        if (d_dy > 0.5) d_dy = 0.5;
+        if (d_dy < -0.5) d_dy = -0.5;
+        dx += d_dx;
+        dy += d_dy;
+        if (hypot(d_dx, d_dy) < 1e-5) break;
+    }
+
+    *out_dy = (float)dy;
+    *out_dx = (float)dx;
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 2. Multi-Frame Super-Resolution (IBP + Huber-TV MAP Fusion)               */
+/* ========================================================================= */
+
+static void recon_mfsr_add_huber_tv_grad(
+    const float* x,
+    float* grad,
+    size_t channels,
+    size_t h,
+    size_t w,
+    double lambda,
+    double delta
+) {
+    if (lambda <= 0.0) return;
+    if (delta <= 1e-6) delta = 0.02;
+    size_t hw = h * w;
+    for (size_t c = 0; c < channels; ++c) {
+        const float* xc = x + c * hw;
+        float* gc = grad + c * hw;
+        for (size_t y = 0; y < h; ++y) {
+            for (size_t x0 = 0; x0 < w; ++x0) {
+                size_t i = y * w + x0;
+                double v = (double)xc[i];
+                double gsum = 0.0;
+                if (x0 + 1 < w) {
+                    double d = v - (double)xc[i + 1];
+                    double a = fabs(d);
+                    gsum += (a <= delta) ? (d / delta) : (d / a);
+                }
+                if (x0 > 0) {
+                    double d = v - (double)xc[i - 1];
+                    double a = fabs(d);
+                    gsum += (a <= delta) ? (d / delta) : (d / a);
+                }
+                if (y + 1 < h) {
+                    double d = v - (double)xc[i + w];
+                    double a = fabs(d);
+                    gsum += (a <= delta) ? (d / delta) : (d / a);
+                }
+                if (y > 0) {
+                    double d = v - (double)xc[i - w];
+                    double a = fabs(d);
+                    gsum += (a <= delta) ? (d / delta) : (d / a);
+                }
+                gc[i] += (float)(lambda * gsum);
+            }
+        }
+    }
+}
+
+bool rcre_recon_mfsr(
+    RCRE_Arena* scratch,
+    const float* const* frames,
+    size_t num_frames,
+    const float* shifts_y,
+    const float* shifts_x,
+    size_t channels,
+    size_t lr_h,
+    size_t lr_w,
+    float* out_hr,
+    const RCRE_ReconMFSRConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!scratch || !frames || num_frames == 0 || !out_hr || channels == 0 || lr_h == 0 || lr_w == 0) {
+        return false;
+    }
+
+    RCRE_ReconMFSRConfig cfg = {
+        .scale = 2,
+        .max_iters = 35,
+        .step_size = 0.6f,
+        .huber_lambda = 0.002f,
+        .huber_delta = 0.02f,
+        .psf = nullptr,
+        .kh = 0,
+        .kw = 0,
+        .estimate_shifts = true
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.scale == 0) cfg.scale = 2;
+    if (cfg.max_iters == 0) cfg.max_iters = 35;
+    if (cfg.step_size <= 0.0f) cfg.step_size = 0.6f;
+
+    size_t s = cfg.scale;
+    size_t hr_h = lr_h * s;
+    size_t hr_w = lr_w * s;
+    size_t hr_n = channels * hr_h * hr_w;
+    size_t lr_n = channels * lr_h * lr_w;
+
+    RCRE_ReconOp ds_op;
+    RCRE_ReconDownsampleCtx ds_ctx;
+    if (!rcre_recon_op_downsample_init(&ds_op, &ds_ctx, channels, hr_h, hr_w, s,
+                                       cfg.psf, cfg.kh, cfg.kw, RCRE_RECON_BOUNDARY_REFLECT)) {
+        return false;
+    }
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* sy = (float*)rcre_arena_alloc(scratch, num_frames * sizeof(float), 64);
+    float* sx = (float*)rcre_arena_alloc(scratch, num_frames * sizeof(float), 64);
+    float* warped = (float*)rcre_arena_alloc(scratch, hr_n * sizeof(float), 64);
+    float* pred_lr = (float*)rcre_arena_alloc(scratch, lr_n * sizeof(float), 64);
+    float* res_lr = (float*)rcre_arena_alloc(scratch, lr_n * sizeof(float), 64);
+    float* bp_hr = (float*)rcre_arena_alloc(scratch, hr_n * sizeof(float), 64);
+    float* bp_unwarp = (float*)rcre_arena_alloc(scratch, hr_n * sizeof(float), 64);
+    float* grad = (float*)rcre_arena_alloc(scratch, hr_n * sizeof(float), 64);
+    double* acc_buf = (double*)rcre_arena_alloc(scratch, hr_h * hr_w * sizeof(double), 64);
+    if (!sy || !sx || !warped || !pred_lr || !res_lr || !bp_hr || !bp_unwarp || !grad || !acc_buf) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    /* Obtain LR shifts (convert to HR pixel shifts via * scale) */
+    for (size_t f = 0; f < num_frames; ++f) {
+        if (!frames[f]) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        if (shifts_y && shifts_x) {
+            sy[f] = shifts_y[f] * (float)s;
+            sx[f] = shifts_x[f] * (float)s;
+        } else if (f == 0 || !cfg.estimate_shifts) {
+            sy[f] = 0.0f;
+            sx[f] = 0.0f;
+        } else {
+            float ldy = 0.0f, ldx = 0.0f;
+            if (!rcre_recon_estimate_shift_subpixel(scratch, frames[0], frames[f], channels, lr_h, lr_w, &ldy, &ldx)) {
+                rcre_arena_temp_end(tmp);
+                return false;
+            }
+            sy[f] = ldy * (float)s;
+            sx[f] = ldx * (float)s;
+        }
+    }
+
+    /* Initialize out_hr with bilinear upsampling of frame 0 */
+    size_t lr_hw = lr_h * lr_w;
+    size_t hr_hw = hr_h * hr_w;
+    for (size_t c = 0; c < channels; ++c) {
+        const float* f0 = frames[0] + c * lr_hw;
+        float* oc = out_hr + c * hr_hw;
+        for (size_t y = 0; y < hr_h; ++y) {
+            double ly = ((double)y + 0.5) / (double)s - 0.5;
+            for (size_t x = 0; x < hr_w; ++x) {
+                double lx = ((double)x + 0.5) / (double)s - 0.5;
+                oc[y * hr_w + x] = recon_mfsr_sample_bilinear(f0, lr_h, lr_w, ly, lx);
+            }
+        }
+    }
+
+    /* Back-projection step scale: compensates for downsample adjoint scaling (1/s^2 for box) */
+    double frame_scale = (cfg.psf ? 1.0 : (double)(s * s)) / (double)num_frames;
+    double rel_change = 0.0;
+    double last_res = 0.0;
+
+    for (size_t it = 0; it < cfg.max_iters; ++it) {
+        memset(grad, 0, hr_n * sizeof(float));
+        double total_res_sq = 0.0;
+        double total_y_sq = 0.0;
+
+        for (size_t f = 0; f < num_frames; ++f) {
+            recon_mfsr_warp_forward(out_hr, warped, channels, hr_h, hr_w, (double)sy[f], (double)sx[f]);
+            if (!rcre_recon_op_apply(&ds_op, scratch, warped, pred_lr)) {
+                rcre_arena_temp_end(tmp);
+                return false;
+            }
+            for (size_t i = 0; i < lr_n; ++i) {
+                float d = pred_lr[i] - frames[f][i];
+                res_lr[i] = d;
+                total_res_sq += (double)d * (double)d;
+                total_y_sq += (double)frames[f][i] * (double)frames[f][i];
+            }
+            if (!rcre_recon_op_adjoint(&ds_op, scratch, res_lr, bp_hr)) {
+                rcre_arena_temp_end(tmp);
+                return false;
+            }
+            recon_mfsr_warp_adjoint(bp_hr, bp_unwarp, acc_buf, channels, hr_h, hr_w, (double)sy[f], (double)sx[f]);
+            for (size_t i = 0; i < hr_n; ++i) {
+                grad[i] += (float)((double)bp_unwarp[i] * frame_scale);
+            }
+        }
+
+        if (cfg.huber_lambda > 0.0f) {
+            recon_mfsr_add_huber_tv_grad(out_hr, grad, channels, hr_h, hr_w,
+                                         (double)cfg.huber_lambda, (double)cfg.huber_delta);
+        }
+
+        double diff_sq = 0.0, norm_sq = 0.0;
+        for (size_t i = 0; i < hr_n; ++i) {
+            double next = (double)out_hr[i] - (double)cfg.step_size * (double)grad[i];
+            if (next < 0.0) next = 0.0;
+            if (next > 1.0) next = 1.0;
+            double d = next - (double)out_hr[i];
+            diff_sq += d * d;
+            norm_sq += next * next;
+            out_hr[i] = (float)next;
+        }
+        rel_change = sqrt(diff_sq) / (sqrt(norm_sq) > 1e-12 ? sqrt(norm_sq) : 1e-12);
+        last_res = sqrt(total_res_sq) / (sqrt(total_y_sq) > 1e-12 ? sqrt(total_y_sq) : 1e-12);
+    }
+
+    if (out_stats) {
+        out_stats->iters_run = cfg.max_iters;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = last_res;
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* --- Source: pnp.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file pnp.c
+ * @brief Phase R3: Chambolle TV Prox, TV-ADMM, Chambolle-Pock PDHG, PnP-ADMM, PnP-FISTA & RED
+ */
+
+#include <math.h>
+#include <string.h>
+
+/* ========================================================================= */
+/* 1. Chambolle (2004) Isotropic Total Variation Proximal Operator           */
+/* ========================================================================= */
+
+bool rcre_recon_prox_tv(
+    RCRE_Arena* scratch,
+    const float* v,
+    float* out_u,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float lambda,
+    size_t dual_iters
+) {
+    if (!scratch || !v || !out_u || channels == 0 || height == 0 || width == 0) return false;
+    size_t hw = height * width;
+    size_t n = channels * hw;
+    if (lambda <= 0.0f) {
+        if (out_u != v) memcpy(out_u, v, n * sizeof(float));
+        return true;
+    }
+    if (dual_iters == 0) dual_iters = 20;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    double* px = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* py = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    double* div_p = (double*)rcre_arena_alloc(scratch, hw * sizeof(double), 64);
+    if (!px || !py || !div_p) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    const double tau = 0.124; /* Chambolle (2004) Thm 3.1: 2D stability requires tau <= 1/8 */
+    const double lam = (double)lambda;
+
+    for (size_t c = 0; c < channels; ++c) {
+        const float* vc = v + c * hw;
+        float* uc = out_u + c * hw;
+        memset(px, 0, hw * sizeof(double));
+        memset(py, 0, hw * sizeof(double));
+
+        for (size_t it = 0; it < dual_iters; ++it) {
+            /* With forward-diff D, D^* p = -div(p), so primal is u = v + lam * div(p)
+             * and dual ascent direction is D(v/lam + div(p)). */
+            for (size_t y = 0; y < height; ++y) {
+                for (size_t x = 0; x < width; ++x) {
+                    size_t i = y * width + x;
+                    double dx = (x + 1 < width ? px[i] : 0.0) - (x > 0 ? px[i - 1] : 0.0);
+                    double dy = (y + 1 < height ? py[i] : 0.0) - (y > 0 ? py[i - width] : 0.0);
+                    div_p[i] = (dx + dy) + (double)vc[i] / lam;
+                }
+            }
+            /* Dual ascent + pointwise projection onto unit ball */
+            for (size_t y = 0; y < height; ++y) {
+                for (size_t x = 0; x < width; ++x) {
+                    size_t i = y * width + x;
+                    double gx = (x + 1 < width) ? (div_p[i + 1] - div_p[i]) : 0.0;
+                    double gy = (y + 1 < height) ? (div_p[i + width] - div_p[i]) : 0.0;
+                    double gnorm = hypot(gx, gy);
+                    double denom = 1.0 + tau * gnorm;
+                    px[i] = (px[i] + tau * gx) / denom;
+                    py[i] = (py[i] + tau * gy) / denom;
+                }
+            }
+        }
+
+        /* u = v + lambda * div(p) = v - lambda * D^* p */
+        for (size_t y = 0; y < height; ++y) {
+            for (size_t x = 0; x < width; ++x) {
+                size_t i = y * width + x;
+                double dx = (x + 1 < width ? px[i] : 0.0) - (x > 0 ? px[i - 1] : 0.0);
+                double dy = (y + 1 < height ? py[i] : 0.0) - (y > 0 ? py[i - width] : 0.0);
+                uc[i] = (float)((double)vc[i] + lam * (dx + dy));
+            }
+        }
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 2. Pluggable Denoiser Adapters (TV, NLM, BM3D, ConvAE)                    */
+/* ========================================================================= */
+
+static bool recon_pnp_tv_denoise_cb(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float sigma
+) {
+    size_t iters = 20;
+    if (ctx_ptr) {
+        const RCRE_ReconTVDenoiserCtx* ctx = (const RCRE_ReconTVDenoiserCtx*)ctx_ptr;
+        if (ctx->dual_iters > 0) iters = ctx->dual_iters;
+    }
+    return rcre_recon_prox_tv(scratch, in, out, channels, height, width, sigma, iters);
+}
+
+static bool recon_pnp_nlm_denoise_cb(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float sigma
+) {
+    RCRE_ReconNLMConfig cfg = {
+        .patch_rad = 2,
+        .search_rad = 5,
+        .h = sigma > 1e-4f ? sigma : 0.04f,
+        .sigma = sigma,
+        .pool = nullptr
+    };
+    if (ctx_ptr) {
+        const RCRE_ReconNLMDenoiserCtx* ctx = (const RCRE_ReconNLMDenoiserCtx*)ctx_ptr;
+        cfg = ctx->base;
+        if (sigma > 0.0f) {
+            cfg.sigma = sigma;
+            if (cfg.h <= 0.0f) cfg.h = sigma;
+        }
+    }
+    return rcre_recon_denoise_nlm(scratch, in, out, channels, height, width, &cfg);
+}
+
+static bool recon_pnp_bm3d_denoise_cb(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float sigma
+) {
+    RCRE_ReconBM3DConfig cfg = {
+        .sigma = sigma,
+        .patch_size = 8,
+        .search_rad = 8,
+        .step = 3,
+        .max_group = 8,
+        .hard_thresh = 2.7f
+    };
+    if (ctx_ptr) {
+        const RCRE_ReconBM3DDenoiserCtx* ctx = (const RCRE_ReconBM3DDenoiserCtx*)ctx_ptr;
+        cfg = ctx->base;
+        if (sigma > 0.0f) cfg.sigma = sigma;
+    }
+    return rcre_recon_denoise_bm3d(scratch, in, out, channels, height, width, &cfg);
+}
+
+static bool recon_pnp_convae_denoise_cb(
+    const void* ctx_ptr,
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float sigma
+) {
+    (void)scratch;
+    (void)sigma;
+    if (!ctx_ptr || !in || !out) return false;
+    const RCRE_ReconConvAEDenoiserCtx* ctx = (const RCRE_ReconConvAEDenoiserCtx*)ctx_ptr;
+    if (!ctx->model || !ctx->tape) return false;
+    if (ctx->model->cfg.in_channels != channels ||
+        ctx->model->cfg.height != height ||
+        ctx->model->cfg.width != width) {
+        return false;
+    }
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(ctx->tape->arena);
+    rcre_tensor_tape_reset(ctx->tape);
+    RCRE_Tensor* x = rcre_tensor_alloc_4d(ctx->tape->arena, 1, channels, height, width);
+    if (!x) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    size_t n = channels * height * width;
+    memcpy(x->data, in, n * sizeof(float));
+
+    RCRE_Tensor* y_hat = rcre_convae_forward(ctx->model, ctx->tape, x);
+    if (!y_hat || !y_hat->data) {
+        rcre_tensor_tape_reset(ctx->tape);
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    memcpy(out, y_hat->data, n * sizeof(float));
+    rcre_tensor_tape_reset(ctx->tape);
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+RCRE_ReconDenoiser rcre_recon_denoiser_tv(const RCRE_ReconTVDenoiserCtx* ctx) {
+    return (RCRE_ReconDenoiser){ .apply = recon_pnp_tv_denoise_cb, .ctx = ctx };
+}
+
+RCRE_ReconDenoiser rcre_recon_denoiser_nlm(const RCRE_ReconNLMDenoiserCtx* ctx) {
+    return (RCRE_ReconDenoiser){ .apply = recon_pnp_nlm_denoise_cb, .ctx = ctx };
+}
+
+RCRE_ReconDenoiser rcre_recon_denoiser_bm3d(const RCRE_ReconBM3DDenoiserCtx* ctx) {
+    return (RCRE_ReconDenoiser){ .apply = recon_pnp_bm3d_denoise_cb, .ctx = ctx };
+}
+
+RCRE_ReconDenoiser rcre_recon_denoiser_convae(const RCRE_ReconConvAEDenoiserCtx* ctx) {
+    return (RCRE_ReconDenoiser){ .apply = recon_pnp_convae_denoise_cb, .ctx = ctx };
+}
+
+/* ========================================================================= */
+/* Internal Matrix-Free CG for (A^T A + rho I) x = rhs                       */
+/* ========================================================================= */
+
+static bool recon_pnp_cg_normal_eq(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* rhs,
+    float* x,
+    double rho,
+    size_t max_iters
+) {
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* r = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* p = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ap = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* tmp_m = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    if (!r || !p || !ap || !tmp_m) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    /* ap = (A^T A + rho I) x */
+    if (!rcre_recon_op_apply(op, scratch, x, tmp_m) ||
+        !rcre_recon_op_adjoint(op, scratch, tmp_m, ap)) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+    double r_dot = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double ri = (double)rhs[i] - ((double)ap[i] + rho * (double)x[i]);
+        r[i] = (float)ri;
+        p[i] = (float)ri;
+        r_dot += ri * ri;
+    }
+
+    for (size_t it = 0; it < max_iters && r_dot > 1e-14; ++it) {
+        if (!rcre_recon_op_apply(op, scratch, p, tmp_m) ||
+            !rcre_recon_op_adjoint(op, scratch, tmp_m, ap)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        double pAp = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            double api = (double)ap[i] + rho * (double)p[i];
+            ap[i] = (float)api;
+            pAp += (double)p[i] * api;
+        }
+        if (pAp <= 1e-18) break;
+        double alpha = r_dot / pAp;
+        double r_dot_next = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            x[i] = (float)((double)x[i] + alpha * (double)p[i]);
+            double ri = (double)r[i] - alpha * (double)ap[i];
+            r[i] = (float)ri;
+            r_dot_next += ri * ri;
+        }
+        if (r_dot_next <= 1e-14) break;
+        double beta = r_dot_next / r_dot;
+        for (size_t i = 0; i < n; ++i) {
+            p[i] = (float)((double)r[i] + beta * (double)p[i]);
+        }
+        r_dot = r_dot_next;
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 3. Plug-and-Play ADMM & TV-ADMM                                           */
+/* ========================================================================= */
+
+bool rcre_recon_pnp_admm(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPnPADMMConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !denoiser.apply || !scratch || !y || !out_x || !op->apply || !op->adjoint) return false;
+
+    RCRE_ReconPnPADMMConfig cfg = {
+        .max_iters = 25,
+        .cg_iters = 15,
+        .rho = 0.1f,
+        .sigma = 0.03f,
+        .clip_max = 1.0f,
+        .tol_rel_change = 1e-4
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.max_iters == 0) cfg.max_iters = 25;
+    if (cfg.cg_iters == 0) cfg.cg_iters = 15;
+    if (cfg.rho <= 0.0f) cfg.rho = 0.1f;
+
+    size_t n = op->in_size;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* aty = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* z = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* u = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* rhs = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* v = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!aty || !x || !z || !u || !rhs || !v) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    if (!rcre_recon_op_adjoint(op, scratch, y, aty)) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    if (x_init) {
+        memcpy(x, x_init, n * sizeof(float));
+    } else if (op->pinv) {
+        if (!rcre_recon_op_pinv(op, scratch, y, x)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    } else if (op->in_size == op->out_size) {
+        memcpy(x, y, n * sizeof(float));
+    } else {
+        memcpy(x, aty, n * sizeof(float));
+    }
+    memcpy(z, x, n * sizeof(float));
+    memset(u, 0, n * sizeof(float));
+
+    double rho = (double)cfg.rho;
+    size_t iters_done = 0;
+    double rel_change = 0.0;
+
+    for (size_t it = 0; it < cfg.max_iters; ++it) {
+        /* 1. x-step: (A^T A + rho I) x = A^T y + rho (z - u) */
+        for (size_t i = 0; i < n; ++i) {
+            rhs[i] = (float)((double)aty[i] + rho * ((double)z[i] - (double)u[i]));
+        }
+        if (!recon_pnp_cg_normal_eq(op, scratch, rhs, x, rho, cfg.cg_iters)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+
+        /* 2. z-step: z = D_sigma(x + u) */
+        for (size_t i = 0; i < n; ++i) v[i] = x[i] + u[i];
+
+        float* z_prev = rhs; /* Reuse rhs buffer to track z change */
+        memcpy(z_prev, z, n * sizeof(float));
+        if (!denoiser.apply(denoiser.ctx, scratch, v, z, op->channels, op->in_h, op->in_w, cfg.sigma)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+
+        double diff_sq = 0.0, norm_sq = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            if (cfg.clip_max > 0.0f) {
+                if (z[i] < 0.0f) z[i] = 0.0f;
+                if (z[i] > cfg.clip_max) z[i] = cfg.clip_max;
+            }
+            /* 3. Dual update: u += x - z */
+            u[i] += (x[i] - z[i]);
+            double d = (double)z[i] - (double)z_prev[i];
+            diff_sq += d * d;
+            norm_sq += (double)z[i] * (double)z[i];
+        }
+
+        iters_done = it + 1;
+        rel_change = sqrt(diff_sq) / (sqrt(norm_sq) > 1e-12 ? sqrt(norm_sq) : 1e-12);
+        if (cfg.tol_rel_change > 0.0 && it >= 2 && rel_change < cfg.tol_rel_change) break;
+    }
+
+    memcpy(out_x, z, n * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = iters_done;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+bool rcre_recon_tv_admm(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    float tv_lambda,
+    float rho,
+    size_t max_iters,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (rho <= 0.0f) rho = 0.1f;
+    RCRE_ReconTVDenoiserCtx tv_ctx = { .dual_iters = 20 };
+    RCRE_ReconPnPADMMConfig cfg = {
+        .max_iters = max_iters > 0 ? max_iters : 30,
+        .cg_iters = 15,
+        .rho = rho,
+        .sigma = tv_lambda / rho,
+        .clip_max = 1.0f,
+        .tol_rel_change = 1e-4
+    };
+    return rcre_recon_pnp_admm(op, rcre_recon_denoiser_tv(&tv_ctx), scratch, y, x_init, out_x, &cfg, out_stats);
+}
+
+/* ========================================================================= */
+/* 4. Chambolle-Pock Primal-Dual Hybrid Gradient (PDHG) TV Solver            */
+/* ========================================================================= */
+
+bool rcre_recon_tv_pdhg(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPDHGConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !scratch || !y || !out_x || !op->apply || !op->adjoint) return false;
+
+    RCRE_ReconPDHGConfig cfg = {
+        .max_iters = 80,
+        .tv_lambda = 0.01f,
+        .tau = 0.25f,
+        .sigma = 0.25f,
+        .theta = 1.0f,
+        .clip_max = 1.0f
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.max_iters == 0) cfg.max_iters = 80;
+    if (cfg.tau <= 0.0f) cfg.tau = 0.25f;
+    if (cfg.sigma <= 0.0f) cfg.sigma = 0.25f;
+
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+    size_t C = op->channels;
+    size_t H = op->in_h;
+    size_t W = op->in_w;
+    size_t hw = H * W;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* x = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x_bar = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x_prev = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* q_data = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* ax_bar = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* atq = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* px = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* py = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!x || !x_bar || !x_prev || !q_data || !ax_bar || !atq || !px || !py) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    if (x_init) {
+        memcpy(x, x_init, n * sizeof(float));
+    } else if (op->pinv) {
+        if (!rcre_recon_op_pinv(op, scratch, y, x)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    } else if (n == m) {
+        memcpy(x, y, n * sizeof(float));
+    } else {
+        memset(x, 0, n * sizeof(float));
+    }
+    memcpy(x_bar, x, n * sizeof(float));
+    memset(q_data, 0, m * sizeof(float));
+    memset(px, 0, n * sizeof(float));
+    memset(py, 0, n * sizeof(float));
+
+    double tau = (double)cfg.tau;
+    double sig = (double)cfg.sigma;
+    double lam = (double)cfg.tv_lambda;
+    double theta = (double)cfg.theta;
+    double inv_1_plus_sig = 1.0 / (1.0 + sig);
+    double rel_change = 0.0;
+
+    for (size_t it = 0; it < cfg.max_iters; ++it) {
+        /* 1. Dual data update: q = (q + sig * (A x_bar - y)) / (1 + sig) */
+        if (!rcre_recon_op_apply(op, scratch, x_bar, ax_bar)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        for (size_t i = 0; i < m; ++i) {
+            q_data[i] = (float)(((double)q_data[i] + sig * ((double)ax_bar[i] - (double)y[i])) * inv_1_plus_sig);
+        }
+
+        /* 2. Dual TV gradient update + projection onto L2 ball of radius tv_lambda */
+        for (size_t c = 0; c < C; ++c) {
+            const float* xbc = x_bar + c * hw;
+            float* pxc = px + c * hw;
+            float* pyc = py + c * hw;
+            for (size_t yy = 0; yy < H; ++yy) {
+                for (size_t xx = 0; xx < W; ++xx) {
+                    size_t i = yy * W + xx;
+                    double gx = (xx + 1 < W) ? ((double)xbc[i + 1] - (double)xbc[i]) : 0.0;
+                    double gy = (yy + 1 < H) ? ((double)xbc[i + W] - (double)xbc[i]) : 0.0;
+                    double nx = (double)pxc[i] + sig * gx;
+                    double ny = (double)pyc[i] + sig * gy;
+                    double norm = hypot(nx, ny);
+                    if (lam > 0.0 && norm > lam) {
+                        double s = lam / norm;
+                        nx *= s;
+                        ny *= s;
+                    } else if (lam <= 0.0) {
+                        nx = 0.0;
+                        ny = 0.0;
+                    }
+                    pxc[i] = (float)nx;
+                    pyc[i] = (float)ny;
+                }
+            }
+        }
+
+        /* 3. Primal update: x = proj(x - tau * (A^T q - div(p))) */
+        if (!rcre_recon_op_adjoint(op, scratch, q_data, atq)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        memcpy(x_prev, x, n * sizeof(float));
+        double diff_sq = 0.0, norm_sq = 0.0;
+
+        for (size_t c = 0; c < C; ++c) {
+            const float* pxc = px + c * hw;
+            const float* pyc = py + c * hw;
+            for (size_t yy = 0; yy < H; ++yy) {
+                for (size_t xx = 0; xx < W; ++xx) {
+                    size_t idx_hw = yy * W + xx;
+                    size_t idx = c * hw + idx_hw;
+                    double divx = (xx + 1 < W ? (double)pxc[idx_hw] : 0.0) -
+                                  (xx > 0 ? (double)pxc[idx_hw - 1] : 0.0);
+                    double divy = (yy + 1 < H ? (double)pyc[idx_hw] : 0.0) -
+                                  (yy > 0 ? (double)pyc[idx_hw - W] : 0.0);
+                    /* Adjoint of forward difference grad is -div */
+                    double adj_grad = -(divx + divy);
+                    double xn = (double)x[idx] - tau * ((double)atq[idx] + adj_grad);
+                    if (cfg.clip_max > 0.0f) {
+                        if (xn < 0.0) xn = 0.0;
+                        if (xn > (double)cfg.clip_max) xn = (double)cfg.clip_max;
+                    }
+                    x[idx] = (float)xn;
+                    x_bar[idx] = (float)(xn + theta * (xn - (double)x_prev[idx]));
+                    double d = xn - (double)x_prev[idx];
+                    diff_sq += d * d;
+                    norm_sq += xn * xn;
+                }
+            }
+        }
+        rel_change = sqrt(diff_sq) / (sqrt(norm_sq) > 1e-12 ? sqrt(norm_sq) : 1e-12);
+    }
+
+    memcpy(out_x, x, n * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = cfg.max_iters;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 5. Plug-and-Play FISTA & Regularization by Denoising (RED)                */
+/* ========================================================================= */
+
+bool rcre_recon_pnp_fista(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPnPFISTAConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !denoiser.apply || !scratch || !y || !out_x || !op->apply || !op->adjoint) return false;
+
+    RCRE_ReconPnPFISTAConfig cfg = {
+        .max_iters = 30,
+        .step_size = 0.5f,
+        .sigma = 0.02f,
+        .clip_max = 1.0f
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.max_iters == 0) cfg.max_iters = 30;
+    if (cfg.step_size <= 0.0f) cfg.step_size = 0.5f;
+
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* x = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x_next = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* z = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* v = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* az = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* grad = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!x || !x_next || !z || !v || !az || !grad) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    if (x_init) {
+        memcpy(x, x_init, n * sizeof(float));
+    } else if (op->pinv) {
+        if (!rcre_recon_op_pinv(op, scratch, y, x)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    } else if (n == m) {
+        memcpy(x, y, n * sizeof(float));
+    } else {
+        if (!rcre_recon_op_adjoint(op, scratch, y, x)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    }
+    memcpy(z, x, n * sizeof(float));
+
+    double t = 1.0;
+    double step = (double)cfg.step_size;
+    double rel_change = 0.0;
+
+    for (size_t it = 0; it < cfg.max_iters; ++it) {
+        if (!rcre_recon_op_apply(op, scratch, z, az)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        for (size_t i = 0; i < m; ++i) az[i] -= y[i];
+        if (!rcre_recon_op_adjoint(op, scratch, az, grad)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            v[i] = (float)((double)z[i] - step * (double)grad[i]);
+        }
+        if (!denoiser.apply(denoiser.ctx, scratch, v, x_next, op->channels, op->in_h, op->in_w, cfg.sigma)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+
+        double t_next = 0.5 * (1.0 + sqrt(1.0 + 4.0 * t * t));
+        double beta = (t - 1.0) / t_next;
+        double diff_sq = 0.0, norm_sq = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            if (cfg.clip_max > 0.0f) {
+                if (x_next[i] < 0.0f) x_next[i] = 0.0f;
+                if (x_next[i] > cfg.clip_max) x_next[i] = cfg.clip_max;
+            }
+            double d = (double)x_next[i] - (double)x[i];
+            z[i] = (float)((double)x_next[i] + beta * d);
+            x[i] = x_next[i];
+            diff_sq += d * d;
+            norm_sq += (double)x[i] * (double)x[i];
+        }
+        t = t_next;
+        rel_change = sqrt(diff_sq) / (sqrt(norm_sq) > 1e-12 ? sqrt(norm_sq) : 1e-12);
+    }
+
+    memcpy(out_x, x, n * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = cfg.max_iters;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+bool rcre_recon_red(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconREDConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !denoiser.apply || !scratch || !y || !out_x || !op->apply || !op->adjoint) return false;
+
+    RCRE_ReconREDConfig cfg = {
+        .max_iters = 30,
+        .lambda = 0.05f,
+        .step_size = 0.4f,
+        .sigma = 0.03f,
+        .clip_max = 1.0f
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.max_iters == 0) cfg.max_iters = 30;
+    if (cfg.step_size <= 0.0f) cfg.step_size = 0.4f;
+
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* x = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ax = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* grad = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* dx = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!x || !ax || !grad || !dx) {
+        rcre_arena_temp_end(tmp);
+        return false;
+    }
+
+    if (x_init) {
+        memcpy(x, x_init, n * sizeof(float));
+    } else if (op->pinv) {
+        if (!rcre_recon_op_pinv(op, scratch, y, x)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    } else if (n == m) {
+        memcpy(x, y, n * sizeof(float));
+    } else {
+        if (!rcre_recon_op_adjoint(op, scratch, y, x)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+    }
+
+    double step = (double)cfg.step_size;
+    double lam = (double)cfg.lambda;
+    double rel_change = 0.0;
+
+    for (size_t it = 0; it < cfg.max_iters; ++it) {
+        if (!rcre_recon_op_apply(op, scratch, x, ax)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        for (size_t i = 0; i < m; ++i) ax[i] -= y[i];
+        if (!rcre_recon_op_adjoint(op, scratch, ax, grad)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+        if (!denoiser.apply(denoiser.ctx, scratch, x, dx, op->channels, op->in_h, op->in_w, cfg.sigma)) {
+            rcre_arena_temp_end(tmp);
+            return false;
+        }
+
+        double diff_sq = 0.0, norm_sq = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            double g = (double)grad[i] + lam * ((double)x[i] - (double)dx[i]);
+            double xn = (double)x[i] - step * g;
+            if (cfg.clip_max > 0.0f) {
+                if (xn < 0.0) xn = 0.0;
+                if (xn > (double)cfg.clip_max) xn = (double)cfg.clip_max;
+            }
+            double d = xn - (double)x[i];
+            x[i] = (float)xn;
+            diff_sq += d * d;
+            norm_sq += xn * xn;
+        }
+        rel_change = sqrt(diff_sq) / (sqrt(norm_sq) > 1e-12 ? sqrt(norm_sq) : 1e-12);
+    }
+
+    memcpy(out_x, x, n * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = cfg.max_iters;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_arena_temp_end(tmp);
+    return true;
+}
+
+/* --- Source: dip.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file dip.c
+ * @brief Phase R4: Deep Image Prior (Ulyanov et al., 2018) on RCRE_TinyUNet + RCRE_ReconOp
+ */
+
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static inline double recon_dip_normal(RCRE_RNG* rng) {
+    double u1 = rcre_rng_pcg_next_f64(rng);
+    double u2 = rcre_rng_pcg_next_f64(rng);
+    if (u1 < 1e-15) u1 = 1e-15;
+    return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+}
+
+static void recon_dip_add_tv_grad(
+    const float* x,
+    float* grad,
+    size_t channels,
+    size_t h,
+    size_t w,
+    float weight
+) {
+    if (weight <= 0.0f) return;
+    size_t hw = h * w;
+    double scale = (double)weight / (double)(channels * hw);
+    const double eps = 1e-4;
+    for (size_t c = 0; c < channels; ++c) {
+        const float* xc = x + c * hw;
+        float* gc = grad + c * hw;
+        for (size_t y = 0; y < h; ++y) {
+            for (size_t x0 = 0; x0 < w; ++x0) {
+                size_t i = y * w + x0;
+                double dx = (x0 + 1 < w) ? ((double)xc[i + 1] - (double)xc[i]) : 0.0;
+                double dy = (y + 1 < h) ? ((double)xc[i + w] - (double)xc[i]) : 0.0;
+                double inv_n = 1.0 / sqrt(dx * dx + dy * dy + eps * eps);
+                double gx = dx * inv_n * scale;
+                double gy = dy * inv_n * scale;
+                gc[i] -= (float)(gx + gy);
+                if (x0 + 1 < w) gc[i + 1] += (float)gx;
+                if (y + 1 < h) gc[i + w] += (float)gy;
+            }
+        }
+    }
+}
+
+bool rcre_recon_dip(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDIPConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !scratch || !y || !out_x || !op->apply || !op->adjoint) return false;
+    if ((op->in_h % 4) != 0 || (op->in_w % 4) != 0) return false;
+
+    RCRE_ReconDIPConfig cfg = {
+        .iters = 150,
+        .base_channels = 8,
+        .lr = 0.01f,
+        .reg_noise_std = 0.03f,
+        .tv_weight = 0.0f,
+        .ema_decay = 0.90f,
+        .max_grad_norm = 2.0f,
+        .seed = 42
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.iters == 0) cfg.iters = 150;
+    if (cfg.base_channels < 4) cfg.base_channels = 4;
+    if ((cfg.base_channels % 4) != 0) cfg.base_channels = ((cfg.base_channels + 3) / 4) * 4;
+    if (cfg.lr <= 0.0f) cfg.lr = 0.01f;
+    if (cfg.ema_decay < 0.0f) cfg.ema_decay = 0.0f;
+    if (cfg.ema_decay >= 1.0f) cfg.ema_decay = 0.99f;
+
+    /* Separate model/optimizer state from per-iteration tape activations */
+    RCRE_ArenaTemp outer_tmp = rcre_arena_temp_begin(scratch);
+    RCRE_Arena* tape_arena = rcre_arena_create(32 * 1024 * 1024);
+    if (!tape_arena) {
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+    RCRE_TensorTape* tape = rcre_tensor_tape_create(tape_arena, 512);
+    if (!tape) {
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    uint64_t model_rng = cfg.seed ? cfg.seed : 1337u;
+    RCRE_TinyUNetConfig ucfg = {
+        .in_channels = op->channels,
+        .height = op->in_h,
+        .width = op->in_w,
+        .base_channels = cfg.base_channels,
+        .num_groups = 4,
+        .time_dim = 16
+    };
+    RCRE_TinyUNet* net = rcre_tinyunet_create(scratch, ucfg, &model_rng);
+    if (!net) {
+        rcre_tensor_tape_destroy(tape);
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    RCRE_Tensor* params[RCRE_TINYUNET_MAX_PARAMS];
+    size_t np = rcre_tinyunet_params(net, params, RCRE_TINYUNET_MAX_PARAMS);
+    RCRE_TensorOptim* opt = rcre_tensor_optim_adamw_create(
+        scratch, params, np, cfg.lr, 0.9f, 0.999f, 1e-8f, 0.0f
+    );
+    if (!opt) {
+        rcre_tensor_tape_destroy(tape);
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+    float* z0 = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ema = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ax = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* res = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* adj = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!z0 || !ema || !ax || !res || !adj) {
+        rcre_tensor_tape_destroy(tape);
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    RCRE_RNG pcg;
+    rcre_rng_pcg_init(&pcg, cfg.seed + 0xD1Bu);
+    for (size_t i = 0; i < n; ++i) {
+        z0[i] = (float)(0.1 * rcre_rng_pcg_next_f64(&pcg));
+    }
+
+    const float fixed_t[1] = { 0.0f };
+    const double inv_m = 2.0 / (double)m;
+    double rel_change = 0.0;
+    bool ema_init = false;
+
+    for (size_t it = 0; it < cfg.iters; ++it) {
+        RCRE_ArenaTemp step_tmp = rcre_arena_temp_begin(tape_arena);
+        rcre_tensor_tape_reset(tape);
+        rcre_tensor_optim_zero_grad(opt);
+
+        RCRE_Tensor* z_in = rcre_tensor_alloc_4d(tape_arena, 1, op->channels, op->in_h, op->in_w);
+        if (!z_in) {
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        float* zd = (float*)z_in->data;
+        for (size_t i = 0; i < n; ++i) {
+            zd[i] = z0[i] + (cfg.reg_noise_std > 0.0f ? (float)(cfg.reg_noise_std * recon_dip_normal(&pcg)) : 0.0f);
+        }
+
+        RCRE_Tensor* raw = rcre_tinyunet_forward(net, tape, z_in, fixed_t);
+        RCRE_Tensor* x_hat = raw ? rcre_autograd_sigmoid(tape, raw) : nullptr;
+        if (!x_hat || !x_hat->data || !x_hat->grad) {
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+
+        const float* xh = (const float*)x_hat->data;
+        if (!rcre_recon_op_apply(op, scratch, xh, ax)) {
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+
+        /* Exact VJP of L = (1/m) * ||A(x_hat) - y||_2^2: dL/dx_hat = (2/m) * A^T(A x_hat - y) */
+        for (size_t i = 0; i < m; ++i) {
+            res[i] = (float)(inv_m * ((double)ax[i] - (double)y[i]));
+        }
+        if (!rcre_recon_op_adjoint(op, scratch, res, adj)) {
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        memcpy(x_hat->grad, adj, n * sizeof(float));
+
+        if (cfg.tv_weight > 0.0f) {
+            recon_dip_add_tv_grad(xh, x_hat->grad, op->channels, op->in_h, op->in_w, cfg.tv_weight);
+        }
+
+        rcre_tensor_tape_backward(tape);
+        if (cfg.max_grad_norm > 0.0f) {
+            rcre_tensor_clip_grad_norm(params, np, cfg.max_grad_norm);
+        }
+        rcre_tensor_optim_step(opt);
+
+        /* Update EMA estimate */
+        if (!ema_init || cfg.ema_decay <= 0.0f) {
+            memcpy(ema, xh, n * sizeof(float));
+            ema_init = true;
+        } else {
+            double d_sq = 0.0, n_sq = 0.0;
+            double a = (double)cfg.ema_decay;
+            double b = 1.0 - a;
+            for (size_t i = 0; i < n; ++i) {
+                double prev = (double)ema[i];
+                double next = a * prev + b * (double)xh[i];
+                ema[i] = (float)next;
+                d_sq += (next - prev) * (next - prev);
+                n_sq += next * next;
+            }
+            rel_change = sqrt(d_sq) / (sqrt(n_sq) > 1e-12 ? sqrt(n_sq) : 1e-12);
+        }
+
+        rcre_tensor_tape_reset(tape);
+        rcre_arena_temp_end(step_tmp);
+    }
+
+    memcpy(out_x, ema, n * sizeof(float));
+
+    if (out_stats) {
+        out_stats->iters_run = cfg.iters;
+        out_stats->final_rel_change = rel_change;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_tensor_tape_destroy(tape);
+    rcre_arena_destroy(tape_arena);
+    rcre_arena_temp_end(outer_tmp);
+    return true;
+}
+
+/* --- Source: unrolled.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file unrolled.c
+ * @brief Phase R4: Unrolled K-Stage ISTA-Net on RCRE_TensorTape + SafeTensors I/O
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ========================================================================= */
+/* Custom Differentiable Linear-Operator Gradient Step Tape Node             */
+/* r = x - rho * A^T (A x - y)                                               */
+/* ========================================================================= */
+
+typedef struct {
+    const RCRE_ReconOp* op;
+    RCRE_Arena*         scratch;
+    float*              g_cache; /* A^T(A x - y), [op->in_size], arena-owned */
+} ReconISTAStepCtx;
+
+static RCRE_TensorNode* recon_unrolled_push_node(RCRE_TensorTape* tape) {
+    if (!tape) return nullptr;
+    if (tape->count >= tape->capacity) {
+        size_t new_cap = tape->capacity > 0 ? tape->capacity * 2 : 64;
+        RCRE_TensorNode* grown = (RCRE_TensorNode*)realloc(tape->nodes, new_cap * sizeof(RCRE_TensorNode));
+        if (!grown) return nullptr;
+        tape->nodes = grown;
+        tape->capacity = new_cap;
+    }
+    RCRE_TensorNode* n = &tape->nodes[tape->count++];
+    memset(n, 0, sizeof(*n));
+    return n;
+}
+
+static void recon_unrolled_backward_step(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    RCRE_Tensor* rho = node->inputs[1];
+    ReconISTAStepCtx* sctx = (ReconISTAStepCtx*)(uintptr_t)node->aux[0];
+    if (!out || !out->grad || !x || !rho || !sctx || !sctx->op || !sctx->scratch) return;
+
+    const RCRE_ReconOp* op = sctx->op;
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+    float rho_val = ((const float*)rho->data)[0];
+    const float* dout = out->grad;
+
+    /* 1. dL/d(rho) += -<dout, g_cache> */
+    if (rho->grad) {
+        double acc = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            acc += (double)dout[i] * (double)sctx->g_cache[i];
+        }
+        rho->grad[0] += (float)(-acc);
+    }
+
+    /* 2. dL/dx += dout - rho * A^T(A(dout)) */
+    if (x->grad) {
+        RCRE_ArenaTemp tmp = rcre_arena_temp_begin(sctx->scratch);
+        float* a_dout = (float*)rcre_arena_alloc(sctx->scratch, m * sizeof(float), 64);
+        float* ata_dout = (float*)rcre_arena_alloc(sctx->scratch, n * sizeof(float), 64);
+        if (a_dout && ata_dout &&
+            rcre_recon_op_apply(op, sctx->scratch, dout, a_dout) &&
+            rcre_recon_op_adjoint(op, sctx->scratch, a_dout, ata_dout)) {
+            for (size_t i = 0; i < n; ++i) {
+                x->grad[i] += (float)((double)dout[i] - (double)rho_val * (double)ata_dout[i]);
+            }
+        }
+        rcre_arena_temp_end(tmp);
+    }
+}
+
+static RCRE_Tensor* recon_unrolled_grad_step_op(
+    RCRE_TensorTape* tape,
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    RCRE_Tensor* x,
+    RCRE_Tensor* rho,
+    const float* y
+) {
+    if (!tape || !op || !scratch || !x || !rho || !y) return nullptr;
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+
+    RCRE_Tensor* out = rcre_tensor_alloc_4d(tape->arena, 1, op->channels, op->in_h, op->in_w);
+    ReconISTAStepCtx* sctx = (ReconISTAStepCtx*)rcre_arena_alloc(
+        tape->arena, sizeof(ReconISTAStepCtx), alignof(ReconISTAStepCtx)
+    );
+    float* g_cache = (float*)rcre_arena_alloc(tape->arena, n * sizeof(float), 64);
+    if (!out || !sctx || !g_cache) return nullptr;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* ax = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    if (!ax || !rcre_recon_op_apply(op, scratch, (const float*)x->data, ax)) {
+        rcre_arena_temp_end(tmp);
+        return nullptr;
+    }
+    for (size_t i = 0; i < m; ++i) ax[i] -= y[i];
+    if (!rcre_recon_op_adjoint(op, scratch, ax, g_cache)) {
+        rcre_arena_temp_end(tmp);
+        return nullptr;
+    }
+    rcre_arena_temp_end(tmp);
+
+    float rho_val = ((const float*)rho->data)[0];
+    const float* xd = (const float*)x->data;
+    float* od = (float*)out->data;
+    for (size_t i = 0; i < n; ++i) {
+        od[i] = (float)((double)xd[i] - (double)rho_val * (double)g_cache[i]);
+    }
+
+    sctx->op = op;
+    sctx->scratch = scratch;
+    sctx->g_cache = g_cache;
+
+    RCRE_TensorNode* node = recon_unrolled_push_node(tape);
+    if (!node) return nullptr;
+    node->out = out;
+    node->inputs[0] = x;
+    node->inputs[1] = rho;
+    node->num_inputs = 2;
+    node->aux[0] = (size_t)(uintptr_t)sctx;
+    node->backward = recon_unrolled_backward_step;
+    return out;
+}
+
+/* ========================================================================= */
+/* Unrolled K-Stage ISTA-Net Lifecycle, Forward, Train & SafeTensors I/O     */
+/* ========================================================================= */
+
+RCRE_ReconISTANet* rcre_recon_istanet_create(
+    RCRE_Arena* arena,
+    RCRE_ReconISTANetConfig cfg,
+    uint64_t* rng
+) {
+    if (!arena || !rng || cfg.channels == 0) return nullptr;
+    if (cfg.num_stages == 0) cfg.num_stages = 4;
+    if (cfg.num_stages > RCRE_RECON_ISTANET_MAX_STAGES) return nullptr;
+    if (cfg.hidden_channels == 0) cfg.hidden_channels = 8;
+    if (cfg.step_init <= 0.0f) cfg.step_init = 0.5f;
+
+    RCRE_ReconISTANet* net = (RCRE_ReconISTANet*)rcre_arena_alloc(
+        arena, sizeof(RCRE_ReconISTANet), alignof(RCRE_ReconISTANet)
+    );
+    if (!net) return nullptr;
+    net->cfg = cfg;
+    net->stages = (RCRE_ReconISTAStage*)rcre_arena_alloc(
+        arena, cfg.num_stages * sizeof(RCRE_ReconISTAStage), alignof(RCRE_ReconISTAStage)
+    );
+    if (!net->stages) return nullptr;
+
+    size_t C = cfg.channels;
+    size_t H = cfg.hidden_channels;
+
+    for (size_t k = 0; k < cfg.num_stages; ++k) {
+        RCRE_ReconISTAStage* st = &net->stages[k];
+        st->rho = rcre_tensor_alloc_1d(arena, 1);
+        st->conv1_w = rcre_tensor_alloc_4d(arena, H, C, 3, 3);
+        st->conv1_b = rcre_tensor_alloc_1d(arena, H);
+        st->conv2_w = rcre_tensor_alloc_4d(arena, C, H, 3, 3);
+        st->conv2_b = rcre_tensor_alloc_1d(arena, C);
+        if (!st->rho || !st->conv1_w || !st->conv1_b || !st->conv2_w || !st->conv2_b) {
+            return nullptr;
+        }
+        ((float*)st->rho->data)[0] = cfg.step_init;
+        rcre_tensor_init_he(st->conv1_w, C * 9, rng);
+        rcre_tensor_zeros(st->conv1_b);
+        /* Near-zero init on output residual conv2 so stage starts close to pure gradient step */
+        rcre_tensor_fill_normal(st->conv2_w, 0.0f, 0.02f, rng);
+        rcre_tensor_zeros(st->conv2_b);
+    }
+    return net;
+}
+
+size_t rcre_recon_istanet_params(
+    const RCRE_ReconISTANet* net,
+    RCRE_Tensor** out_params,
+    size_t max_params
+) {
+    if (!net || !out_params) return 0;
+    size_t idx = 0;
+    for (size_t k = 0; k < net->cfg.num_stages; ++k) {
+        if (idx + RCRE_RECON_ISTANET_PARAMS_PER_STAGE > max_params) break;
+        out_params[idx++] = net->stages[k].rho;
+        out_params[idx++] = net->stages[k].conv1_w;
+        out_params[idx++] = net->stages[k].conv1_b;
+        out_params[idx++] = net->stages[k].conv2_w;
+        out_params[idx++] = net->stages[k].conv2_b;
+    }
+    return idx;
+}
+
+RCRE_Tensor* rcre_recon_istanet_forward(
+    const RCRE_ReconISTANet* net,
+    const RCRE_ReconOp* op,
+    RCRE_TensorTape* tape,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init
+) {
+    if (!net || !op || !tape || !scratch || !y) return nullptr;
+    if (net->cfg.channels != op->channels) return nullptr;
+
+    RCRE_Tensor* x = rcre_tensor_alloc_4d(tape->arena, 1, op->channels, op->in_h, op->in_w);
+    if (!x) return nullptr;
+
+    if (x_init) {
+        memcpy(x->data, x_init, op->in_size * sizeof(float));
+    } else if (op->pinv) {
+        if (!rcre_recon_op_pinv(op, scratch, y, (float*)x->data)) return nullptr;
+    } else if (op->in_size == op->out_size) {
+        memcpy(x->data, y, op->in_size * sizeof(float));
+    } else {
+        if (!rcre_recon_op_adjoint(op, scratch, y, (float*)x->data)) return nullptr;
+    }
+
+    for (size_t k = 0; k < net->cfg.num_stages; ++k) {
+        const RCRE_ReconISTAStage* st = &net->stages[k];
+        /* 1. Learnable physics-consistent gradient step: r = x - rho_k * A^T(A x - y) */
+        RCRE_Tensor* r = recon_unrolled_grad_step_op(tape, op, scratch, x, st->rho, y);
+        if (!r) return nullptr;
+
+        /* 2. Residual learned proximal block: x_next = r + Conv2(SiLU(Conv1(r))) */
+        RCRE_Tensor* h1 = rcre_autograd_conv2d(tape, r, st->conv1_w, 1, 1);
+        if (!h1) return nullptr;
+        h1 = rcre_autograd_add_bias_4d(tape, h1, st->conv1_b);
+        if (!h1) return nullptr;
+        h1 = rcre_autograd_silu(tape, h1);
+        if (!h1) return nullptr;
+
+        RCRE_Tensor* delta = rcre_autograd_conv2d(tape, h1, st->conv2_w, 1, 1);
+        if (!delta) return nullptr;
+        delta = rcre_autograd_add_bias_4d(tape, delta, st->conv2_b);
+        if (!delta) return nullptr;
+
+        x = rcre_autograd_add(tape, r, delta);
+        if (!x) return nullptr;
+    }
+
+    if (net->cfg.clamp_output) {
+        float* xd = (float*)x->data;
+        for (size_t i = 0; i < op->in_size; ++i) {
+            if (xd[i] < 0.0f) xd[i] = 0.0f;
+            if (xd[i] > 1.0f) xd[i] = 1.0f;
+        }
+    }
+    return x;
+}
+
+float rcre_recon_istanet_train_step(
+    RCRE_ReconISTANet* net,
+    const RCRE_ReconOp* op,
+    RCRE_TensorTape* tape,
+    RCRE_Arena* scratch,
+    RCRE_TensorOptim* opt,
+    const float* y,
+    const float* x_gt,
+    const float* x_init,
+    float max_grad_norm
+) {
+    if (!net || !op || !tape || !scratch || !opt || !y || !x_gt) return NAN;
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(tape->arena);
+    rcre_tensor_tape_reset(tape);
+    rcre_tensor_optim_zero_grad(opt);
+
+    bool saved_clamp = net->cfg.clamp_output;
+    net->cfg.clamp_output = false; /* Keep exact gradients during training */
+    RCRE_Tensor* pred = rcre_recon_istanet_forward(net, op, tape, scratch, y, x_init);
+    net->cfg.clamp_output = saved_clamp;
+
+    if (!pred || !pred->data || !pred->grad) {
+        rcre_tensor_tape_reset(tape);
+        rcre_arena_temp_end(tmp);
+        return NAN;
+    }
+
+    size_t n = op->in_size;
+    const float* pd = (const float*)pred->data;
+    double loss_sum = 0.0;
+    double inv_n = 1.0 / (double)n;
+    for (size_t i = 0; i < n; ++i) {
+        double d = (double)pd[i] - (double)x_gt[i];
+        loss_sum += d * d;
+        pred->grad[i] = (float)(2.0 * d * inv_n);
+    }
+    float loss = (float)(loss_sum * inv_n);
+
+    rcre_tensor_tape_backward(tape);
+
+    if (max_grad_norm > 0.0f) {
+        RCRE_Tensor* params[RCRE_RECON_ISTANET_MAX_STAGES * RCRE_RECON_ISTANET_PARAMS_PER_STAGE];
+        size_t np = rcre_recon_istanet_params(net, params, sizeof(params) / sizeof(params[0]));
+        rcre_tensor_clip_grad_norm(params, np, max_grad_norm);
+    }
+
+    rcre_tensor_optim_step(opt);
+    rcre_tensor_tape_reset(tape);
+    rcre_arena_temp_end(tmp);
+    return loss;
+}
+
+bool rcre_recon_istanet_save(
+    const RCRE_ReconISTANet* net,
+    const char* filepath,
+    RCRE_Arena* scratch
+) {
+    if (!net || !filepath || !scratch) return false;
+    RCRE_Tensor* params[RCRE_RECON_ISTANET_MAX_STAGES * RCRE_RECON_ISTANET_PARAMS_PER_STAGE];
+    size_t np = rcre_recon_istanet_params(net, params, sizeof(params) / sizeof(params[0]));
+    return rcre_gen_save_safetensors(params, np, filepath, scratch) == 0;
+}
+
+bool rcre_recon_istanet_load(
+    RCRE_ReconISTANet* net,
+    const char* filepath
+) {
+    if (!net || !filepath) return false;
+    RCRE_Tensor* params[RCRE_RECON_ISTANET_MAX_STAGES * RCRE_RECON_ISTANET_PARAMS_PER_STAGE];
+    size_t np = rcre_recon_istanet_params(net, params, sizeof(params) / sizeof(params[0]));
+    return rcre_gen_load_safetensors(params, np, filepath) == 0;
+}
+
+/* --- Source: diff_recon.c --- */
+/*
+ * RCRE — Recep's Code Run Everywhere
+ * Copyright (c) 2026 Recep Erol
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-RCRE-Commercial
+ */
+
+/**
+ * @file diff_recon.c
+ * @brief Phase R5: Diffusion Posterior Sampling — DDNM / DDNM+ & DPS
+ */
+
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* ========================================================================= */
+/* Internal Helpers (unique prefix: recon_diff_)                             */
+/* ========================================================================= */
+
+static inline double recon_diff_normal(RCRE_RNG* rng) {
+    double u1 = rcre_rng_pcg_next_f64(rng);
+    double u2 = rcre_rng_pcg_next_f64(rng);
+    if (u1 < 1e-15) u1 = 1e-15;
+    return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+}
+
+static size_t recon_diff_build_timesteps(size_t T, size_t ddim_steps, size_t* out_ts) {
+    if (ddim_steps == 0) ddim_steps = 1;
+    if (ddim_steps > T) ddim_steps = T;
+    for (size_t s = 0; s < ddim_steps; ++s) {
+        /* Descending schedule from T-1 down to 0 */
+        size_t idx = (ddim_steps == 1)
+            ? 0
+            : (size_t)llround((double)(T - 1) * (double)(ddim_steps - 1 - s) / (double)(ddim_steps - 1));
+        if (idx >= T) idx = T - 1;
+        out_ts[s] = idx;
+    }
+    return ddim_steps;
+}
+
+/* ========================================================================= */
+/* 1. DDNM / DDNM+ (Range-Nullspace Diffusion Reconstruction)                */
+/* ========================================================================= */
+
+bool rcre_recon_ddnm(
+    const RCRE_ReconOp* op,
+    const RCRE_TinyUNet* model,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDDNMConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !model || !sched || !scratch || !y || !out_x) return false;
+    if (!op->apply || !op->pinv) return false;
+    if (model->cfg.in_channels != op->channels ||
+        model->cfg.height != op->in_h ||
+        model->cfg.width != op->in_w) {
+        return false;
+    }
+
+    RCRE_ReconDDNMConfig cfg = {
+        .ddim_steps = 20,
+        .eta = 0.0f,
+        .sigma_y = 0.0f,
+        .model_in_neg1_1 = true,
+        .seed = 42
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.ddim_steps == 0) cfg.ddim_steps = 20;
+    if (cfg.eta < 0.0f) cfg.eta = 0.0f;
+
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+
+    RCRE_ArenaTemp outer_tmp = rcre_arena_temp_begin(scratch);
+    RCRE_Arena* tape_arena = rcre_arena_create(32 * 1024 * 1024);
+    if (!tape_arena) {
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+    RCRE_TensorTape* tape = rcre_tensor_tape_create(tape_arena, 512);
+    if (!tape) {
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    size_t steps = cfg.ddim_steps > sched->num_steps ? sched->num_steps : cfg.ddim_steps;
+    size_t* ts = (size_t*)rcre_arena_alloc(scratch, steps * sizeof(size_t), 64);
+    float* x_t = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* eps_hat = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x0_hat = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x0_unit = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ax0 = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* diff_y = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* pinv_corr = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!ts || !x_t || !eps_hat || !x0_hat || !x0_unit || !ax0 || !diff_y || !pinv_corr) {
+        rcre_tensor_tape_destroy(tape);
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    steps = recon_diff_build_timesteps(sched->num_steps, steps, ts);
+
+    RCRE_RNG rng;
+    rcre_rng_pcg_init(&rng, cfg.seed);
+    for (size_t i = 0; i < n; ++i) {
+        x_t[i] = (float)recon_diff_normal(&rng);
+    }
+
+    for (size_t s = 0; s < steps; ++s) {
+        size_t t = ts[s];
+        double ab_t = (double)sched->alpha_bar[t];
+        double sqrt_ab_t = sqrt(ab_t);
+        double sqrt_1m_ab_t = sqrt(1.0 - ab_t > 0.0 ? 1.0 - ab_t : 0.0);
+
+        /* 1. Predict noise eps_hat = eps_theta(x_t, t) */
+        RCRE_ArenaTemp step_tmp = rcre_arena_temp_begin(tape_arena);
+        rcre_tensor_tape_reset(tape);
+        RCRE_Tensor* xt_tensor = rcre_tensor_alloc_4d(tape_arena, 1, op->channels, op->in_h, op->in_w);
+        if (!xt_tensor) {
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        memcpy(xt_tensor->data, x_t, n * sizeof(float));
+        float tf[1] = { (float)t };
+        RCRE_Tensor* pred = rcre_tinyunet_forward(model, tape, xt_tensor, tf);
+        if (!pred || !pred->data) {
+            rcre_tensor_tape_reset(tape);
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        memcpy(eps_hat, pred->data, n * sizeof(float));
+        rcre_tensor_tape_reset(tape);
+        rcre_arena_temp_end(step_tmp);
+
+        /* 2. Tweedie clean estimate x_{0|t} in diffusion space -> unit [0, 1] space */
+        for (size_t i = 0; i < n; ++i) {
+            double x0 = ((double)x_t[i] - sqrt_1m_ab_t * (double)eps_hat[i]) / (sqrt_ab_t > 1e-6 ? sqrt_ab_t : 1e-6);
+            if (cfg.model_in_neg1_1) {
+                if (x0 < -1.0) x0 = -1.0;
+                if (x0 > 1.0) x0 = 1.0;
+                x0_unit[i] = (float)(0.5 * (x0 + 1.0));
+            } else {
+                if (x0 < 0.0) x0 = 0.0;
+                if (x0 > 1.0) x0 = 1.0;
+                x0_unit[i] = (float)x0;
+            }
+        }
+
+        /* 3. Exact DDNM / DDNM+ range-nullspace projection in physical [0, 1] domain:
+         *    x0_tilde = x0_unit + gamma_t * A^+(y - A x0_unit) */
+        if (!rcre_recon_op_apply(op, scratch, x0_unit, ax0)) {
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        for (size_t i = 0; i < m; ++i) diff_y[i] = y[i] - ax0[i];
+        if (!rcre_recon_op_pinv(op, scratch, diff_y, pinv_corr)) {
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+
+        double gamma_t = 1.0;
+        if (cfg.sigma_y > 0.0f) {
+            double sig_t2 = (1.0 - ab_t) / (ab_t > 1e-6 ? ab_t : 1e-6);
+            double sy2 = (double)cfg.sigma_y * (double)cfg.sigma_y;
+            gamma_t = sig_t2 / (sig_t2 + sy2);
+        }
+
+        for (size_t i = 0; i < n; ++i) {
+            double xu = (double)x0_unit[i] + gamma_t * (double)pinv_corr[i];
+            if (xu < 0.0) xu = 0.0;
+            if (xu > 1.0) xu = 1.0;
+            x0_unit[i] = (float)xu;
+            x0_hat[i] = cfg.model_in_neg1_1 ? (float)(2.0 * xu - 1.0) : (float)xu;
+        }
+
+        /* 4. DDIM step t -> t_prev (or finish on last step) */
+        if (s + 1 == steps) {
+            memcpy(out_x, x0_unit, n * sizeof(float));
+            break;
+        }
+
+        size_t t_prev = ts[s + 1];
+        double ab_prev = (double)sched->alpha_bar[t_prev];
+        double sigma_t = (double)cfg.eta *
+            sqrt(((1.0 - ab_prev) / (1.0 - ab_t + 1e-12)) * (1.0 - ab_t / (ab_prev + 1e-12)));
+        double dir_coeff = sqrt(fmax(1.0 - ab_prev - sigma_t * sigma_t, 0.0));
+        double sqrt_ab_prev = sqrt(ab_prev);
+
+        for (size_t i = 0; i < n; ++i) {
+            double z = (sigma_t > 0.0) ? recon_diff_normal(&rng) : 0.0;
+            x_t[i] = (float)(sqrt_ab_prev * (double)x0_hat[i] + dir_coeff * (double)eps_hat[i] + sigma_t * z);
+        }
+    }
+
+    if (out_stats) {
+        out_stats->iters_run = steps;
+        out_stats->final_rel_change = 0.0;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_tensor_tape_destroy(tape);
+    rcre_arena_destroy(tape_arena);
+    rcre_arena_temp_end(outer_tmp);
+    return true;
+}
+
+/* ========================================================================= */
+/* 2. DPS (Diffusion Posterior Sampling via Full-Tape Score Guidance)        */
+/* ========================================================================= */
+
+bool rcre_recon_dps(
+    const RCRE_ReconOp* op,
+    const RCRE_TinyUNet* model,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDPSConfig* cfg_in,
+    RCRE_ReconSolverStats* out_stats
+) {
+    if (!op || !model || !sched || !scratch || !y || !out_x) return false;
+    if (!op->apply || !op->adjoint) return false;
+    if (model->cfg.in_channels != op->channels ||
+        model->cfg.height != op->in_h ||
+        model->cfg.width != op->in_w) {
+        return false;
+    }
+
+    RCRE_ReconDPSConfig cfg = {
+        .ddim_steps = 20,
+        .eta = 0.0f,
+        .zeta = 0.5f,
+        .grad_clip = 2.0f,
+        .model_in_neg1_1 = true,
+        .seed = 42
+    };
+    if (cfg_in) cfg = *cfg_in;
+    if (cfg.ddim_steps == 0) cfg.ddim_steps = 20;
+    if (cfg.eta < 0.0f) cfg.eta = 0.0f;
+
+    size_t n = op->in_size;
+    size_t m = op->out_size;
+
+    RCRE_ArenaTemp outer_tmp = rcre_arena_temp_begin(scratch);
+    RCRE_Arena* tape_arena = rcre_arena_create(32 * 1024 * 1024);
+    if (!tape_arena) {
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+    RCRE_TensorTape* tape = rcre_tensor_tape_create(tape_arena, 512);
+    if (!tape) {
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    size_t steps = cfg.ddim_steps > sched->num_steps ? sched->num_steps : cfg.ddim_steps;
+    size_t* ts = (size_t*)rcre_arena_alloc(scratch, steps * sizeof(size_t), 64);
+    float* x_t = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* x0_unit = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    float* ax0 = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* res = (float*)rcre_arena_alloc(scratch, m * sizeof(float), 64);
+    float* adj_x0 = (float*)rcre_arena_alloc(scratch, n * sizeof(float), 64);
+    if (!ts || !x_t || !x0_unit || !ax0 || !res || !adj_x0) {
+        rcre_tensor_tape_destroy(tape);
+        rcre_arena_destroy(tape_arena);
+        rcre_arena_temp_end(outer_tmp);
+        return false;
+    }
+
+    steps = recon_diff_build_timesteps(sched->num_steps, steps, ts);
+
+    RCRE_RNG rng;
+    rcre_rng_pcg_init(&rng, cfg.seed);
+    for (size_t i = 0; i < n; ++i) {
+        x_t[i] = (float)recon_diff_normal(&rng);
+    }
+
+    for (size_t s = 0; s < steps; ++s) {
+        size_t t = ts[s];
+        double ab_t = (double)sched->alpha_bar[t];
+        double sqrt_ab_t = sqrt(ab_t > 1e-8 ? ab_t : 1e-8);
+        double sqrt_1m_ab_t = sqrt(fmax(1.0 - ab_t, 0.0));
+
+        RCRE_ArenaTemp step_tmp = rcre_arena_temp_begin(tape_arena);
+        rcre_tensor_tape_reset(tape);
+
+        RCRE_Tensor* xt_tensor = rcre_tensor_alloc_4d(tape_arena, 1, op->channels, op->in_h, op->in_w);
+        if (!xt_tensor) {
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        memcpy(xt_tensor->data, x_t, n * sizeof(float));
+
+        /* 1. Forward pass ON tape: eps_hat = eps_theta(x_t, t) */
+        float tf[1] = { (float)t };
+        RCRE_Tensor* eps_t = rcre_tinyunet_forward(model, tape, xt_tensor, tf);
+        /* 2. Differentiable Tweedie x_{0|t}(x_t) = (x_t - sqrt(1-ab_t)*eps_t) / sqrt(ab_t) */
+        RCRE_Tensor* scaled_eps = eps_t ? rcre_autograd_scale(tape, eps_t, (float)sqrt_1m_ab_t) : nullptr;
+        RCRE_Tensor* numer = scaled_eps ? rcre_autograd_sub(tape, xt_tensor, scaled_eps) : nullptr;
+        RCRE_Tensor* x0_t = numer ? rcre_autograd_scale(tape, numer, (float)(1.0 / sqrt_ab_t)) : nullptr;
+        if (!x0_t || !x0_t->data || !x0_t->grad) {
+            rcre_tensor_tape_reset(tape);
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+
+        const float* x0d = (const float*)x0_t->data;
+        const float* epsd = (const float*)eps_t->data;
+        for (size_t i = 0; i < n; ++i) {
+            double v = (double)x0d[i];
+            if (cfg.model_in_neg1_1) v = 0.5 * (v + 1.0);
+            x0_unit[i] = (float)v;
+        }
+
+        /* 3. Compute likelihood residual r = A(x_{0|t}) - y and exact gradient wrt x_{0|t} */
+        if (!rcre_recon_op_apply(op, scratch, x0_unit, ax0)) {
+            rcre_tensor_tape_reset(tape);
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+        double norm_sq = 0.0;
+        for (size_t i = 0; i < m; ++i) {
+            double d = (double)ax0[i] - (double)y[i];
+            res[i] = (float)d;
+            norm_sq += d * d;
+        }
+        double r_norm = sqrt(norm_sq) + 1e-8;
+        /* Chain rule factor: d(x0_unit)/d(x0_t) = 0.5 if [-1,1] else 1.0 */
+        double scale_chain = (cfg.model_in_neg1_1 ? 0.5 : 1.0) / r_norm;
+        for (size_t i = 0; i < m; ++i) res[i] = (float)((double)res[i] * scale_chain);
+
+        if (!rcre_recon_op_adjoint(op, scratch, res, adj_x0)) {
+            rcre_tensor_tape_reset(tape);
+            rcre_arena_temp_end(step_tmp);
+            rcre_tensor_tape_destroy(tape);
+            rcre_arena_destroy(tape_arena);
+            rcre_arena_temp_end(outer_tmp);
+            return false;
+        }
+
+        /* 4. Backpropagate likelihood score gradient into xt_tensor->grad */
+        memcpy(x0_t->grad, adj_x0, n * sizeof(float));
+        rcre_tensor_tape_backward(tape);
+
+        /* Clip DPS guidance gradient norm for numerical stability */
+        double gnorm_sq = 0.0;
+        for (size_t i = 0; i < n; ++i) gnorm_sq += (double)xt_tensor->grad[i] * (double)xt_tensor->grad[i];
+        double gnorm = sqrt(gnorm_sq);
+        double gscale = (cfg.grad_clip > 0.0f && gnorm > (double)cfg.grad_clip)
+            ? ((double)cfg.grad_clip / gnorm)
+            : 1.0;
+
+        /* 5. Reverse DDIM step - zeta * grad_{x_t} ||y - A x_{0|t}(x_t)||_2 */
+        if (s + 1 == steps) {
+            for (size_t i = 0; i < n; ++i) {
+                double v = (double)x0d[i] - (double)cfg.zeta * gscale * (double)xt_tensor->grad[i];
+                if (cfg.model_in_neg1_1) v = 0.5 * (v + 1.0);
+                if (v < 0.0) v = 0.0;
+                if (v > 1.0) v = 1.0;
+                out_x[i] = (float)v;
+            }
+            rcre_tensor_tape_reset(tape);
+            rcre_arena_temp_end(step_tmp);
+            break;
+        }
+
+        size_t t_prev = ts[s + 1];
+        double ab_prev = (double)sched->alpha_bar[t_prev];
+        double sigma_t = (double)cfg.eta *
+            sqrt(((1.0 - ab_prev) / (1.0 - ab_t + 1e-12)) * (1.0 - ab_t / (ab_prev + 1e-12)));
+        double dir_coeff = sqrt(fmax(1.0 - ab_prev - sigma_t * sigma_t, 0.0));
+        double sqrt_ab_prev = sqrt(ab_prev);
+
+        for (size_t i = 0; i < n; ++i) {
+            double x0_clamped = (double)x0d[i];
+            if (cfg.model_in_neg1_1) {
+                if (x0_clamped < -1.0) x0_clamped = -1.0;
+                if (x0_clamped > 1.0) x0_clamped = 1.0;
+            } else {
+                if (x0_clamped < 0.0) x0_clamped = 0.0;
+                if (x0_clamped > 1.0) x0_clamped = 1.0;
+            }
+            double z = (sigma_t > 0.0) ? recon_diff_normal(&rng) : 0.0;
+            double x_ddim = sqrt_ab_prev * x0_clamped + dir_coeff * (double)epsd[i] + sigma_t * z;
+            x_t[i] = (float)(x_ddim - (double)cfg.zeta * gscale * (double)xt_tensor->grad[i]);
+        }
+
+        rcre_tensor_tape_reset(tape);
+        rcre_arena_temp_end(step_tmp);
+    }
+
+    if (out_stats) {
+        out_stats->iters_run = steps;
+        out_stats->final_rel_change = 0.0;
+        out_stats->final_rel_residual = rcre_recon_relative_residual_f64(op, scratch, out_x, y);
+    }
+
+    rcre_tensor_tape_destroy(tape);
+    rcre_arena_destroy(tape_arena);
+    rcre_arena_temp_end(outer_tmp);
+    return true;
 }
 
 #endif /* RCRE_IMPLEMENTATION */

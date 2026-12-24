@@ -169,6 +169,7 @@ C_FILES = [
     SRC_DIR / "recon" / "pnp.c",
     SRC_DIR / "recon" / "dip.c",
     SRC_DIR / "recon" / "unrolled.c",
+    SRC_DIR / "recon" / "diff_recon.c",
 ]
 
 PROFILES = {

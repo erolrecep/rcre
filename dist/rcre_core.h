@@ -3169,6 +3169,13 @@ RCRE_NODISCARD RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_S
 #endif
 
 /* ========================================================================= */
+/* 2D & 3D Image Reconstruction Engine (rcre_recon)                          */
+/* ========================================================================= */
+#ifndef RCRE_NO_RECON
+/* [rcre_recon.h omitted in --profile=core] */
+#endif
+
+/* ========================================================================= */
 /* Data Science Terminal & ASCII Visualizations (rcre_vis_ds)                */
 /* ========================================================================= */
 #ifndef RCRE_NO_VIS_DS

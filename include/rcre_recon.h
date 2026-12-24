@@ -849,6 +849,61 @@ RCRE_NODISCARD bool rcre_recon_istanet_load(
     const char* filepath
 );
 
+/* ========================================================================= */
+/* Phase R5: Diffusion Posterior Sampling (DDNM & DPS, Part 1D.3)            */
+/* ========================================================================= */
+
+typedef struct {
+    size_t   ddim_steps;     /* Reverse sampling steps (default 20)          */
+    float    eta;            /* DDIM stochasticity (0.0f = deterministic)    */
+    float    sigma_y;        /* Measurement noise std (0 = exact DDNM; >0 = DDNM+) */
+    bool     model_in_neg1_1;/* true if model trained on [-1,1], false [0,1] */
+    uint64_t seed;           /* Deterministic PCG64 seed                     */
+} RCRE_ReconDDNMConfig;
+
+/**
+ * @brief Denoising Diffusion Null-Space Model (DDNM / DDNM+, Wang et al., 2023).
+ * Uses a pretrained RCRE_TinyUNet diffusion prior and enforces range-nullspace
+ * consistency x_{0|t} <- x_{0|t} + gamma_t * A^+(y - A x_{0|t}) at every
+ * reverse DDIM step. Requires `op->pinv != NULL` (e.g., mask or box downsample).
+ */
+RCRE_NODISCARD bool rcre_recon_ddnm(
+    const RCRE_ReconOp* op,
+    const RCRE_TinyUNet* model,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDDNMConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t   ddim_steps;     /* Reverse sampling steps (default 20)          */
+    float    eta;            /* DDIM stochasticity (0.0f = deterministic)    */
+    float    zeta;           /* Likelihood guidance step scale (def 0.5f)    */
+    float    grad_clip;      /* Max L2 norm of guidance gradient (def 2.0f)  */
+    bool     model_in_neg1_1;/* true if model trained on [-1,1], false [0,1] */
+    uint64_t seed;           /* Deterministic PCG64 seed                     */
+} RCRE_ReconDPSConfig;
+
+/**
+ * @brief Diffusion Posterior Sampling (DPS, Chung et al., 2023).
+ * Works with ANY linear operator `op` (including general 2D PSF blur without
+ * closed-form pseudoinverse) by backpropagating the measurement likelihood
+ * gradient d/dx_t ||y - A x_{0|t}(x_t)||_2 through RCRE_TinyUNet on RCRE_TensorTape.
+ */
+RCRE_NODISCARD bool rcre_recon_dps(
+    const RCRE_ReconOp* op,
+    const RCRE_TinyUNet* model,
+    const RCRE_DiffSchedule* sched,
+    RCRE_Arena* scratch,
+    const float* y,
+    float* out_x,
+    const RCRE_ReconDPSConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
 #ifdef __cplusplus
 }
 #endif

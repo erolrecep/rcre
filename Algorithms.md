@@ -24,7 +24,8 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 - [15. Transformers & LLM Inference / Training](#15-transformers--llm-inference--training)
 - [16. Generative Models, Diffusion & FLUX.1-schnell](#16-generative-models-diffusion--flux1-schnell)
 - [17. Distributed (MPI) & GPU Compute (CUDA / Metal)](#17-distributed-mpi--gpu-compute-cuda--metal)
-- [18. Project-Specific Algorithms (`projects/`)](#18-project-specific-algorithms-projects)
+- [18. 2D Image Reconstruction Engine (`src/recon/`)](#18-2d-image-reconstruction-engine-srcrecon)
+- [19. Project-Specific Algorithms (`projects/`)](#19-project-specific-algorithms-projects)
 - [Target Algorithms to Implement (Next Phase)](#-target-algorithms-to-implement-next-phase)
 
 ---
@@ -197,7 +198,24 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | **NVIDIA CUDA Compute Kernels** | Deterministic tiled shared-memory GEMM (`F32`/`F64`), CSR SpMV, AXPY/XPBY/MUL, fixed-tree DOT, device-resident batched Jacobi-PCG updates, bit-exact Philox-4x32-10 | `src/extras/gpu_cuda.c`, `gpu_kernels.cu` |
 | **Apple Metal + MPS Acceleration** | Zero-copy mmap unified-memory buffers, GPU `F32`/`BF16`/`Q4_0`/`Q8_0` $\to$ `F16` dequant, `MPSMatrixMultiplication`, Metal Flash-style MHSA | `src/extras/gpu_metal.m` |
 
-### 18. Project-Specific Algorithms (`projects/`)
+### 18. 2D Image Reconstruction Engine (`src/recon/`)
+| Algorithm / Mechanism | Method & Key Details | Source |
+| :--- | :--- | :--- |
+| **`RCRE_ReconOp` Forward/Adjoint ABI, Metrics & Phantoms** | Identity, 2D Blur PSF (exact adjoint for Reflect/Zero/Circular), Mask, and Box/PSF Downsample operators; Gaussian/Motion/Disk PSFs; Neumaier MSE/PSNR, Wang-2004 SSIM, NRMSE; Shepp–Logan & geometric phantoms; PCG64 Gaussian & Poisson noise | `src/recon/recon_ops.c` |
+| **Richardson–Lucy & RL-TV Deconvolution** | Multiplicative Poisson-ML deconvolution over any `RCRE_ReconOp` with optional Dey (2006) isotropic TV damping | `src/recon/deconv.c` |
+| **Alternating Blind Deconvolution** | Joint MAP alternation of sharp image and unknown PSF with non-negative unit-sum simplex projection & center-of-mass recentering | `src/recon/deconv.c` |
+| **SAT-Accelerated Non-Local Means (NLM)** | 2D Summed-Area Table $\mathcal{O}(1)$ patch distance evaluation with bit-identical serial & `RCRE_ThreadPool` execution | `src/recon/denoise.c` |
+| **2-Stage BM3D / CBM3D Collaborative Filtering** | Stage 1 block-matching 2D DCT + 1D WHT hard thresholding; Stage 2 empirical collaborative Wiener filter; orthonormal Opponent RGB transform | `src/recon/denoise.c` |
+| **Telea FMM & Harmonic / Biharmonic PDE Inpainting** | Arena min-heap Eikonal Fast Marching transport (Telea 2004); Red-Black SOR Harmonic ($\Delta u = 0$) & damped 13-point Biharmonic ($\Delta^2 u = 0$) solvers | `src/recon/inpaint.c` |
+| **Criminisi Exemplar & PatchMatch Inpainting** | Confidence × isophote priority patch copying (Criminisi 2004); Barnes et al. randomized PatchMatch NNF & iterative patch-voting inpainting | `src/recon/inpaint.c` |
+| **Subpixel Shift Registration & Multi-Frame SR (MFSR)** | Pre-smoothed analytical-derivative Gauss–Newton subpixel translation alignment + Iterative Back-Projection (IBP) with Huber-TV MAP fusion | `src/recon/mfsr.c` |
+| **Chambolle TV Prox, TV-ADMM & Chambolle–Pock PDHG** | Chambolle (2004) isotropic TV prox ($\tau \le 1/8$), matrix-free CG TV-ADMM, and over-relaxed Primal-Dual Hybrid Gradient (PDHG) over `RCRE_ReconOp` | `src/recon/pnp.c` |
+| **Plug-and-Play (PnP-ADMM / PnP-FISTA) & RED** | `RCRE_ReconDenoiser` plugin ABI wired to TV, NLM, BM3D, and trained `RCRE_ConvAE` denoising autoencoder | `src/recon/pnp.c` |
+| **Deep Image Prior (DIP)** | Zero-dataset single-image reconstruction optimizing untrained `RCRE_TinyUNet` against `RCRE_ReconOp` exact adjoint VJP + input jitter + AdamW + EMA | `src/recon/dip.c` |
+| **Unrolled Proximal Network (`ISTA-Net`)** | $K$-stage unrolled proximal gradient network with custom differentiable linear-operator step tape node, residual conv prox blocks & SafeTensors I/O | `src/recon/unrolled.c` |
+| **Diffusion Posterior Sampling (`DDNM` / `DDNM+` & `DPS`)** | Range-nullspace projection (`DDNM`/`DDNM+`) and full-tape likelihood-score guidance (`DPS`) over pretrained `RCRE_TinyUNet` diffusion schedules | `src/recon/diff_recon.c` |
+
+### 19. Project-Specific Algorithms (`projects/`)
 | Algorithm / Mechanism | Method & Key Details | Project Path |
 | :--- | :--- | :--- |
 | **Hybrid Strassen–Winograd Matrix Multiply** | 15-addition Winograd recursion (`F64`/`F32`), odd-dimension peeling, HAL BLIS cutoff fallback, 7-way ThreadPool dispatch | `projects/rcre-strassen/src/strassen.c` |
@@ -218,22 +236,13 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 
 ## 🎯 Target Algorithms to Implement (Next Phase)
 
-> **Next-Phase Roadmap Tracker:** Every algorithm currently built and verified in RCRE is listed above. This companion section tracks the **Image Reconstruction Program (Phases R0–R5 for 2D Part 1C & 1D, followed by 3D Phases R6+)** developed on branch `rcre-imagereconstruction`. As each algorithm is designed, implemented, benchmarked, and verified under all unit, sanitizer, TSan, and parity gates, it moves into the Implemented Algorithms Catalog above.
+> **Next-Phase Roadmap Tracker:** Every algorithm currently built and verified in RCRE (including **Phases R0–R5** of the 2D Image Reconstruction Engine above) is listed in the catalog. Below is the companion tracker for **Phases R6+ (2D Tomography/CS-MRI and 3D Volumetric & Scene Reconstruction)**.
 
 | Phase | Domain | Target Algorithm | Planned Scope / Notes | Status |
 | :---: | :--- | :--- | :--- | :---: |
-| **R0** | Reconstruction Core | **`RCRE_ReconOp` Forward/Adjoint ABI, Metrics & Phantoms** | Blur/PSF, Mask, Decimation operators (exact adjoints), PSNR/SSIM/NRMSE, Shepp–Logan & geometric phantoms, PCG64 Gaussian/Poisson noise (`include/rcre_recon.h`, `src/recon/recon_ops.c`) | `Planned` |
-| **R1** | 2D Deconvolution (1C) | **Richardson–Lucy Deconvolution** | Spatial & FFT-accelerated Poisson-likelihood deblurring with optional TV damping (`src/recon/deconv.c`) | `Planned` |
-| **R1** | 2D Deconvolution (1C) | **Alternating Blind Deconvolution** | Joint MAP image + PSF kernel alternation with non-negative unit-sum simplex projection (`src/recon/deconv.c`) | `Planned` |
-| **R1** | 2D Denoising (1C) | **Non-Local Means (NLM)** | Integral-image (SAT) accelerated patch distances, slab-parallel via `RCRE_ThreadPool` (`src/recon/denoise.c`) | `Planned` |
-| **R1** | 2D Denoising (1C) | **BM3D Collaborative Filtering** | 2-stage block-matching 2D-DCT/1D-Haar hard-thresholding + collaborative Wiener filtering (`src/recon/denoise.c`) | `Planned` |
-| **R2** | 2D Inpainting (1C) | **Telea Fast Marching (FMM) & Harmonic/Biharmonic PDE Inpainting** | Min-heap narrow-band Telea transport + iterative Dirichlet Poisson/biharmonic solver (`src/recon/inpaint.c`) | `Planned` |
-| **R2** | 2D Inpainting (1C) | **Criminisi Exemplar Inpainting & PatchMatch NNF** | Isophote data × confidence patch filling & randomized nearest-neighbor field propagation + search (`src/recon/inpaint.c`) | `Planned` |
-| **R2** | 2D Super-Resolution (1C) | **Multi-Frame Super-Resolution (MFSR)** | Subpixel shift registration + Iterative Back-Projection (IBP) & Huber-TV MAP burst fusion (`src/recon/mfsr.c`) | `Planned` |
-| **R3** | Variational & Hybrid (1D) | **ADMM & Chambolle–Pock (PDHG) TV Solvers** | Generic linear inverse-problem drivers over `RCRE_ReconOp` with isotropic TV proximal step (`src/recon/pnp.c`) | `Planned` |
-| **R3** | Learned Hybrid (1D) | **Plug-and-Play (PnP-ADMM / PnP-FISTA) & RED** | `RCRE_DenoiserFn` plugin ABI wired to NLM, BM3D, and `RCRE_ConvAE` denoising autoencoder (`src/recon/pnp.c`) | `Planned` |
-| **R4** | Learned 2D (1D) | **Deep Image Prior (DIP)** | Zero-dataset single-image reconstruction via `RCRE_TinyUNet` + `RCRE_TensorTape` + AdamW + EMA (`src/recon/dip.c`) | `Planned` |
-| **R4** | Learned 2D (1D) | **Unrolled Proximal Networks (`ISTA-Net` / `ADMM-Net`)** | $K$-stage unrolled proximal steps with learned step sizes & residual CNN proximal blocks + `.safetensors` I/O (`src/recon/unrolled.c`) | `Planned` |
-| **R5** | Generative Inverse (1D) | **Diffusion Posterior Sampling (`DDNM` & `DPS`)** | Range-nullspace projection (`DDNM`) & likelihood-score guidance (`DPS`) over pretrained DDIM/Rectified Flow models (`src/recon/diff_recon.c`) | `Planned` |
-| **R5** | Showcase Studio | **`rcre-recon-studio` Benchmark & Visual Suite** | End-to-end CLI comparing RL, Wiener, BM3D, TV-ADMM, PnP-ADMM, DIP, ISTA-Net, and DDNM/DPS (`projects/rcre_recon_studio/`) | `Planned` |
-| **R6+** | 2D/3D Tomography & 3D Scene | **Radon/FBP, FDK 3D CT, TSDF/Marching Cubes, Instant-NGP & 3DGS** | Subsequent 2D tomography and 3D volumetric/scene reconstruction phases (detailed after R5) | `Future` |
+| **R6** | 2D Tomography (1A) | **Radon Transform & Filtered Back-Projection (FBP)** | Parallel-beam sinogram forward/adjoint operator + Ram–Lak / Shepp–Logan / Hann ramp filters | `Planned` |
+| **R6** | 2D Tomography (1A) | **SART, SIRT, MLEM & OSEM** | Algebraic & Poisson-ML iterative tomographic solvers over `RCRE_ReconOp` | `Planned` |
+| **R6** | 2D CS-MRI & Optics (1B) | **Undersampled 2D $k$-Space CS-MRI & Phase Retrieval** | Variable-density FFT mask operator ($\ell_1$-Wavelet / TV via FISTA/ADMM) + Gerchberg–Saxton & Fienup HIO | `Planned` |
+| **R7** | 3D Volumetric (2A/2C) | **3D FDK Cone-Beam CT, TSDF Fusion & Marching Cubes** | 3D cone-beam back-projection, projective TSDF voxel integration, and isosurface mesh extraction | `Planned` |
+| **R7** | 3D Surface (2B/2C) | **Screened Poisson Surface & Photometric Stereo** | Oriented point-cloud watertight surface reconstruction & Woodham + Frankot–Chellappa normal integration | `Planned` |
+| **R8** | 3D Scene & Rendering (2B/2D) | **SfM + Bundle Adjustment, ICP, PatchMatch MVS, Instant-NGP & 3DGS** | Multi-view 3D geometry, multiresolution hash-grid NeRF, and differentiable 3D Gaussian Splatting | `Planned` |
