@@ -580,6 +580,171 @@ RCRE_NODISCARD bool rcre_recon_mfsr(
     RCRE_ReconSolverStats* out_stats
 );
 
+/* ========================================================================= */
+/* Phase R3: Variational Solvers (ADMM, PDHG) & Plug-and-Play (PnP / RED)    */
+/* ========================================================================= */
+
+/**
+ * @brief Chambolle (2004) isotropic Total Variation proximal operator:
+ *        argmin_u  0.5 * ||u - v||_2^2 + lambda * TV(u)
+ */
+RCRE_NODISCARD bool rcre_recon_prox_tv(
+    RCRE_Arena* scratch,
+    const float* v,
+    float* out_u,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float lambda,
+    size_t dual_iters
+);
+
+/** Pluggable denoiser callback ABI for Plug-and-Play (PnP) and RED solvers. */
+typedef bool (*rcre_recon_denoiser_fn)(
+    const void* ctx,
+    RCRE_Arena* scratch,
+    const float* in,
+    float* out,
+    size_t channels,
+    size_t height,
+    size_t width,
+    float sigma
+);
+
+typedef struct {
+    rcre_recon_denoiser_fn apply;
+    const void*            ctx;
+} RCRE_ReconDenoiser;
+
+/* Built-in PnP denoiser adapters */
+typedef struct {
+    size_t dual_iters;    /* Chambolle TV dual iters (default 20)             */
+} RCRE_ReconTVDenoiserCtx;
+
+typedef struct {
+    RCRE_ReconNLMConfig base;
+} RCRE_ReconNLMDenoiserCtx;
+
+typedef struct {
+    RCRE_ReconBM3DConfig base;
+} RCRE_ReconBM3DDenoiserCtx;
+
+typedef struct {
+    const RCRE_ConvAE* model;
+    RCRE_TensorTape*   tape;   /* Tape rewound cleanly on each denoiser call  */
+} RCRE_ReconConvAEDenoiserCtx;
+
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_tv(const RCRE_ReconTVDenoiserCtx* ctx);
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_nlm(const RCRE_ReconNLMDenoiserCtx* ctx);
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_bm3d(const RCRE_ReconBM3DDenoiserCtx* ctx);
+RCRE_NODISCARD RCRE_ReconDenoiser rcre_recon_denoiser_convae(const RCRE_ReconConvAEDenoiserCtx* ctx);
+
+typedef struct {
+    size_t max_iters;       /* Outer ADMM iterations (default 25)             */
+    size_t cg_iters;        /* Inner matrix-free CG iterations (default 15)   */
+    float  rho;             /* Penalty parameter (default 0.1f)               */
+    float  sigma;           /* Denoiser strength (or TV lambda = rho*sigma)   */
+    float  clip_max;        /* > 0 clamps iterate to [0, clip_max]            */
+    double tol_rel_change;  /* Stopping tolerance on relative iterate change  */
+} RCRE_ReconPnPADMMConfig;
+
+/**
+ * @brief Plug-and-Play ADMM (Venkatakrishnan et al., 2013) over any RCRE_ReconOp.
+ * Matrix-free CG solves (A^T A + rho I)x = A^T y + rho(z - u); `denoiser` acts
+ * as the proximal prior on z = D_sigma(x + u).
+ */
+RCRE_NODISCARD bool rcre_recon_pnp_admm(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPnPADMMConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+/** Convenience TV-ADMM wrapper solving min 0.5||Ax-y||^2 + lambda*TV(x). */
+RCRE_NODISCARD bool rcre_recon_tv_admm(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    float tv_lambda,
+    float rho,
+    size_t max_iters,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t max_iters;       /* Default 80                                     */
+    float  tv_lambda;       /* Isotropic TV weight (default 0.01f)            */
+    float  tau;             /* Primal step size (default 0.25f)               */
+    float  sigma;           /* Dual step size (default 0.25f)                 */
+    float  theta;           /* Over-relaxation parameter (default 1.0f)       */
+    float  clip_max;        /* > 0 projects x onto [0, clip_max]              */
+} RCRE_ReconPDHGConfig;
+
+/**
+ * @brief Chambolle-Pock Primal-Dual Hybrid Gradient (PDHG) TV solver over
+ *        any linear operator `op` (requires no inner matrix-free CG solve).
+ */
+RCRE_NODISCARD bool rcre_recon_tv_pdhg(
+    const RCRE_ReconOp* op,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPDHGConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t max_iters;       /* Default 30                                     */
+    float  step_size;       /* Gradient step tau <= 1/L (default 0.5f)        */
+    float  sigma;           /* Denoiser strength                              */
+    float  clip_max;        /* > 0 clamps output to [0, clip_max]             */
+} RCRE_ReconPnPFISTAConfig;
+
+/**
+ * @brief Plug-and-Play FISTA (Kamilov et al., 2017): Nesterov-accelerated
+ *        gradient step followed by pluggable denoiser prior.
+ */
+RCRE_NODISCARD bool rcre_recon_pnp_fista(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconPnPFISTAConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
+typedef struct {
+    size_t max_iters;       /* Default 30                                     */
+    float  lambda;          /* RED prior weight (default 0.05f)               */
+    float  step_size;       /* Gradient descent step (default 0.4f)           */
+    float  sigma;           /* Denoiser strength                              */
+    float  clip_max;        /* > 0 clamps output to [0, clip_max]             */
+} RCRE_ReconREDConfig;
+
+/**
+ * @brief Regularization by Denoising (RED, Romano et al., 2017):
+ *        minimizes 0.5||Ax - y||^2 + 0.5*lambda * x^T(x - D_sigma(x)).
+ */
+RCRE_NODISCARD bool rcre_recon_red(
+    const RCRE_ReconOp* op,
+    RCRE_ReconDenoiser denoiser,
+    RCRE_Arena* scratch,
+    const float* y,
+    const float* x_init,
+    float* out_x,
+    const RCRE_ReconREDConfig* cfg,
+    RCRE_ReconSolverStats* out_stats
+);
+
 #ifdef __cplusplus
 }
 #endif

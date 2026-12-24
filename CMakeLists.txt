@@ -88,6 +88,7 @@ set(RCRE_CORE_SRCS
     src/recon/denoise.c
     src/recon/inpaint.c
     src/recon/mfsr.c
+    src/recon/pnp.c
 )
 
 if(APPLE)
