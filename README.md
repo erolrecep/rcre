@@ -108,7 +108,7 @@
 | **Symmetric Eigensystem ($1024 \times 1024$ F64)** | `rcre_linalg_syev_f64` (Tridiag + Implicit QL) | **O(n²) vals / O(n³) vecs** (unblocked `sytrd`) | **1.09 s** (vals) / **6.59 s** (vec) | 0 scratch allocs |
 | **Poisson $512^2$ PCG + ILU(0) Solve** | `rcre_krylov_pcg` + `rcre_sparse_ilu0` | **$\mathcal{O}(N)$ 556 iters** (rel err 9.7e-11) | **1.79 s** solve | Scoped Arena |
 
-📊 *Full Roofline & SOTA hardware results: [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md) and [`web/benchmarks.html`](web/benchmarks.html).*
+📊 *Full Roofline & SOTA hardware results: [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md), testbed hardware & OS inventory: [**docs/hardware.md**](docs/hardware.md), and [`web/benchmarks.html`](web/benchmarks.html).*
 
 ---
 
@@ -228,7 +228,7 @@ apps/rcre/
 ├── packaging/                  # pkg-config template (rcre.pc.in), Homebrew formula & vcpkg portfile
 ├── tests/                      # 37 Unit test suites (Core, Strings, Factorizations, Krylov, Multigrid, SOTA) + fuzz_io/fuzz_str
 ├── benchmarks/                 # Micro-benchmarks: HAL, Roofline, Regression (bench_regression + baselines/), I/O, Strings, HPC, Prof
-├── docs/                       # SOTA benchmarks (docs/benchmarks_sota.md) & HPC Program manual (docs/hpc.md)
+├── docs/                       # Hardware testbed (docs/hardware.md), SOTA benchmarks (docs/benchmarks_sota.md) & HPC manual (docs/hpc.md)
 ├── web/                        # Visualizers, API docs (api_data.json), benchmarks UI & WebGPU bridge (wasm/rcre_webgpu.js)
 ├── CMakeLists.txt              # CMake build, shared/static targets & pkg-config installation
 └── Makefile                    # Unified, self-contained, zero-dependency build system
@@ -742,7 +742,7 @@ make up_web_app
 
 ## 🛡️ Target Platforms & Module Stability Tiers
 
-RCRE focuses on **Apple Silicon (macOS ARM64)**, **Linux x86_64 scientific/HPC clusters**, and **Linux ARM64 edge devices (Raspberry Pi, NVIDIA Jetson)** (plus WebAssembly and `-DRCRE_FREESTANDING` embedded targets). Minimum ISO C23 compiler: **GCC ≥ 13** or **Clang ≥ 16** (on legacy Ubuntu 18.04 Jetson Nanos, install `conda-forge` `gcc_linux-aarch64=13 gxx_linux-aarch64=13`). Verified bare-metal across **Apple M5 Max**, **`dlbox` Threadripper 2950X AVX2 + RTX 5060 Ti CUDA 13.3**, and the **6-node heterogeneous ARM64 OpenMPI 4.1.4 edge cluster** (`jetson4GB` + `jetson2GB` Cortex-A57 + `rpi01`–`rpi04` Cortex-A72, up to 24 ranks, **5.80×** speedup on `1024²` stencil at `np=6`, 100% bit-identical to serial; see [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md) §6).
+RCRE focuses on **Apple Silicon (macOS ARM64)**, **Linux x86_64 scientific/HPC clusters**, and **Linux ARM64 edge devices (Raspberry Pi, NVIDIA Jetson)** (plus WebAssembly and `-DRCRE_FREESTANDING` embedded targets). Minimum ISO C23 compiler: **GCC ≥ 13** or **Clang ≥ 16** (on legacy Ubuntu 18.04 Jetson Nanos, install `conda-forge` `gcc_linux-aarch64=13 gxx_linux-aarch64=13`). Verified bare-metal across **Apple M5 Max**, **`dlbox` Threadripper 2950X AVX2 + RTX 5060 Ti CUDA 13.3**, and the **6-node heterogeneous ARM64 OpenMPI 4.1.4 edge cluster** (`jetson4GB` + `jetson2GB` Cortex-A57 + `rpi01`–`rpi04` Cortex-A72, up to 24 ranks, **5.80×** speedup on `1024²` stencil at `np=6`, 100% bit-identical to serial; full machine/OS specs in [**docs/hardware.md**](docs/hardware.md) and results in [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md) §6).
 
 - **Tier 1 (Production-Stable Core)**: `RCRE_Arena`, `RCRE_Tensor`/`RCRE_Slice`, `rcre_str.h`, race-free `rcre_hal` + `RCRE_ThreadPool`, `rcre_io.h`, `rcre_nlp.h` (incl. `RCRE_BM25Scratch`), `rcre_sparse.h`, `rcre_df.h`, `rcre_stat.h`/`prep`/`metric`, HPC H0–H4 math, GBDT/HNSW/e-Means/classical ML, core CV, and `rcre_prof.h`.
 - **Tier 2 (Preview / Hardening)**: `rcre_codec.h` (PNG/JPEG/BMP/PPM & ONNX subset — fuzz-tested via `fuzz_codec` & `fuzz_onnx`), `rcre_llm.h` (GGUF v2/v3 — fuzz-tested via `fuzz_gguf`), `rcre_autograd.h`, OS extras (`include/extras/rcre_http.h`, `rcre_cam.h`, `rcre_gpu.h`), and starter polyglot bindings.
