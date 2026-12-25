@@ -22599,175 +22599,80 @@ static int sytrd_f64(double* A, size_t lda, size_t n, double* d, double* e,
 }
 
 /**
- * @brief Wilkinson-shift implicit QL iteration on a tridiagonal
- * (d, e in/out, length n; e[n-1] unused).
+ * @brief Wilkinson-shift implicit QL bulge-chasing iteration on a
+ * symmetric tridiagonal matrix (d, e in/out, length n; e[n-1] unused).
  *
- * Each sweep computes the exact implicit step T+ = Q^T T Q where
- * Q = G_l^T ... G_{na-2}^T is the Givens product from the QR of
- * M = T - mu*I (mu = the Wilkinson shift from the trailing 2x2).
+ * Standard EISPACK tql2 / LAPACK dsteqr algorithm:
+ *  - Zero scratch heap allocations (O(1) stack state).
+ *  - O(n^2) total work for eigenvalues, O(n^3) with eigenvectors.
+ *  - Overflow/underflow-safe Givens rotations via hypot().
+ *  - Exact similarity accumulation S <- S * G_i on row-major S (ldv)
+ *    seeded with sytrd's Householder Q so A*S = S*diag(w) on return.
  *
- * The Givens follow from the QR evolution of M. Key facts (verified
- * numerically): the z-value at step i is the sweep-START sub-diagonal
- * e[i] (rotations never touch rows below i+1), and the x-value
- * (the running M diagonal) has the closed form
- *   x_l     = d_l - mu
- *   x_{i+1} = -s_i*(c_{i-1}*e[i]) + c_i*(d[i+1] - mu),  c_{l-1} := 1
- * (the super-diagonal of M before G_i is c_{i-1}*e[i], the original).
- *
- * Q is formed densely per sweep (O(n^2)); the new tridiagonal is
- * computed directly as T+ = Q^T T Q using only Q's columns:
- *   d'_i = T_ii*(Q_ii^2 + Q_{i-1,i}^2 + Q_{i+1,i}^2)
- *          + 2*T_i,i+1*Q_ii*Q_{i+1,i} + 2*T_i-1,i*Q_ii*Q_{i-1,i}
- *   e'_i = T_ii*Q_ii*Q_i,i+1 + T_i+1,i+1*(Q_i+1,i*Q_i,i+1 +
- *          Q_i,i+1*Q_i+1,i+1) + T_i,i+1*(Q_ii*Q_i+1,i+1 +
- *          Q_i+1,i*Q_i,i+1) + T_i-1,i-1*Q_i-1,i*Q_i-1,i+1
- *          + T_i-1,i*(Q_i-1,i*Q_i,i+1 + Q_ii*Q_i-1,i+1)
- * (T tridiagonal; Q rows below l are untouched identity rows).
- * In exact arithmetic a Wilkinson-shift sweep deflates the bottom
- * element; the 30n+10 sweep budget per block is the standard bound.
- *
- * Eigenvectors: S (the running similarity, T = S^T A S) is updated
- * S <- S*Q per sweep (Q = G_l^T ... G_{na-2}^T with G_l^T leftmost,
- * applied to the columns in ASCENDING i). When all sweeps finish, T
- * is diagonal and S = S0*Q_1 ... Q_k is exactly the eigenvector
- * matrix in the original coordinates (A*S = S*diag(w)).
- *
- * -1 on non-convergence.
+ * Returns 0 on convergence, -1 if any eigenvalue exceeds 60 iterations.
  */
 static int steqr_f64(double* d, double* e, size_t n,
                      double* S, size_t ldv, int compute_vectors) {
+    if (n <= 1) return 0;
     const double EPS = 2.220446049250313e-16;
-    double* cA  = (double*)malloc(n * sizeof(double));
-    double* sA  = (double*)malloc(n * sizeof(double));
-    double* esnap = (double*)malloc((n > 1 ? n : 1) * sizeof(double));
-    double* Q   = (double*)malloc((n ? n : 1) * (n ? n : 1) * sizeof(double));
-    double* B   = (double*)malloc((n ? n : 1) * (n ? n : 1) * sizeof(double));
-    double* TP  = (double*)malloc((n ? n : 1) * (n ? n : 1) * sizeof(double));
-    double* nd  = (double*)malloc(n * sizeof(double));
-    double* ne  = (double*)malloc((n > 1 ? n : 1) * sizeof(double));
-    int ok = 1;
-    size_t na = n; /* active size (bottom na elements) */
-    const long budget = 30L * (long)n + 10;
-    while (na > 1) {
-        /* deflation scan from the bottom: e[idx] connects d[idx],
-         * d[idx+1]; the first (bottom) candidate is e[na-2]. */
-        size_t l = 0;
-        int found = 0;
-        for (size_t i = na - 1; i > 1; --i) {
-            const size_t idx = i - 1;
-            if (e[idx] == 0.0 ||
-                fabs(e[idx]) <= EPS * (fabs(d[idx]) + fabs(d[idx + 1]))) {
-                e[idx] = 0.0;
-                l = idx + 1; /* active block = [idx+1 .. na-1] */
-                found = 1;
-                break;
-            }
-        }
-        if (found && l == na - 1) break;
-        long iters = 0;
+    const int max_iter = 60;
+    e[n - 1] = 0.0;
+    for (size_t l = 0; l < n; ++l) {
+        int iter = 0;
         for (;;) {
-            if (++iters > budget) { ok = 0; break; }
-            /* exact Wilkinson shift: the trailing 2x2's eigenvalue
-             * closest to d[na-1] (stable form, no cancellation). */
-            const double delta = d[na - 1] - d[na - 2];
-            const double ev = e[na - 2];
-            double mu;
-            if (delta != 0.0) {
-                const double g = delta / 2.0 +
-                                  (delta > 0.0 ? 1.0 : -1.0) * hypot(delta / 2.0, ev);
-                mu = d[na - 1] + ev * ev / g;
-            } else {
-                mu = d[na - 1] + fabs(ev);
-            }
-            /* snapshot the sweep-start sub-diagonal (the z-values) */
-            for (size_t i = l; i + 1 < na; ++i) esnap[i] = e[i];
-            /* the Givens of the QR of M = T - mu I */
-            double x = d[l] - mu;
-            double c_prev = 1.0;
-            for (size_t i = l; i + 1 < na; ++i) {
-                const double z = esnap[i];
-                const double rho = hypot(x, z);
-                double c = 1.0, s = 0.0;
-                if (rho != 0.0) { c = x / rho; s = z / rho; }
-                cA[i] = c;
-                sA[i] = s;
-                /* next x: -s_i*(c_{i-1}*e[i]) + c_i*(d[i+1]-mu) */
-                x = -s * c_prev * esnap[i] + c * (d[i + 1] - mu);
-                c_prev = c;
-            }
-            /* Q = G_l^T ... G_{na-2}^T (G_l^T leftmost): start from
-             * the identity, apply G_i^T from the left in DECREASING
-             * i (G_{na-2}^T first, G_l^T last). */
-            for (size_t i = 0; i < n; ++i)
-                for (size_t j = 0; j < n; ++j)
-                    Q[i * n + j] = (i == j) ? 1.0 : 0.0;
-            for (long i = (long)na - 2; i >= (long)l; --i) {
-                const double c = cA[i], s = sA[i];
-                for (size_t j = 0; j < n; ++j) {
-                    const double a = Q[i * n + j];
-                    const double b = Q[(i + 1) * n + j];
-                    Q[i * n + j] = c * a - s * b;
-                    Q[(i + 1) * n + j] = s * a + c * b;
+            /* Find smallest m in [l, n-1] with negligible e[m]. */
+            size_t m = l;
+            while (m + 1 < n) {
+                const double dd = fabs(d[m]) + fabs(d[m + 1]);
+                if (fabs(e[m]) <= EPS * dd) {
+                    e[m] = 0.0;
+                    break;
                 }
+                ++m;
             }
-            /* T+ = Q^T T Q. Q's band grows with the number of Givens, so
-             * the column-local forms are invalid; compute exactly:
-             *   B  = Q^T T  (O(n^2): T tridiagonal, each B column is a
-             *          3-term sum over Q's columns)
-             *   T+ = B * Q  (dense gemm, O(n^3) per sweep)
-             * The result is tridiagonal in exact arithmetic (the bulge
-             * closes); take the diagonal and the symmetrized
-             * super-diagonal, discard the roundoff-level fill. */
-            /* Active-block restriction: Q's rows/columns outside
-             * [l, na) are exact identity rows (the Givens only touch
-             * rows l..na-1) and T is block-diagonal there (deflated
-             * e = 0), so the products over k outside [l, na) vanish.
-             * Cost per sweep: O(m^3) with m = na-l, shrinking as the
-             * eigenvalues deflate. */
-            const size_t m = na - l;
-            for (size_t i = l; i < na; ++i)
-                for (size_t j = l; j < na; ++j) {
-                    double a = 0.0;
-                    a += Q[j * n + i] * d[j];
-                    if (j + 1 < na) a += Q[(j + 1) * n + i] * e[j];
-                    if (j > l) a += Q[(j - 1) * n + i] * e[j - 1];
-                    B[i * n + j] = a;
+            if (m == l) break;
+            if (++iter > max_iter) return -1;
+            /* Wilkinson shift from leading 2x2 (d[l], e[l]; e[l], d[l+1]). */
+            double g = (d[l + 1] - d[l]) / (2.0 * e[l]);
+            double r = hypot(g, 1.0);
+            g = d[m] - d[l] + e[l] / (g + (g >= 0.0 ? r : -r));
+            /* Implicit QL bulge chase from m-1 down to l. */
+            double s = 1.0, c = 1.0, p = 0.0;
+            int underflow = 0;
+            for (size_t i = m; i-- > l;) {
+                const double f = s * e[i];
+                const double b = c * e[i];
+                r = hypot(f, g);
+                e[i + 1] = r;
+                if (r == 0.0) {
+                    d[i + 1] -= p;
+                    e[m] = 0.0;
+                    underflow = 1;
+                    break;
                 }
-            rcre_linalg_gemm_f64(m, m, m, 1.0, B + l * n, n, Q + l * n, n,
-                                 0.0, TP + l * n, n);
-            for (size_t i = l; i < na; ++i)
-                nd[i] = TP[i * n + i];
-            for (size_t i = l; i + 1 < na; ++i)
-                ne[i] = 0.5 * (TP[i * n + (i + 1)] + TP[(i + 1) * n + i]);
-            for (size_t i = l; i < na; ++i) d[i] = nd[i];
-            for (size_t i = l; i + 1 < na; ++i) e[i] = ne[i];
-            /* S <- S*Q (= S*G_l^T ... G_{na-2}^T with G_l^T leftmost:
-             * evaluate left-to-right, apply G_i^T to the columns in
-             * ASCENDING i: S <- S*G_i^T per step). At the end of all
-             * sweeps T is diagonal, so S = S0*Q_1 ... Q_k is exactly
-             * the eigenvector matrix in the original coordinates. */
-            if (compute_vectors && S != NULL) {
-                for (size_t i = l; i + 1 < na; ++i) {
-                    const double c = cA[i], s = sA[i];
-                    for (size_t r = 0; r < n; ++r) {
-                        const double a = S[r * ldv + i];
-                        const double b = S[r * ldv + i + 1];
-                        S[r * ldv + i] = c * a + s * b;
-                        S[r * ldv + i + 1] = -s * a + c * b;
+                s = f / r;
+                c = g / r;
+                g = d[i + 1] - p;
+                r = (d[i] - g) * s + 2.0 * c * b;
+                p = s * r;
+                d[i + 1] = g + p;
+                g = c * r - b;
+                if (compute_vectors && S != NULL) {
+                    for (size_t k = 0; k < n; ++k) {
+                        const double z_i   = S[k * ldv + i];
+                        const double z_ip1 = S[k * ldv + (i + 1)];
+                        S[k * ldv + (i + 1)] = s * z_i + c * z_ip1;
+                        S[k * ldv + i]       = c * z_i - s * z_ip1;
                     }
                 }
             }
-            if (e[na - 2] == 0.0 ||
-                fabs(e[na - 2]) <= EPS * (fabs(d[na - 2]) + fabs(d[na - 1]))) {
-                e[na - 2] = 0.0;
-                na -= 1;
-                break;
-            }
+            if (underflow) continue;
+            d[l] -= p;
+            e[l] = g;
+            e[m] = 0.0;
         }
-        if (!ok) break;
     }
-    free(cA); free(sA); free(esnap); free(Q); free(B); free(TP); free(nd); free(ne);
-    return ok ? 0 : -1;
+    return 0;
 }
 
 int rcre_linalg_syev_f64(double* A, size_t lda, size_t n, int compute_vectors,

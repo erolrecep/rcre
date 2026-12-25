@@ -31,25 +31,22 @@ static double* mat(size_t n) {
     return A;
 }
 
-/* SPD: A = M^T M + n*I */
+/* SPD: S = M^T M + n*I (separate output buffer — no B == C aliasing) */
 static double* mat_spd(size_t n) {
-    double* A = (double*)malloc(n * n * sizeof(double));
+    double* M = (double*)malloc(n * n * sizeof(double));
+    double* S = (double*)malloc(n * n * sizeof(double));
     for (size_t i = 0; i < n; ++i)
         for (size_t j = 0; j < n; ++j) {
             uint64_t z = 1234 + (i * n + j) * 0x9E3779B97F4A7C15ull;
             z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
             z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
             z ^= z >> 31;
-            A[i * n + j] = (double)(z >> 11) * 0x1.0p-53 * 2.0 - 1.0;
+            M[i * n + j] = (double)(z >> 11) * 0x1.0p-53 * 2.0 - 1.0;
         }
-    double* At = (double*)malloc(n * n * sizeof(double));
-    for (size_t i = 0; i < n; ++i)
-        for (size_t j = 0; j < n; ++j)
-            At[i * n + j] = A[j * n + i];
-    rcre_linalg_gemm_f64(n, n, n, 1.0, At, n, A, n, 0.0, A, n);
-    for (size_t i = 0; i < n; ++i) A[i * n + i] += (double)n;
-    free(At);
-    return A;
+    rcre_linalg_gemm_f64_ex(true, false, n, n, n, 1.0, M, n, M, n, 0.0, S, n, NULL);
+    for (size_t i = 0; i < n; ++i) S[i * n + i] += (double)n;
+    free(M);
+    return S;
 }
 
 #define TIMEIT(label, n, flops, ...)                                         \
@@ -60,20 +57,36 @@ static double* mat_spd(size_t n) {
         const double dt = t1 - t0;                                           \
         printf("  %-28s n=%-5zu %8.1f GFLOP/s ( %7.3f s)\n",                 \
                (label), (n), (flops) / dt / 1e9, dt);                        \
+        fflush(stdout);                                                      \
     } while (0)
 
 int main(void) {
     rcre_hal_init();
+    const char* ci_env = getenv("RCRE_BENCH_CI");
+    const int ci_mode = (ci_env != NULL && ci_env[0] == '1');
     printf("=====================================================================\n");
-    printf("📊 RCRE H3 — Direct Factorization Benchmark (F64)\n");
+    printf("📊 RCRE H3 — Direct Factorization Benchmark (F64)%s\n",
+           ci_mode ? " [CI sizes]" : "");
     printf("=====================================================================\n");
-    /* lu/cholesky/syev scale to 4096; the unblocked 3-term Householder
-     * QR update is memory-thrashing (documented), so QR bars stop at
-     * 2048 to keep the bench under ~2 minutes. */
-    const size_t all_sizes[4] = { 512, 1024, 2048, 4096 };
-    const size_t qr_sizes[3]  = { 512, 1024, 2048 };
-    for (int s = 0; s < 4; ++s) {
-        const size_t n = all_sizes[s];
+    fflush(stdout);
+    /* lu/cholesky scale to 4096 in default mode; the unblocked 3-term
+     * Householder QR and sytrd_f64 trailing updates are memory-thrashing
+     * (documented), so QR and syev stop at 2048 to keep the bench fast.
+     * RCRE_BENCH_CI=1 caps sizes further so CI completes in seconds. */
+    const size_t lu_chol_ci[3]   = { 256, 512, 1024 };
+    const size_t lu_chol_full[4] = { 512, 1024, 2048, 4096 };
+    const size_t qr_ci[2]        = { 256, 512 };
+    const size_t qr_full[3]      = { 512, 1024, 2048 };
+    const size_t syev_ci[2]      = { 256, 512 };
+    const size_t syev_full[3]    = { 512, 1024, 2048 };
+    const size_t* lu_chol_sizes = ci_mode ? lu_chol_ci : lu_chol_full;
+    const size_t  lu_chol_count = ci_mode ? 3 : 4;
+    const size_t* qr_sizes      = ci_mode ? qr_ci : qr_full;
+    const size_t  qr_count      = ci_mode ? 2 : 3;
+    const size_t* syev_sizes    = ci_mode ? syev_ci : syev_full;
+    const size_t  syev_count    = ci_mode ? 2 : 3;
+    for (size_t s = 0; s < lu_chol_count; ++s) {
+        const size_t n = lu_chol_sizes[s];
         const double fl = 2.0 / 3.0 * (double)n * n * n;
         double* A = mat(n);
         size_t* piv = (size_t*)malloc(n * sizeof(size_t));
@@ -85,7 +98,7 @@ int main(void) {
             (void)rcre_linalg_cholesky_f64(A, n, n, 1); });
         free(A);
     }
-    for (int s = 0; s < 3; ++s) {
+    for (size_t s = 0; s < qr_count; ++s) {
         const size_t n = qr_sizes[s];
         const double fl = 2.0 / 3.0 * (double)n * n * n;
         double* A = mat(n);
@@ -97,8 +110,8 @@ int main(void) {
             (void)rcre_linalg_qr_q_f64(A, n, n, n, tau, Q, n); });
         free(A); free(tau); free(Q);
     }
-    for (int s = 0; s < 4; ++s) {
-        const size_t n = all_sizes[s];
+    for (size_t s = 0; s < syev_count; ++s) {
+        const size_t n = syev_sizes[s];
         const double fl = 2.0 / 3.0 * (double)n * n * n;
         double* A = mat_spd(n);
         double* w = (double*)malloc(n * sizeof(double));

@@ -460,6 +460,123 @@ static void test_syev_spd_and_sizes(void) {
     }
 }
 
+static void test_syev_block_and_large(void) {
+    printf("  [syev_block_and_large]\n");
+    /* 1) n = 1 edge case */
+    {
+        double A1[1] = { 42.5 };
+        double w1[1] = { 0.0 }, V1[1] = { 0.0 };
+        ASSERT_TRUE(rcre_linalg_syev_f64(A1, 1, 1, 1, w1, V1, 1) == 0);
+        ASSERT_TRUE(w1[0] == 42.5);
+        ASSERT_TRUE(V1[0] == 1.0);
+    }
+    /* 2) Diagonal matrix n = 16 in descending order */
+    {
+        const size_t n = 16;
+        double* A = (double*)calloc(n * n, sizeof(double));
+        double* A0 = (double*)calloc(n * n, sizeof(double));
+        double* w = (double*)malloc(n * sizeof(double));
+        double* V = (double*)malloc(n * n * sizeof(double));
+        for (size_t i = 0; i < n; ++i) A[i * n + i] = A0[i * n + i] = (double)(n - i);
+        ASSERT_TRUE(rcre_linalg_syev_f64(A, n, n, 1, w, V, n) == 0);
+        double max_eig_err = 0.0;
+        for (size_t i = 0; i < n; ++i)
+            max_eig_err = fmax(max_eig_err, fabs(w[i] - (double)(i + 1)));
+        ASSERT_TRUE(max_eig_err < 1e-13);
+        double* Av = (double*)malloc(n * n * sizeof(double));
+        rcre_linalg_gemm_f64(n, n, n, 1.0, A0, n, V, n, 0.0, Av, n);
+        double res = 0.0;
+        for (size_t j = 0; j < n; ++j)
+            for (size_t i = 0; i < n; ++i)
+                res = fmax(res, fabs(Av[i * n + j] - w[j] * V[i * n + j]));
+        ASSERT_TRUE(res < 1e-13);
+        free(A); free(A0); free(w); free(V); free(Av);
+    }
+    /* 3) Block-diagonal symmetric matrix n = 32 (4 independent 8x8 blocks) */
+    {
+        const size_t n = 32, bs = 8;
+        double* A = (double*)calloc(n * n, sizeof(double));
+        double* A0 = (double*)calloc(n * n, sizeof(double));
+        double* blk = (double*)malloc(bs * bs * sizeof(double));
+        for (size_t b = 0; b < 4; ++b) {
+            fill_sym(blk, bs, 900 + b * 37);
+            const size_t off = b * bs;
+            for (size_t i = 0; i < bs; ++i)
+                for (size_t j = 0; j < bs; ++j)
+                    A[(off + i) * n + (off + j)] = A0[(off + i) * n + (off + j)] = blk[i * bs + j];
+        }
+        free(blk);
+        double* w1 = (double*)malloc(n * sizeof(double));
+        double* w0 = (double*)malloc(n * sizeof(double));
+        double* V = (double*)malloc(n * n * sizeof(double));
+        double* Acpy = (double*)malloc(n * n * sizeof(double));
+        memcpy(Acpy, A0, n * n * sizeof(double));
+        ASSERT_TRUE(rcre_linalg_syev_f64(A, n, n, 1, w1, V, n) == 0);
+        ASSERT_TRUE(rcre_linalg_syev_f64(Acpy, n, n, 0, w0, NULL, 0) == 0);
+        double wdiff = 0.0;
+        for (size_t i = 0; i < n; ++i)
+            wdiff = fmax(wdiff, fabs(w1[i] - w0[i]) / (1.0 + fabs(w1[i])));
+        ASSERT_TRUE(wdiff < 1e-12);
+        double* Av = (double*)malloc(n * n * sizeof(double));
+        rcre_linalg_gemm_f64(n, n, n, 1.0, A0, n, V, n, 0.0, Av, n);
+        double res = 0.0;
+        for (size_t j = 0; j < n; ++j)
+            for (size_t i = 0; i < n; ++i)
+                res = fmax(res, fabs(Av[i * n + j] - w1[j] * V[i * n + j]));
+        ASSERT_TRUE(res < 1e-10);
+        double* VtV = (double*)malloc(n * n * sizeof(double));
+        rcre_linalg_gemm_f64_ex(true, false, n, n, n, 1.0, V, n, V, n, 0.0, VtV, n, NULL);
+        double ortho = 0.0;
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+                ortho = fmax(ortho, fabs(VtV[i * n + j] - ((i == j) ? 1.0 : 0.0)));
+        ASSERT_TRUE(ortho < 1e-12);
+        free(A); free(A0); free(Acpy); free(w1); free(w0); free(V); free(Av); free(VtV);
+    }
+    /* 4) Dense SPD matrix n = 256 (M^T M + n*I, unaliased) */
+    {
+        const size_t n = 256;
+        double* M = (double*)malloc(n * n * sizeof(double));
+        double* A0 = (double*)malloc(n * n * sizeof(double));
+        double* A1 = (double*)malloc(n * n * sizeof(double));
+        double* A2 = (double*)malloc(n * n * sizeof(double));
+        fill_sym(M, n, 1234);
+        rcre_linalg_gemm_f64_ex(true, false, n, n, n, 1.0, M, n, M, n, 0.0, A0, n, NULL);
+        for (size_t i = 0; i < n; ++i) A0[i * n + i] += (double)n;
+        free(M);
+        memcpy(A1, A0, n * n * sizeof(double));
+        memcpy(A2, A0, n * n * sizeof(double));
+        double* w1 = (double*)malloc(n * sizeof(double));
+        double* w0 = (double*)malloc(n * sizeof(double));
+        double* V = (double*)malloc(n * n * sizeof(double));
+        ASSERT_TRUE(rcre_linalg_syev_f64(A1, n, n, 1, w1, V, n) == 0);
+        ASSERT_TRUE(rcre_linalg_syev_f64(A2, n, n, 0, w0, NULL, 0) == 0);
+        double wdiff = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            ASSERT_TRUE(w1[i] > 0.0);
+            if (i > 0)
+                ASSERT_TRUE(w1[i] >= w1[i - 1] || fabs(w1[i] - w1[i - 1]) < 1e-13);
+            wdiff = fmax(wdiff, fabs(w1[i] - w0[i]) / (1.0 + fabs(w1[i])));
+        }
+        ASSERT_TRUE(wdiff < 1e-10);
+        double* Av = (double*)malloc(n * n * sizeof(double));
+        rcre_linalg_gemm_f64(n, n, n, 1.0, A0, n, V, n, 0.0, Av, n);
+        double res = 0.0;
+        for (size_t j = 0; j < n; ++j)
+            for (size_t i = 0; i < n; ++i)
+                res = fmax(res, fabs(Av[i * n + j] - w1[j] * V[i * n + j]));
+        ASSERT_TRUE(res < 1e-9);
+        double* VtV = (double*)malloc(n * n * sizeof(double));
+        rcre_linalg_gemm_f64_ex(true, false, n, n, n, 1.0, V, n, V, n, 0.0, VtV, n, NULL);
+        double ortho = 0.0;
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+                ortho = fmax(ortho, fabs(VtV[i * n + j] - ((i == j) ? 1.0 : 0.0)));
+        ASSERT_TRUE(ortho < 1e-11);
+        free(A0); free(A1); free(A2); free(w1); free(w0); free(V); free(Av); free(VtV);
+    }
+}
+
 int main(void) {
     printf("╔══════════════════════════════════════════════════════════════╗\n");
     printf("║  RCRE H3 — Direct Factorizations & Syev Test Suite          ║\n");
@@ -472,9 +589,10 @@ int main(void) {
     test_syev_small_known();
     test_syev_vs_jacobi();
     test_syev_spd_and_sizes();
+    test_syev_block_and_large();
     if (g_fails == 0) {
         printf("----------------------------------------------------------------------\n");
-        printf("  🎉 All 7 Tests Passed (%d assertions)\n", g_checks);
+        printf("  🎉 All 8 Tests Passed (%d assertions)\n", g_checks);
         printf("======================================================================\n");
         return 0;
     }

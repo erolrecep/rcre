@@ -355,56 +355,40 @@ reassociation beyond the kernel's own blocking).
 | `rcre_linalg_solve_f64` | one-shot (copy, factor, solve) |
 | `rcre_linalg_cholesky_f64` | in-place, `lower` flag; dpotrf convention — the untouched triangle keeps the original A; -1 on non-positive pivot (semi-definite input) |
 | `rcre_linalg_qr_factor_f64` / `rcre_linalg_qr_q_f64` / `rcre_linalg_qr_lsolve_f64` | in-place R + scaled Householder vectors, `tau` out; explicit Q via `Q ← Q·H_k` (RIGHT multiplication, increasing k — the factorization applies reflectors from the left in increasing k, so Q = H₀…Hₖ₋₁); least squares via QᵀB then R⁻¹ |
-| `rcre_linalg_syev_f64` | symmetric eigensystem: Householder tridiagonalization (`sytrd_f64`, trailing 3-term HAH update, optional Q accumulation) + implicit QL (`steqr_f64`, Wilkinson shift from the trailing 2×2, 30n+10 sweep budget with shift fallback); eigenvalues ascending; V's columns are the eigenvectors (A·V = V·diag(w)) |
+| `rcre_linalg_syev_f64` | symmetric eigensystem: Householder tridiagonalization (`sytrd_f64`, trailing 3-term HAH update, optional Q accumulation) + implicit QL bulge-chasing (`steqr_f64`, EISPACK `tql2` / LAPACK `dsteqr` style with Wilkinson shift, zero scratch heap allocations, `hypot`-safe Givens, 60-iter/eigenvalue cap); eigenvalues ascending; V's columns are the eigenvectors (A·V = V·diag(w)) |
 
 ### 6.2 The steqr design (and its cost)
 
-Each sweep computes the *exact* implicit similarity `T⁺ = QᵀTQ` where
-Q is the dense Givens product of the sweep (`M = (T−μI) = Q·R`,
-`mu` the Wilkinson shift):
+`steqr_f64` implements the standard EISPACK `tql2` / LAPACK `dsteqr`
+implicit QL bulge-chasing iteration on the tridiagonal output `(d, e)`
+of `sytrd_f64`:
 
-1. snapshot the sweep-start subdiagonal `esnap[i] = e[i]`;
-2. compute the Givens with the verified progression
-   `x = −s·c_prev·esnap[i] + c·(d[i+1] − μ)`, `c = x/ρ`, `s = z/ρ`;
-3. build the dense active-block Q (identity rows outside `[l, na)`);
-4. `B = QᵀT` (O(m²): T is tridiagonal — each B column is a 3-term
-   sum) then `T⁺ = B·Q` (one active-block GEMM, O(m³), m = na−l);
-5. eigenvectors: the running similarity S (initialized to the sytrd
-   similarity S₀, `T = S₀ᵀAS₀`) is updated `S ← S·Q` per sweep — the
-   Givens applied to the columns in ascending i. When T is finally
-   diagonal, **S is exactly the eigenvector matrix** (A·S = S·diag(w));
-   there is no separate eigenvector carrier and no final GEMM.
+1. find the smallest `m` in `[l, n−1]` with negligible off-diagonal
+   `|e[m]| ≤ ε·(|d[m]| + |d[m+1]|)` to isolate the active sub-block
+   (handles split / block-diagonal matrices cleanly);
+2. compute the Wilkinson shift from the leading 2×2 block
+   `(d[l], e[l]; e[l], d[l+1])` with `hypot` for overflow/underflow
+   safety;
+3. chase the bulge down from `i = m−1` to `l` using implicit Givens
+   rotations (`O(n)` per sweep, zero heap allocations);
+4. when `compute_vectors` is set, apply each Givens rotation to columns
+   `i` and `i+1` of row-major `S` (seeded with `sytrd_f64`'s Householder
+   `Q`), so on return `A·S = S·diag(w)` without any extra GEMM or
+   orthogonalizer pass.
 
-The dense T⁺ costs O(n⁴) total in the worst case — that is the honest
-price of an exact-similarity QL (it is what makes the eigenvectors
-right without a second explicit-orthogonalizer pass). Measured:
-4,096×4,096 syev (values+vector) in 0.056 s on Apple M5 Max — the
- Wilkinson shift deflates ~one element per sweep on well-conditioned
-inputs, so the active-block cost Σ 2m³ stays small. This path is not
-the large-n one (LAPACK uses the banded chase update, O(n³)); RCRE's
-correctness-first exact-similarity design is the right tool for
-n ≲ a few thousand and is documented as such.
+Total cost of `steqr_f64` is O(n²) for eigenvalues and O(n³) with
+eigenvectors, with O(1) stack scratch. Earlier versions built a dense
+active-block `Q` and multiplied `QᵀTQ` via GEMM (O(n⁴) worst case with
+a missing `+ l` sub-block offset); that path was replaced after fixing
+a `B == C` aliasing bug in `bench_h3.c`'s `mat_spd` helper, which had
+previously caused pre-BLIS GEMM to zero out `A` and benchmark a pure
+diagonal matrix `n·I` (producing the invalid 33–56 ms figures for
+4096×4096).
 
 Subtle bugs found and fixed during the audit (all would have produced
 *orthogonal but wrong* eigenvectors, so the residual test is the
 keeper, not the orthogonality test):
 
-- **Q band-width**: the column-local quadratic forms
-  `(Qeᵢ)ᵀT(Qeⱼ)` are only valid when Q is banded of width 1 around the
-  diagonal; a product of k Givens has band width k, so the forms must
-  sum over the full column — caught when a single n=3 sweep preserved
-  trace but drifted det by 1.5e-3.
-- **S accumulation order**: `S ← S·Q` with Q = G_lᵀ…Gₙₐ₋₂ᵀ (G_lᵀ
-  leftmost) evaluates left-to-right — the Givens hit the columns in
-  *ascending* i. Descending application transposes the product and the
-  final S·Vt telescoped to the identity for n=2 while still passing
-  every eigenvalue check.
-- **Eigenvector carrier**: the tridiagonal-basis eigenvectors Vt
-  (Vt ← QᵀVt) initialized to I do *not* exist before the first sweep —
-  the running similarity S alone carries the answer, and S₀ (the
-  sytrd Q) must be its seed. A separate S·Vt product with S seeded to I
-  silently drops the tridiagonalization and returns Householder Qs
-  dressed as eigenvectors.
 - **LU pivot swap**: the pivot row swap must move the *entire* row
   (columns 0..n−1), including the L multipliers of earlier columns;
   swapping only from column k breaks P·A = L·U at n ≥ 3.
@@ -413,10 +397,15 @@ keeper, not the orthogonality test):
   the trailing block needs the 3-term HAH update
   (A′ = A − τ(Wuᵀ + uWᵀ) + τ²(uᵀW)uuᵀ), not the 2-term LAPACK DSYR2K
   form, because the stored vector is scaled.
+- **`mat_spd` aliasing (`bench_h3.c`)**: computing `MᵀM` with `C == B`
+  (output aliased to input) pre-zeroed `A` before BLIS packing,
+  turning the benchmark matrix into `n·I` and inflating `syev` results
+  by orders of magnitude. Fixed by using a separate output buffer and
+  `rcre_linalg_gemm_f64_ex(true, false, ...)`.
 
 ### 6.3 Conformance
 
-`tests/test_direct.c` — 7 tests, 139 assertions:
+`tests/test_direct.c` — 8 tests, 666 assertions:
 
 - LU: factor + solve vs the naive reference for n = 2..8 (machine
   exact), singular detection (zero pivot), solve residual;
@@ -428,33 +417,39 @@ keeper, not the orthogonality test):
   least-squares residual vs the normal equations;
 - syev: known 2×2 (λ = 1,3; eigenvector (1,−1)/√2, column convention),
   24×24 vs the cyclic-Jacobi oracle (eigenvalues relative 1e-9, residual
-  `‖AV − V·diag(w)‖∞ < 1e-10`, VᵀV = I to 1e-12), SPD sizes 8..128
-  (residual + ascending order + eigenvalues-only/vector paths agree).
+  `‖AV − V·diag(w)‖∞ < 1e-10`, VᵀV = I to 1e-12), SPD sizes 8..64
+  (ascending order + Jacobi agreement), edge cases (`n = 1` and
+  descending diagonal `n = 16`), block-diagonal `n = 32` (4×8×8 blocks
+  forcing split sub-blocks), and dense unaliased SPD `n = 256`
+  (residual `< 1e-9`, orthogonality `< 1e-11`, values-only agrees).
 
 ### 6.4 Measured bars (Apple M5 Max, Apple Clang 21, -O3, single-thread)
 
-`benchmarks/bench_h3.c` (`make bench_h3`), nominal ⅔n³ flops for the
-factorizations:
+`benchmarks/bench_h3.c` (`make bench_h3`, unaliased dense SPD `MᵀM + n·I`),
+nominal ⅔n³ flops for the factorizations:
 
 | op | n = 512 | n = 1024 | n = 2048 | n = 4096 |
 | --- | --- | --- | --- | --- |
-| LU factor | 12.5 GF/s | 13.5 | 13.9 | 13.0 |
-| Cholesky | 6.2 GF/s | 5.1 | 4.2 | 4.1 |
-| QR factor (3-term, unblocked) | 0.4 GF/s | 0.3 | 0.2 | — |
-| QR explicit Q | 4.6 GF/s | 3.8 | 2.0 | — |
-| syev values (wall time) | <1 ms | <1 ms | 8 ms | 33 ms |
-| syev values+vector (wall time) | <1 ms | 2 ms | 11 ms | 56 ms |
+| LU factor | 10.3 GF/s (9 ms) | 13.4 GF/s (53 ms) | 14.2 GF/s (404 ms) | 13.2 GF/s (3.48 s) |
+| Cholesky | 4.1 GF/s (11 ms) | 4.2 GF/s (85 ms) | 3.7 GF/s (766 ms) | 3.6 GF/s (6.43 s) |
+| QR factor (3-term, unblocked) | 0.4 GF/s (236 ms) | 0.3 GF/s (2.33 s) | 0.2 GF/s (26.21 s) | — |
+| QR explicit Q | 4.8 GF/s (112 ms) | 3.8 GF/s (1.14 s) | 2.1 GF/s (16.52 s) | — |
+| syev values (wall time) | 0.114 s | 1.091 s | 12.251 s | — |
+| syev values+vector (wall time) | 0.700 s | 6.590 s | 73.397 s | — |
 
 Honest reading: LU/Cholesky run at ~5–6× the unblocked F64 GEMM
 bar's reciprocal of peak — they are memory-bandwidth bound, not
 arithmetic bound (the updates stream n² trailing blocks). The unblocked
-3-term Householder QR is the known weak point (0.2–0.4 GF/s at
+3-term Householder QR is a known weak point (0.2–0.4 GF/s at
 2048): the three rank updates on the trailing block thrash the cache;
-a blocked 3-term (panel-buffered) version is the H4 candidate if the
-bars ever require it. The syev wall times are the meaningful figure —
-the nominal-⅔n³ flop count for an iterative eigen solver is
-misleading (the measured "GFLOP/s" there exceeds peak because the
-active-block GEMM does Σ 2m³ work, not ⅔n³).
+similarly, `syev` stops at `n = 2048` in default `bench_h3` (and at
+`512` under `RCRE_BENCH_CI=1`) because unblocked `sytrd_f64` trailing
+updates dominate `syev_values` and strided row-major Givens column
+updates (`S[k*ldv + i]`) dominate `syev_values+vec`. A blocked
+tridiagonalization / column-major transpose for `S` is the optimization
+path if large-`n` dense `syev` becomes a priority. The `syev` wall
+times are the meaningful figure — the nominal-⅔n³ flop count for an
+iterative eigen solver is misleading.
 
 ## 7. Phase H4 — Iterative Solvers & 2D-Poisson Multigrid (2.2.0)
 

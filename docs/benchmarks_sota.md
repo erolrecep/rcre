@@ -72,7 +72,7 @@
 | **Triangular Solve (`trsm_f64`)** | $N = 8192$, `nrhs = 8` | **`1,295.6 Mflop/s`** | — |
 | **Dense LU Factorization** | $N = 2048$ (F64, partial pivoting) | **`13.9 GFLOP/s`** | `413 ms` |
 | **Dense Cholesky Factorization** | $N = 2048$ (F64, in-place `dpotrf`) | **`4.4 GFLOP/s`** | `656 ms` |
-| **Symmetric Eigensystem (`syev`)**| $4096 \times 4096$ (tridiag + implicit QL) | **`865.7 GFLOP/s`** equivalent | **`53 ms`** (values + eigenvectors) |
+| **Symmetric Eigensystem (`syev`)**| $1024 \times 1024$ F64 (unblocked tridiag + implicit QL) | O(n²) vals / O(n³) vecs (0 scratch allocs) | **`1.09 s`** (values) / **`6.59 s`** (values + eigenvectors) |
 | **PCG + ILU(0) Poisson Solve** | $512 \times 512$ grid ($262,144$ unknowns) | **`556 iterations`**, rel err $9.7 \times 10^{-11}$ | `1.79 s` solve (`15.5 s` ILU0 fac) |
 | **GMRES(32) + ILU(0) Poisson** | $256 \times 256$ grid ($65,536$ unknowns) | **`660 matvecs`** | `1.41 s` solve (`0.91 s` ILU0 fac) |
 | **2D-Poisson Multigrid Cycle** | $256 \times 256$ grid ($N=65,536$) | V-cycle: **`1.239 ms`** / FAS: **`1.258 ms`** | $\mathcal{O}(N)$ per-cycle linear scaling |
