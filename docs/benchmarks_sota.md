@@ -79,27 +79,33 @@
 
 ---
 
-## 6. Multi-Architecture Regression Baselines (ARM64 M5 Max vs x86-64 AVX2 `dlbox`)
+## 6. Multi-Architecture Regression Baselines (M5 Max vs `dlbox` AVX2/CUDA vs Edge Cluster RPi4)
 
 Captured with `bin/bench_regression --samples 25 --json` (`-std=c2x -O3 -ffp-contract=off`, 3 warmup runs) and enforced in CI via `make bench-regression` (`scripts/check_bench_regression.py` + `benchmarks/baselines/ci_floors.json`). Historical v2.2.0 tables above are preserved unchanged for reference.
 
 - **ARM64 (`benchmarks/baselines/arm64_apple_m5_max.json`):** Apple M5 Max (`18` cores: `6P + 12E`, `ARM NEON 128-bit`, features `0x383`), `apple-clang 21.0.0`, macOS.
-- **x86-64 AVX2 (`benchmarks/baselines/x86_64_avx2_dlbox.json`):** `dlbox` AMD Ryzen Threadripper 2950X (`16C/32T`, `x86 AVX2 256-bit`, features `0xd`), `gcc 15.2.0`, Linux.
-- **Open:** bare-metal x86-64 AVX-512 and Raspberry Pi 5 baselines are not yet recorded.
+- **x86-64 AVX2 + CUDA (`benchmarks/baselines/x86_64_avx2_dlbox.json`):** `dlbox` AMD Ryzen Threadripper 2950X (`16C/32T`, `x86 AVX2 256-bit`, features `0xd`), `gcc 15.2.0`, Ubuntu 26.04.1 LTS + NVIDIA GeForce RTX 5060 Ti (`sm_120`, 16 GB, CUDA 13.3).
+- **ARM64 Edge Cluster (`benchmarks/baselines/arm64_rpi4_cortex_a72.json`):** `rpi01`–`rpi04` (4× Raspberry Pi 4 Model B, `4× Cortex-A72`, `ARM NEON 128-bit`, features `0x3`, 7.6 GB RAM on `rpi01`), `clang 16.0.6`, Debian 12 Bookworm, OpenMPI 4.1 (`rpi01` local, `rpi01+rpi02`, `rpi03+rpi04` all 6/6 bit-identical!).
+- **Toolchain & Access Notes:**
+  - **Debian 12 (`GCC 12.2.0`):** lacks C23 `nullptr`, `alignof` without `<stdalign.h>`, and fixed-underlying-type enums — use `clang-16+` (preinstalled on `rpi01`) or `GCC >= 13`.
+  - **Jetson Nano (`jetson4GB` / `jetson2GB`, Cortex-A57, Ubuntu 18.04.6 LTS, GCC 7.5.0, CUDA 10.2):** GCC 7.5.0 rejects `-std=c2x` and lacks `__has_c_attribute` / fixed-underlying-type enums even under `-std=gnu11` (minimum C23 toolchain: `GCC >= 13` or `Clang >= 16`).
+  - **Open:** bare-metal x86-64 AVX-512 and Raspberry Pi 5 (`rpi5ai`, Cortex-A76 — Tailscale SSH re-auth pending) baselines are not yet recorded.
 
-| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | Unit |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.702 / 4.754` | **`57.09`** | `GFLOP/s` |
-| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.311 / 4.330` | **`62.26`** | `GFLOP/s` |
-| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.219 / 1.658` | **`220.14`** | `GFLOP/s` |
-| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.172 / 0.216` | **`146.02`** | `GFLOP/s` |
-| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.950 / 10.015` | **`26.98`** | `GFLOP/s` |
-| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.421 / 5.464` | **`49.52`** | `GIOP/s` |
-| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.781 / 4.790` | **`56.14`** | `GFLOP/s` |
-| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.792 / 4.809` | **`14.01`** | `GB/s` |
-| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.340 / 0.394` | **`12.04`** | `Mtasks/s` |
-| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.237 / 1.258` | **`13.56`** | `GB/s` |
+| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | `rpi01` Cortex-A72 Median / p99 (ms) | `rpi01` Throughput | Unit |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.711 / 5.110` | **`56.98`** | `32.045 / 32.903` | **`8.38`** | `GFLOP/s` |
+| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.219 / 4.241` | **`63.63`** | `31.291 / 33.684` | **`8.58`** | `GFLOP/s` |
+| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.107 / 1.413` | **`242.50`** | `14.670 / 14.757` | **`18.30`** | `GFLOP/s` |
+| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.171 / 0.234` | **`147.31`** | `3.317 / 3.423` | **`7.59`** | `GFLOP/s` |
+| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.992 / 10.266` | **`26.87`** | `79.708 / 80.123` | **`3.37`** | `GFLOP/s` |
+| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.451 / 5.489` | **`49.24`** | `38.056 / 38.506` | **`7.05`** | `GIOP/s` |
+| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.807 / 4.987` | **`55.85`** | `30.982 / 31.322` | **`8.66`** | `GFLOP/s` |
+| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.996 / 5.042` | **`13.44`** | `21.279 / 21.394` | **`3.16`** | `GB/s` |
+| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.336 / 0.381` | **`12.19`** | `0.252 / 0.279` | **`16.26`** | `Mtasks/s` |
+| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.297 / 1.340` | **`12.93`** | `4.009 / 4.018` | **`4.19`** | `GB/s` |
 
-Latest `bench_roofline` snapshot (same source tree):
-- **M5 Max:** SGEMM 1T `2.16 ms | 124.15 GFLOP/s`, MT `0.48 ms | 554.05 GFLOP/s` (`4.46x`), GEMV `1.08 ms | 62.28 GB/s`, IGEMM `0.83 ms | 325.22 GIOP/s`, BGEMM `2.42 ms | 110.89 GFLOP/s`.
-- **`dlbox` AVX2:** SGEMM 1T `4.86 ms | 55.21 GFLOP/s`, MT `1.08 ms | 248.59 GFLOP/s` (`4.50x`), GEMV `5.07 ms | 13.23 GB/s`, IGEMM `5.42 ms | 49.50 GIOP/s`, BGEMM `4.78 ms | 56.21 GFLOP/s`.
+Latest `bench_roofline` & `bench_io` snapshots (same source tree):
+- **M5 Max:** SGEMM 1T `2.16 ms | 124.15 GFLOP/s`, MT `0.48 ms | 554.05 GFLOP/s` (`4.46x`), GEMV `1.08 ms | 62.28 GB/s`, IGEMM `0.83 ms | 325.22 GIOP/s`, BGEMM `2.42 ms | 110.89 GFLOP/s`, CSV parallel `3,155.2 MB/s` (`37.3x` vs C89).
+- **`dlbox` AVX2:** SGEMM 1T `4.85 ms | 55.32 GFLOP/s`, MT `0.96 ms | 280.99 GFLOP/s` (`5.08x`), GEMV `4.65 ms | 14.44 GB/s`, IGEMM `5.44 ms | 49.33 GIOP/s`, BGEMM `4.80 ms | 55.95 GFLOP/s`, CSV parallel `1,002.3 MB/s` (`15.6x` vs C89).
+  - **RTX 5060 Ti (`sm_120`, CUDA 13.3, `bench_h6`):** SpMV `256×256` `0.012 ms` (**`18.34x`**), GEMM F32 `2048²` `31.37 ms` (**`547.7 GFLOP/s`**, `14.26x`), GEMM F64 `512²` `0.752 ms` (**`357.1 GFLOP/s`**, `13.60x`), Philox fill `105.66 Gwords/s` (**`511.42x`**), batched Jacobi-PCG `256×256` `42.36 ms` vs `473.63 ms` (**`11.18x`**); `test_gpu` **11/11 PASS (961 assertions)**.
+- **`rpi01` Cortex-A72 (Edge Cluster):** SGEMM 1T `31.13 ms | 8.62 GFLOP/s` (`4.16x` vs scalar in `bench_hal`), MT `14.86 ms | 18.07 GFLOP/s` (`2.10x`), GEMV `21.49 ms | 3.12 GB/s`, IGEMM `37.71 ms | 7.12 GIOP/s`, BGEMM `29.50 ms | 9.10 GFLOP/s`, CSV parallel `265.6 MB/s` (`15.3x` vs C89), RGB→Gray 1080p `2.216 ms | 935.7 MP/s` (`1.85x` vs scalar).

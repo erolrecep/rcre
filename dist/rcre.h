@@ -26580,6 +26580,8 @@ RCRE_NODISCARD int rcre_dist_gather_rows_f64(RCRE_MpiCtx* ctx, int n, int r0,
     const int size = rcre_mpi_size(ctx);
     const int rank = rcre_mpi_rank(ctx);
     if (size - 1 > RCRE_DIST_MAX_PEERS) return -1;
+    /* Copy our own owned block into y_full before exchanging with peers. */
+    memcpy(&y_full[r0], y_local, (size_t)(r1 - r0) * sizeof(double));
     /* non-blocking, all-to-all: send my block to every other rank,
      * receive each sender's block at its deterministic partition
      * offset (the partition is a pure function of (n, size, rank)) */
@@ -27020,6 +27022,10 @@ __attribute__((constructor)) static void mpi_ctx_register_loopback(void) {
 
 #include <mpi.h>
 
+struct RCRE_MpiCtx {
+    RCRE_MpiBackend* be;
+};
+
 #define RCRE_MPI_MAX_REQ 64
 
 typedef struct {
@@ -27037,11 +27043,19 @@ static int req_alloc(void) {
     return -1;
 }
 
+static void mpi_real_atexit(void) {
+    int init = 0, fin = 0;
+    MPI_Initialized(&init);
+    MPI_Finalized(&fin);
+    if (init && !fin) MPI_Finalize();
+}
+
 static RCRE_MpiCtx* mpi_open(void) {
     int init = 0;
     MPI_Initialized(&init);
     if (!init) {
         if (MPI_Init(NULL, NULL) != MPI_SUCCESS) return NULL;
+        atexit(mpi_real_atexit);
     }
     return (RCRE_MpiCtx*)calloc(1, sizeof(RCRE_MpiCtx));
 }

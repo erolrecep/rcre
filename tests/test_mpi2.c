@@ -88,7 +88,7 @@ int main(void) {
     /* assemble: rank 0 gathers both slabs (simple send/recv for np=2) */
     if (rank == 0) {
         memcpy(v_par, v_local, nrows * nx * sizeof(double));
-        rcre_mpi_recv_f64(ctx, &v_par[base * nx], (nn - base * nx) / nx * nx,
+        rcre_mpi_recv_f64(ctx, &v_par[nrows * nx], (ny - nrows) * nx,
                           1, 42);
     } else {
         rcre_mpi_send_f64(ctx, v_local, nrows * nx, 0, 42);

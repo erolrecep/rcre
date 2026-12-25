@@ -29,6 +29,10 @@
 
 #include <mpi.h>
 
+struct RCRE_MpiCtx {
+    RCRE_MpiBackend* be;
+};
+
 #define RCRE_MPI_MAX_REQ 64
 
 typedef struct {
@@ -46,11 +50,19 @@ static int req_alloc(void) {
     return -1;
 }
 
+static void mpi_real_atexit(void) {
+    int init = 0, fin = 0;
+    MPI_Initialized(&init);
+    MPI_Finalized(&fin);
+    if (init && !fin) MPI_Finalize();
+}
+
 static RCRE_MpiCtx* mpi_open(void) {
     int init = 0;
     MPI_Initialized(&init);
     if (!init) {
         if (MPI_Init(NULL, NULL) != MPI_SUCCESS) return NULL;
+        atexit(mpi_real_atexit);
     }
     return (RCRE_MpiCtx*)calloc(1, sizeof(RCRE_MpiCtx));
 }

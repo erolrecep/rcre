@@ -1532,7 +1532,19 @@ rcre_mpi_allreduce_sum_f64   /* ordered ascending-rank fold */
   Bluestein half of every DST line.
 - `make test-mpi2`: the real 2-process gates (halo stencil + dist
   SpMV/gather + ordered allreduce vs the serial oracle) — `mpirun
-  -np 2`, skips clean without MPI.
+  -np 2`, skips clean without MPI. **Verified on bare-metal 4-node
+  Raspberry Pi 4 OpenMPI 4.1 cluster (`rpi01`–`rpi04`, Cortex-A72,
+  `clang 16.0.6`):** `6/6` checks bit-identical to serial with exit
+  code `0` across `rpi01` local (`-np 2`), `rpi01:1,rpi02:1`, and
+  `rpi03:1,rpi04:1` (using `--mca pml ob1 --mca btl tcp,self --mca
+  btl_tcp_if_include 192.168.0.0/24 --mca osc pt2pt`). Bringing up
+  real MPI uncovered and fixed four latent bugs: `Makefile`
+  `HAVE_MPI` probe typo (`\135` → `\043`) + missing `$(MPI_CFLAGS)` in
+  `test-mpi2`, incomplete `struct RCRE_MpiCtx` and missing
+  `atexit(MPI_Finalize)` in `src/extras/mpi_real.c`, missing own-rank
+  `memcpy` in `src/core/dist.c` (`rcre_dist_gather_rows_f64`), and
+  rank-0 recv slab offset/count (`base` → `nrows`) in
+  `tests/test_mpi2.c`.
 - `make test-sanitizers` covers `test_h9` (ASan+UBSan, zero findings —
   it caught the 2048/2048 test-side overflow pre-gate).
 
@@ -1613,40 +1625,57 @@ The `benchmarks` job in `.github/workflows/ci.yml` executes this gate on both
   `SCALAR | NEON | DOTPROD | BF16 | I8MM`), `apple-clang 21.0.0`, macOS.
 - **x86-64 AVX2 (`benchmarks/baselines/x86_64_avx2_dlbox.json`):** `dlbox`
   AMD Ryzen Threadripper 2950X (`16C/32T`, `x86 AVX2 256-bit`, features `0xd`:
-  `SCALAR | AVX2 | FMA`), `gcc 15.2.0`, Linux 7.0.0.
+  `SCALAR | AVX2 | FMA`), `gcc 15.2.0`, Ubuntu 26.04.1 LTS + RTX 5060 Ti
+  (`sm_120`, 16 GB, CUDA 13.3).
+- **ARM64 Edge Cluster (`benchmarks/baselines/arm64_rpi4_cortex_a72.json`):**
+  `rpi01`–`rpi04` (4× Raspberry Pi 4 Model B, `4× Cortex-A72`,
+  `ARM NEON 128-bit`, features `0x3`: `SCALAR | NEON`), `clang 16.0.6`,
+  Debian 12 Bookworm, OpenMPI 4.1 (`GCC 12.2.0` lacks C23 `nullptr` /
+  fixed-underlying-type enums; Jetson Nano `Ubuntu 18.04 / GCC 7.5.0`
+  rejects `-std=c2x` and C23 headers — minimum toolchain is `GCC >= 13`
+  or `Clang >= 16`).
 - **Open validation gaps:** bare-metal x86-64 AVX-512 and Raspberry Pi 5
-  (ARMv8.2 Cortex-A76) baselines are not yet recorded.
+  (`rpi5ai`, ARMv8.2 Cortex-A76 — pending Tailscale SSH check) baselines
+  are not yet recorded.
 
-| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | Unit |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.702 / 4.754` | **`57.09`** | `GFLOP/s` |
-| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.311 / 4.330` | **`62.26`** | `GFLOP/s` |
-| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.219 / 1.658` | **`220.14`** | `GFLOP/s` |
-| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.172 / 0.216` | **`146.02`** | `GFLOP/s` |
-| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.950 / 10.015` | **`26.98`** | `GFLOP/s` |
-| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.421 / 5.464` | **`49.52`** | `GIOP/s` |
-| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.781 / 4.790` | **`56.14`** | `GFLOP/s` |
-| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.792 / 4.809` | **`14.01`** | `GB/s` |
-| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.340 / 0.394` | **`12.04`** | `Mtasks/s` |
-| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.237 / 1.258` | **`13.56`** | `GB/s` |
+| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | `rpi01` Cortex-A72 Median / p99 (ms) | `rpi01` Throughput | Unit |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.711 / 5.110` | **`56.98`** | `32.045 / 32.903` | **`8.38`** | `GFLOP/s` |
+| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.219 / 4.241` | **`63.63`** | `31.291 / 33.684` | **`8.58`** | `GFLOP/s` |
+| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.107 / 1.413` | **`242.50`** | `14.670 / 14.757` | **`18.30`** | `GFLOP/s` |
+| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.171 / 0.234` | **`147.31`** | `3.317 / 3.423` | **`7.59`** | `GFLOP/s` |
+| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.992 / 10.266` | **`26.87`** | `79.708 / 80.123` | **`3.37`** | `GFLOP/s` |
+| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.451 / 5.489` | **`49.24`** | `38.056 / 38.506` | **`7.05`** | `GIOP/s` |
+| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.807 / 4.987` | **`55.85`** | `30.982 / 31.322` | **`8.66`** | `GFLOP/s` |
+| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.996 / 5.042` | **`13.44`** | `21.279 / 21.394` | **`3.16`** | `GB/s` |
+| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.336 / 0.381` | **`12.19`** | `0.252 / 0.279` | **`16.26`** | `Mtasks/s` |
+| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.297 / 1.340` | **`12.93`** | `4.009 / 4.018` | **`4.19`** | `GB/s` |
 
-### 14.2 Companion Suite Comparison (`bench_hal`, `bench_linalg`, `bench_h2`)
+### 14.2 Companion Suite Comparison (`bench_hal`, `bench_linalg`, `bench_h2`, `bench_h3` CI)
 
-| Routine | Apple M5 Max (NEON, clang 21.0.0) | `dlbox` (AVX2, gcc 15.2.0) |
-| :--- | :--- | :--- |
-| `bench_hal` SGEMM `512^3` (HAL vs scalar) | `125.46` vs `22.55 GF/s` (`5.56x`) | `56.48` vs `16.17 GF/s` (`3.49x`) |
-| `bench_hal` RGB→Gray 1080p (HAL vs scalar) | `8473.4` vs `8794.6 MP/s` (`0.96x`) | `2339.3` vs `1240.2 MP/s` (`1.89x`) |
-| `bench_linalg` F64 GEMM `512^3` (HAL vs scalar) | `56.5` vs `29.0 GF/s` (`1.95x`) | `26.8` vs `9.2 GF/s` (`2.90x`) |
-| `bench_h2` F64 GEMM `1024^3` (blocked) | `58.7 GF/s` | `24.8 GF/s` |
-| `bench_h2` F64 GEMM `2048^3` (blocked) | `54.9 GF/s` | `20.3 GF/s` |
-| `bench_h2` FFT `2^20` (mixed-radix F64) | `24.3 Ms/s` (`2429.90 MF/s`) | `6.2 Ms/s` (`620.87 MF/s`) |
-| `bench_h2` FFT `1000003` (Bluestein prime) | `3.7 Ms/s` (`363.84 MF/s`) | `0.9 Ms/s` (`92.89 MF/s`) |
-| `bench_h2` TRSM `n=8192, nrhs=8` | `1748.3 MF/s` | `1096.4 MF/s` |
+| Routine | Apple M5 Max (NEON, clang 21.0.0) | `dlbox` (AVX2, gcc 15.2.0) | `rpi01` Cortex-A72 (NEON, clang 16.0.6) |
+| :--- | :--- | :--- | :--- |
+| `bench_hal` SGEMM `512^3` (HAL vs scalar) | `117.73` vs `19.69 GF/s` (`5.98x`) | `56.35` vs `16.48 GF/s` (`3.42x`) | `8.32` vs `2.00 GF/s` (`4.16x`) |
+| `bench_hal` RGB→Gray 1080p (HAL vs scalar) | `7966.2` vs `8476.8 MP/s` (`0.94x`) | `2310.3` vs `1235.1 MP/s` (`1.87x`) | `935.7` vs `505.1 MP/s` (`1.85x`) |
+| `bench_linalg` F64 GEMM `512^3` (HAL vs scalar) | `55.0` vs `28.7 GF/s` (`1.91x`) | `26.1` vs `8.7 GF/s` (`3.00x`) | `3.5` vs `1.5 GF/s` (`2.38x`) |
+| `bench_h2` F64 GEMM `1024^3` (blocked) | `55.5 GF/s` | `24.2 GF/s` | `3.4 GF/s` |
+| `bench_h2` F64 GEMM `2048^3` (blocked) | `54.9 GF/s` | `19.9 GF/s` | `3.6 GF/s` |
+| `bench_h2` FFT `2^20` (mixed-radix F64) | `24.3 Ms/s` (`2429.90 MF/s`) | `6.2 Ms/s` (`615.13 MF/s`) | `1.3 Ms/s` (`126.98 MF/s`) |
+| `bench_h2` FFT `1000003` (Bluestein prime) | `3.7 Ms/s` (`363.84 MF/s`) | `0.9 Ms/s` (`91.71 MF/s`) | `0.2 Ms/s` (`18.42 MF/s`) |
+| `bench_h2` TRSM `n=8192, nrhs=8` | `1748.3 MF/s` | `1095.6 MF/s` | `202.9 MF/s` |
+| `bench_h3` `syev_values` `n=512` (unaliased) | `0.114 s` | `0.342 s` | `2.237 s` |
+| `bench_h3` `syev_values+vec` `n=512` (unaliased) | `0.700 s` | `2.691 s` | `11.612 s` |
+| `bench_io` CSV parallel (1M floats, 7.5 MB) | `3,155.2 MB/s` (`37.3x`) | `1,002.3 MB/s` (`15.6x`) | `265.6 MB/s` (`15.3x`) |
 
-`dlbox` GCC 15.2.0 verification passed `test_hal` (618,143 assertions),
-`test_linalg` (1,040,679 assertions), `test_threadpool` (555,547 assertions),
-`test_sota`, and `test-portable` with zero warnings in `src/hal/*`,
-`src/core/threadpool.c`, and `benchmarks/bench_regression.c`.
+`dlbox` GCC 15.2.0 verification passed the full `make test` suite (incl.
+`test_direct` 8/8 / 666 assertions and CUDA 13.3 `test_gpu` 11/11 / 961
+assertions on RTX 5060 Ti), `test-portable`, and `bench-regression` (10/10
+PASS, 0 warnings). `rpi01` (`clang 16.0.6`) passed `test-portable`,
+`test_direct` (8/8, 666 assertions), `test_hal` (11/11, 630,903 assertions),
+`test_linalg` (15/15, 1,040,679 assertions), `test_threadpool` (7/7, 555,547
+assertions), `test_sota`, `test_h4` (1,097 assertions), `test_h8` (98 checks),
+and real multi-node OpenMPI `test_mpi2` (6/6 bit-identical across `rpi01`
+local, `rpi01+rpi02`, and `rpi03+rpi04`).
 
 ### 14.3 Cache-Size Probing, Offline Autotuning & Deferred Scope
 

@@ -110,6 +110,8 @@ RCRE_NODISCARD int rcre_dist_gather_rows_f64(RCRE_MpiCtx* ctx, int n, int r0,
     const int size = rcre_mpi_size(ctx);
     const int rank = rcre_mpi_rank(ctx);
     if (size - 1 > RCRE_DIST_MAX_PEERS) return -1;
+    /* Copy our own owned block into y_full before exchanging with peers. */
+    memcpy(&y_full[r0], y_local, (size_t)(r1 - r0) * sizeof(double));
     /* non-blocking, all-to-all: send my block to every other rank,
      * receive each sender's block at its deterministic partition
      * offset (the partition is a pure function of (n, size, rank)) */

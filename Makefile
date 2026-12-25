@@ -108,7 +108,7 @@ endif
 # ---------------------------------------------------------------------------
 MPICC := $(shell command -v mpicc 2>/dev/null)
 MPIRUN := $(shell command -v mpirun 2>/dev/null)
-HAVE_MPI := $(shell if test -n "$(MPICC)" && test -n "$(MPIRUN)"; then printf '\135include <mpi.h>\n' > .mpichk.c && $(MPICC) -c .mpichk.c -o .mpichk.o >/dev/null 2>&1 && T=1 || T=0; else T=0; fi; rm -f .mpichk.c .mpichk.o; test $$T -eq 1 && echo 1)
+HAVE_MPI := $(shell if test -n "$(MPICC)" && test -n "$(MPIRUN)"; then printf '\043include <mpi.h>\n' > .mpichk.c && $(MPICC) -c .mpichk.c -o .mpichk.o >/dev/null 2>&1 && T=1 || T=0; else T=0; fi; rm -f .mpichk.c .mpichk.o; test $$T -eq 1 && echo 1)
 ifeq ($(HAVE_MPI),1)
     MPI_CFLAGS = -DRCRE_HAVE_MPI
 else
@@ -982,7 +982,7 @@ check-mpi:
 test-mpi2: check-mpi
 ifeq ($(HAVE_MPI),1)
 	@echo "🌐 Building + running the 2-process distributed gates (mpirun -np 2)..."
-	$(MPICC) $(CFLAGS) $(filter-out src/core/zarr_zstd.c,$(SRCS)) $(GPU_STUB_SRC) tests/test_mpi2.c -lm -lpthread -o bin/test_mpi2
+	$(MPICC) $(CFLAGS) $(MPI_CFLAGS) $(filter-out src/core/zarr_zstd.c,$(SRCS)) $(GPU_STUB_SRC) tests/test_mpi2.c -lm -lpthread -o bin/test_mpi2
 	$(MPIRUN) -np 2 bin/test_mpi2
 else
 	@echo "🌐 Skipping 2-process gates (no MPI) — loopback oracle covers the data paths."
