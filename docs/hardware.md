@@ -18,7 +18,7 @@ All specs below were collected directly from the live hosts on **2026-12-25**. *
 | **`rpi04`** | Edge cluster node (low-RAM) | Raspberry Pi 4 Model B Rev 1.5 | Broadcom Cortex-A72 (`aarch64`, 1.8 GHz max) | 4 (4T) | 907 MiB / 511 MiB | 117 GB microSD | — (CPU NEON) | Debian `12 (bookworm)` / Linux `6.6.62+rpt-rpi-v8` | runs `rpi01` `clang 16.0.6` builds / `glibc 2.36` | Verified (`59/59`) |
 | **`jetson4GB`** | Edge cluster node (NFS server, build host) | NVIDIA Jetson Nano Dev Kit (`t210ref`) | ARM Cortex-A57 (`aarch64`, 1.479 GHz max) | 4 (4T) | 3.9 GiB unified / 7.9 GiB | 118 GB microSD | Tegra X1 Maxwell (`sm_53`, CUDA `10.2.300`) | Ubuntu `18.04.6 LTS` / Linux `4.9.337-tegra` (L4T `R32.7.6`) | conda-forge `gcc 13.4.0` (sys `gcc 7.5.0` pre-C23) / `glibc 2.27` | Verified (`59/59`) |
 | **`jetson2GB`** | Edge cluster node (low-RAM) | NVIDIA Jetson Nano 2GB Dev Kit (`t210ref`) | ARM Cortex-A57 (`aarch64`, 1.479 GHz max) | 4 (4T) | 1.9 GiB unified / 5.0 GiB | 235 GB microSD | Tegra X1 Maxwell (`sm_53`, CUDA `10.2.300`) | Ubuntu `18.04.6 LTS` / Linux `4.9.337-tegra` (L4T `R32.7.6`) | conda-forge `gcc 13.4.0` (sys `gcc 7.5.0` pre-C23) / `glibc 2.27` | Verified (`59/59`) |
-| **`rpi5ai`** | Planned ARMv8.2 node | Raspberry Pi 5 | ARM Cortex-A76 (`aarch64`) | 4 (4T) | — | — | — | — | — | Pending SSH access |
+| **`rpi5ai`** | ARMv8.2 Cortex-A76 edge node (AI HAT+) | Raspberry Pi 5 Model B Rev 1.1 | Broadcom Cortex-A76 (`aarch64`, 1.5–2.4 GHz, `asimddp`) | 4 (4T) | 15 GiB / 8.0 GiB | 117 GB microSD | Hailo-8 AI Processor (PCIe) *(CPU NEON for RCRE)* | Debian `13 (trixie)` / Linux `6.18.65+rpt-rpi-2712` | GCC `14.2.0` / `glibc 2.41` | Verified (`59/59`) |
 
 ---
 
@@ -96,19 +96,29 @@ The edge cluster combines **4× Raspberry Pi 4 Model B** (Cortex-A72) and **2× 
 
 ---
 
-## 3. Pending Node
+## 3. Standalone ARMv8.2 Node (`rpi5ai`)
 
-- **`rpi5ai`** — Raspberry Pi 5 (ARMv8.2 Cortex-A76). Currently pending SSH re-authentication; hardware specs and benchmark baselines will be added here and in `benchmarks/baselines/` once access is restored.
+- **Model:** Raspberry Pi 5 Model B Rev 1.1 (with PCIe AI HAT+)
+- **SoC / CPU:** 4× ARM Cortex-A76 (`aarch64`, 1 thread/core, 1.5–2.4 GHz)
+  - **Cache:** 64 KB L1d, 64 KB L1i, 512 KB L2 unified, 2 MB L3 unified (64 B cache line)
+  - **ISA / SIMD Flags:** `fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp` (`rcre_hal` features `0x83`, DotProd active → **`80.33 GIOP/s`** INT8 GEMM)
+- **Co-Processor:** Hailo Technologies Hailo-8 AI Processor (PCIe `0001:01:00.0`, rev 01; RCRE currently runs on CPU NEON)
+- **Memory & Storage:** 15 GiB RAM + 8.0 GiB swap; 117 GB microSD (`/dev/mmcblk0p2`)
+- **OS & Kernel:** Debian GNU/Linux `13 (trixie)`, Linux `6.18.65+rpt-rpi-2712` (`aarch64`)
+- **Toolchain:** Native GCC `14.2.0-19`, `glibc 2.41` (`Debian GLIBC 2.41-12+rpt2+deb13u6`), GNU Make `4.4.1`, Python `3.13.5`
+- **Network:** Gigabit Ethernet (`eth0`, `1000Mb/s Full Duplex`, LAN `192.168.0.75/24`); OpenMPI not yet installed
+- **RCRE Verification:** **59/59 generic `make test` suites PASS (0 failures)** + `make test-portable` PASS (`test_hal` `634,439` assertions, `test_h9` `34s`, `test_fft_f64` `64s`, `test_nbody` `35s`, `test_emeans` `3s`, `test_h4` `1s`). Baseline saved in [`arm64_rpi5_cortex_a76.json`](../benchmarks/baselines/arm64_rpi5_cortex_a76.json).
 
 ---
 
 ## 4. Related Verification & Baseline Files
 
-- **Benchmark Results & 6-Node `354/354` Test Matrix:** [`docs/benchmarks_sota.md`](benchmarks_sota.md) (see §6 for OpenMPI scaling & full 59-suite matrix)
+- **Benchmark Results & 6-Node `354/354` + `rpi5ai` `59/59` Test Matrix:** [`docs/benchmarks_sota.md`](benchmarks_sota.md) (see §6)
 - **HPC Program & Multi-Platform Companion Suites:** [`docs/hpc.md`](hpc.md) (see §14)
 - **Regression Baselines (`benchmarks/baselines/`):**
   - [`arm64_apple_m5_max.json`](../benchmarks/baselines/arm64_apple_m5_max.json) — Apple M5 Max (`m5max16`)
   - [`x86_64_avx2_dlbox.json`](../benchmarks/baselines/x86_64_avx2_dlbox.json) — Threadripper 2950X AVX2 (`dlbox`)
+  - [`arm64_rpi5_cortex_a76.json`](../benchmarks/baselines/arm64_rpi5_cortex_a76.json) — Raspberry Pi 5 Cortex-A76 (`rpi5ai`)
   - [`arm64_rpi4_cortex_a72.json`](../benchmarks/baselines/arm64_rpi4_cortex_a72.json) — Raspberry Pi 4 Cortex-A72 (`rpi01`–`rpi04`)
   - [`arm64_jetson_nano_cortex_a57.json`](../benchmarks/baselines/arm64_jetson_nano_cortex_a57.json) — Jetson Nano Cortex-A57 (`jetson4GB`/`jetson2GB`)
   - [`ci_floors.json`](../benchmarks/baselines/ci_floors.json) — CI regression floors
