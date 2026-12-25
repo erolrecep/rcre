@@ -19338,18 +19338,40 @@ static void fft_rec(double* re, double* im, size_t n, int invert) {
         }
     }
 
-    /* 2. X_k = sum_d W_n^{d k} F_d(k mod q) */
-    for (size_t k = 0; k < n; ++k) {
-        double sr = 0.0, si = 0.0;
-        const size_t m = k % q;
-        for (size_t d = 0; d < p; ++d) {
+    /* 2. Recombine residue DFTs: X_k = sum_d W_n^{d k} F_d(k mod q) */
+    if (p == 2) {
+        for (size_t m = 0; m < q; ++m) {
             double wr, wi;
-            fft_w(&wr, &wi, d * k, n, invert);
-            sr += wr * f_re[d * q + m] - wi * f_im[d * q + m];
-            si += wr * f_im[d * q + m] + wi * f_re[d * q + m];
+            fft_w(&wr, &wi, m, n, invert);
+            const double f0r = f_re[m],     f0i = f_im[m];
+            const double f1r = f_re[q + m], f1i = f_im[q + m];
+            const double tr = wr * f1r - wi * f1i;
+            const double ti = wr * f1i + wi * f1r;
+            re[m]     = f0r + tr;
+            im[m]     = f0i + ti;
+            re[m + q] = f0r - tr;
+            im[m + q] = f0i - ti;
         }
-        re[k] = sr;
-        im[k] = si;
+    } else {
+        for (size_t k = 0; k < n; ++k) {
+            const size_t m = k % q;
+            double sr = f_re[m], si = f_im[m];
+            double w1r, w1i;
+            fft_w(&w1r, &w1i, k, n, invert);
+            double wr = w1r, wi = w1i;
+            for (size_t d = 1; d < p; ++d) {
+                const double fr = f_re[d * q + m], fi = f_im[d * q + m];
+                sr += wr * fr - wi * fi;
+                si += wr * fi + wi * fr;
+                if (d + 1 < p) {
+                    const double nwr = wr * w1r - wi * w1i;
+                    const double nwi = wr * w1i + wi * w1r;
+                    wr = nwr; wi = nwi;
+                }
+            }
+            re[k] = sr;
+            im[k] = si;
+        }
     }
     free(f_re); free(f_im); free(buf_r); free(buf_i);
 }
@@ -19366,6 +19388,8 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
     double* aim = (double*)calloc(N, sizeof(double));
     double* bre = (double*)calloc(N, sizeof(double));
     double* bim = (double*)calloc(N, sizeof(double));
+    double* ch_re = (double*)malloc(n * sizeof(double));
+    double* ch_im = (double*)malloc(n * sizeof(double));
 
     /* a' side chirp c_j and b' side conjugate chirp — exact modular
      * phase (see fft_chirp). The Bluestein identity x_m = W^{m^2/2}
@@ -19373,6 +19397,8 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
     for (size_t j = 0; j < n; ++j) {
         double cr, ci;
         fft_chirp(&cr, &ci, j, n, invert);
+        ch_re[j] = cr;
+        ch_im[j] = ci;
         are[j] = re[j] * cr - im[j] * ci;
         aim[j] = re[j] * ci + im[j] * cr;
         /* conjugate chirp: negate the imaginary part */
@@ -19399,14 +19425,14 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
     fft_pow2_core(are, aim, N, !invert);
 
     /* apply the final chirp and the 1/N' convolution scale */
+    const double inv_N = 1.0 / (double)N;
     for (size_t j = 0; j < n; ++j) {
-        double cr, ci;
-        fft_chirp(&cr, &ci, j, n, invert);
-        const double yr = are[j] / (double)N, yi = aim[j] / (double)N;
+        const double cr = ch_re[j], ci = ch_im[j];
+        const double yr = are[j] * inv_N, yi = aim[j] * inv_N;
         re[j] = yr * cr - yi * ci;
         im[j] = yr * ci + yi * cr;
     }
-    free(are); free(aim); free(bre); free(bim);
+    free(are); free(aim); free(bre); free(bim); free(ch_re); free(ch_im);
 }
 
 /* ---- power-of-two fast path (H9, 2.6.0: the bar-gated table cache) ------ */
@@ -19441,18 +19467,29 @@ static void fft_pow2_core(double* re, double* im, size_t n, int invert) {
             im[j] = ti;
         }
     }
-    /* stages m = 2, 4, ..., n; per-stage table of m/2 twiddles
-     * W_m^t = exp(sign * 2 pi i t / m) */
+    /* Precompute n/2 twiddles once: W_n^t = exp(sign * 2 pi i t / n).
+     * Stage m uses stride step = n / m so W_m^t = W_n^{t * step}. */
+    const size_t n2 = n >> 1;
+    double* tw_re = (double*)malloc(n2 * sizeof(double));
+    double* tw_im = (double*)malloc(n2 * sizeof(double));
+    if (!tw_re || !tw_im) { free(tw_re); free(tw_im); return; }
     const double sgn = invert ? 1.0 : -1.0;
+    const double ang_base = sgn * 2.0 * M_PI / (double)n;
+    for (size_t t = 0; t < n2; ++t) {
+        const double ang = ang_base * (double)t;
+        tw_re[t] = cos(ang);
+        tw_im[t] = sin(ang);
+    }
     for (size_t m = 2; m <= n; m <<= 1) {
         const size_t half = m >> 1;
-        const double ang_step = sgn * 2.0 * M_PI / (double)m;
+        const size_t step = n / m;
         for (size_t k2 = 0; k2 < n; k2 += m) {
             for (size_t t = 0; t < half; ++t) {
-                const double wr = cos(ang_step * (double)t);
-                const double wi = sin(ang_step * (double)t);
-                const size_t a = (size_t)(k2 + t);
-                const size_t b = (size_t)(k2 + t + half);
+                const size_t tw_idx = t * step;
+                const double wr = tw_re[tw_idx];
+                const double wi = tw_im[tw_idx];
+                const size_t a = k2 + t;
+                const size_t b = a + half;
                 const double br = re[b], bi = im[b];
                 const double xr = wr * br - wi * bi;
                 const double xi = wr * bi + wi * br;
@@ -19463,6 +19500,8 @@ static void fft_pow2_core(double* re, double* im, size_t n, int invert) {
             }
         }
     }
+    free(tw_re);
+    free(tw_im);
 }
 
 RCRE_NODISCARD int rcre_fft_pow2_f64(double* re, double* im, size_t n,
@@ -24239,23 +24278,125 @@ RCRE_NODISCARD int rcre_mcmc_hmc_sample_f64(int d, const double* x0,
 }
 
 /* ------------------------------------------------------------------ */
-/* NUTS (Hoffman & Gelman 2014, Algorithm 1 + dual averaging)         */
+/* NUTS (Hoffman & Gelman 2014, Algorithm 3 + Algorithm 6 dual avg.)  */
 /* ------------------------------------------------------------------ */
 
 #define RCRE_NUTS_DIVERGENCE_TOL 1000.0
-/* Target for P(non-root pick) — the NUTS "acceptance". 0.8 (not the
- * 0.65 of Metropolis-style NUTS): exact slice sampling has no
- * rejection step, and P(pick != root) ~ 1 is the healthy regime
- * (the tree finds a node under the slice); P -> 0 means the chain
- * is stuck. 0.8 leaves headroom so DA keeps eps modest on hard
- * targets instead of inflating it until divergences appear. */
 #define RCRE_NUTS_TARGET_ACCEPT  0.80
-/* Robbins-Monro gain for the acceptance-based dual averaging below. */
-#define RCRE_NUTS_DA_ALPHA       0.75
-/* Practical step-size clamp so the chain can never freeze (eps -> 0)
- * or blow up (eps -> large) regardless of the target's geometry. */
 #define RCRE_NUTS_EPS_MIN        1e-3
 #define RCRE_NUTS_EPS_MAX        5.0
+
+static int nuts_no_uturn(const double* xm, const double* xp,
+                         const double* rm, const double* rp, int d) {
+    double dm = 0.0, dp = 0.0;
+    for (int i = 0; i < d; ++i) {
+        const double dx = xp[i] - xm[i];
+        dm += dx * rm[i];
+        dp += dx * rp[i];
+    }
+    return (dm >= 0.0) && (dp >= 0.0);
+}
+
+typedef struct {
+    int d;
+    rcre_mcmc_logpdf_t logpdf;
+    rcre_mcmc_grad_t grad;
+    void* user;
+    RCRE_RNG* rng;
+    double eps;
+    double A0;
+    double H0;
+    double log_u;
+    double* g;
+    double* xn;
+    double* rn;
+    /* per-depth alias-free scratch: (max_tree + 1) * 6 * d */
+    double* depth_buf;
+} RCRE_NutsCtx;
+
+typedef struct {
+    int n;
+    int s;
+    int diverged;
+    double alpha_sum;
+    int n_alpha;
+} RCRE_NutsTreeRes;
+
+/* Hoffman & Gelman (2014) Algorithm 3 recursive BuildTree (exact slice
+ * NUTS with symmetric two-endpoint doubling and subtree U-turn checks).
+ * out_xm/rm/xp/rp/q must not alias q_in/p_in. */
+static RCRE_NutsTreeRes nuts_build_tree(RCRE_NutsCtx* ctx, int depth,
+                                        const double* q_in, const double* p_in,
+                                        int v, int j,
+                                        double* out_xm, double* out_rm,
+                                        double* out_xp, double* out_rp,
+                                        double* out_q) {
+    const int d = ctx->d;
+    const size_t bytes = (size_t)d * sizeof(double);
+    RCRE_NutsTreeRes res = {0, 0, 0, 0.0, 0};
+
+    if (j == 0) {
+        mcmc_leapfrog_one(q_in, p_in, ctx->eps, v, ctx->grad, ctx->user,
+                          d, ctx->g, ctx->xn, ctx->rn);
+        const double lpn = ctx->logpdf(ctx->xn, d, ctx->user);
+        const double An = lpn - 0.5 * mcmc_dot2(ctx->rn, d);
+        memcpy(out_xm, ctx->xn, bytes);
+        memcpy(out_rm, ctx->rn, bytes);
+        memcpy(out_xp, ctx->xn, bytes);
+        memcpy(out_rp, ctx->rn, bytes);
+        memcpy(out_q, ctx->xn, bytes);
+        res.n_alpha = 1;
+        if (!isfinite(An) || fabs(-An - ctx->H0) > RCRE_NUTS_DIVERGENCE_TOL) {
+            res.diverged = 1;
+            res.s = 0;
+            res.n = 0;
+            res.alpha_sum = 0.0;
+            return res;
+        }
+        res.n = (ctx->log_u <= An) ? 1 : 0;
+        res.s = (ctx->log_u < RCRE_NUTS_DIVERGENCE_TOL + An) ? 1 : 0;
+        const double dA = An - ctx->A0;
+        res.alpha_sum = (dA >= 0.0) ? 1.0 : exp(dA < -745.0 ? -745.0 : dA);
+        return res;
+    }
+
+    double* slot = ctx->depth_buf + (size_t)depth * 6u * (size_t)d;
+    double* q_start = slot;
+    double* p_start = slot + d;
+    double* dx = slot + 2 * d;
+    double* dr = slot + 3 * d;
+    double* q1 = slot + 4 * d;
+    double* q2 = slot + 5 * d;
+
+    res = nuts_build_tree(ctx, depth + 1, q_in, p_in, v, j - 1,
+                          out_xm, out_rm, out_xp, out_rp, q1);
+    memcpy(out_q, q1, bytes);
+    if (res.s == 1) {
+        RCRE_NutsTreeRes r2;
+        if (v == -1) {
+            memcpy(q_start, out_xm, bytes);
+            memcpy(p_start, out_rm, bytes);
+            r2 = nuts_build_tree(ctx, depth + 1, q_start, p_start, -1, j - 1,
+                                 out_xm, out_rm, dx, dr, q2);
+        } else {
+            memcpy(q_start, out_xp, bytes);
+            memcpy(p_start, out_rp, bytes);
+            r2 = nuts_build_tree(ctx, depth + 1, q_start, p_start, +1, j - 1,
+                                 dx, dr, out_xp, out_rp, q2);
+        }
+        const int n_tot = res.n + r2.n;
+        if (n_tot > 0) {
+            const double u = rcre_rng_pcg_next_f64(ctx->rng);
+            if (u * (double)n_tot < (double)r2.n) memcpy(out_q, q2, bytes);
+        }
+        res.alpha_sum += r2.alpha_sum;
+        res.n_alpha += r2.n_alpha;
+        res.diverged |= r2.diverged;
+        res.s = r2.s && nuts_no_uturn(out_xm, out_xp, out_rm, out_rp, d);
+        res.n = n_tot;
+    }
+    return res;
+}
 
 RCRE_NODISCARD int rcre_mcmc_nuts_sample_f64(int d, const double* x0,
                                              rcre_mcmc_logpdf_t logpdf,
@@ -24273,182 +24414,134 @@ RCRE_NODISCARD int rcre_mcmc_nuts_sample_f64(int d, const double* x0,
     RCRE_RNG rng;
     rcre_rng_pcg_init(&rng, seed);
 
-    double* x  = (double*)malloc((size_t)d * sizeof(double));
-    double* r  = (double*)malloc((size_t)d * sizeof(double));
-    double* xn = (double*)malloc((size_t)d * sizeof(double));
-    double* rn = (double*)malloc((size_t)d * sizeof(double));
-    double* g  = (double*)malloc((size_t)d * sizeof(double));
-    double* xorig = (double*)malloc((size_t)d * sizeof(double));
-    /* tree storage: up to 2^max_tree - 1 nodes, each a position */
-    const int max_nodes = (1 << max_tree) - 1;
-    double* nodes = (double*)malloc((size_t)max_nodes * d * sizeof(double));
-    double* nodeA = (double*)malloc((size_t)max_nodes * sizeof(double));
-    if (!x || !r || !xn || !rn || !g || !xorig || !nodes || !nodeA) {
-        free(x); free(r); free(xn); free(rn); free(g); free(xorig);
-        free(nodes); free(nodeA);
+    const size_t bytes = (size_t)d * sizeof(double);
+    double* x  = (double*)malloc(bytes);
+    double* r  = (double*)malloc(bytes);
+    double* xm = (double*)malloc(bytes);
+    double* rm = (double*)malloc(bytes);
+    double* xp = (double*)malloc(bytes);
+    double* rp = (double*)malloc(bytes);
+    double* xn = (double*)malloc(bytes);
+    double* rn = (double*)malloc(bytes);
+    double* g  = (double*)malloc(bytes);
+    double* q_start = (double*)malloc(bytes);
+    double* p_start = (double*)malloc(bytes);
+    double* q_prop  = (double*)malloc(bytes);
+    double* dx = (double*)malloc(bytes);
+    double* dr = (double*)malloc(bytes);
+    double* depth_buf = (double*)malloc((size_t)(max_tree + 1) * 6u * bytes);
+    if (!x || !r || !xm || !rm || !xp || !rp || !xn || !rn || !g ||
+        !q_start || !p_start || !q_prop || !dx || !dr || !depth_buf) {
+        free(x); free(r); free(xm); free(rm); free(xp); free(rp);
+        free(xn); free(rn); free(g); free(q_start); free(p_start);
+        free(q_prop); free(dx); free(dr); free(depth_buf);
         return -1;
     }
-    memcpy(x, x0, (size_t)d * sizeof(double));
+    memcpy(x, x0, bytes);
     const double lp0start = logpdf(x, d, user);
     if (!isfinite(lp0start)) {
-        free(x); free(r); free(xn); free(rn); free(g); free(xorig);
-        free(nodes); free(nodeA);
+        free(x); free(r); free(xm); free(rm); free(xp); free(rp);
+        free(xn); free(rn); free(g); free(q_start); free(p_start);
+        free(q_prop); free(dx); free(dr); free(depth_buf);
         return -1; /* infeasible start */
     }
 
     double eps = (eps0 > 0.0) ? eps0 : 0.1;
     if (eps < RCRE_NUTS_EPS_MIN) eps = RCRE_NUTS_EPS_MIN;
     if (eps > RCRE_NUTS_EPS_MAX) eps = RCRE_NUTS_EPS_MAX;
-    /* acceptance-based dual-averaging state: Robbins-Monro
-     * root-finding on E[P(pick != root)] = target, signal = the
-     * moving average (span ~100) of the per-iteration indicator.
-     *
-     * (Measured deviation from the plan: the draft used the
-     * Stan/H-G 2014 SS4.1 Hbar form, Hbar <- Hbar - exp(-gamma t)
-     * (log m - log target). Its log m drift has NO restoring term:
-     * on easy targets (1-D Gaussian, weakly coupled rook) the tree
-     * always runs to max_tree, Hbar decays by ~112 over a 750-step
-     * warmup, and eps is driven to ~1e-5 — the chain measurably
-     * FROZE (x constant to 6 digits for thousands of iterations).
-     * The acceptance-based form has a true equilibrium at the
-     * target and cannot run away. Documented in hpc.md 10.3.) */
-    double acc_ma = 0.5;
 
-    int sample_acc = 0;   /* non-root picks in the sampling phase */
+    /* Hoffman & Gelman (2014) Algorithm 6 dual averaging state */
+    const double mu = log(10.0 * eps);
+    const double da_gamma = 0.05;
+    const double da_t0 = 10.0;
+    const double da_kappa = 0.75;
+    double log_eps_bar = log(eps);
+    double Hbar = 0.0;
+
+    int sample_acc = 0;   /* non-root moves in the sampling phase */
     int divergent_count = 0;
     int iters = n_adapt + n_samples;
 
     for (int k = 0; k < iters; ++k) {
         for (int i = 0; i < d; ++i) r[i] = pcg_normal(&rng);
-        memcpy(xorig, x, (size_t)d * sizeof(double));
         const double lp = logpdf(x, d, user);
         const double A0 = lp - 0.5 * mcmc_dot2(r, d);
-        const double H0 = -A0; /* H = 1/2||r||^2 - logp = -A */
-        const double z = log(1.0 - rcre_rng_pcg_next_f64(&rng));
-        const double target = A0 + z;
+        const double H0 = -A0;
+        const double log_u = A0 + log(1.0 - rcre_rng_pcg_next_f64(&rng));
 
-        /* grow the tree (H-G Algorithm 1 structure: at level j extend by
-         * 2^j leapfrog steps in a coin-flipped direction, from the
-         * current endpoint). Every node is a symplectic (J=1) proposal
-         * of the root, so the MH ratio for node m is exp(A_m - A0) —
-         * the tree proposal is direction-symmetric (H-G Lemma 1's
-         * bookkeeping collapses to identity under exact slice sampling
-         * over the node set). */
-        int nnodes = 0;
+        memcpy(xm, x, bytes);
+        memcpy(rm, r, bytes);
+        memcpy(xp, x, bytes);
+        memcpy(rp, r, bytes);
+
+        RCRE_NutsCtx ctx = {
+            d, logpdf, grad, user, &rng, eps, A0, H0, log_u,
+            g, xn, rn, depth_buf
+        };
+
+        int n = 1;
+        int s = 1;
+        int j = 0;
+        int moved = 0;
         int diverged = 0;
-        int stop = 0;
-        double Amin = A0, Amax = A0;
-        for (int j = 0; j < max_tree && !stop; ++j) {
-            const int nnew = 1 << j;
-            const int dir = (rcre_rng_pcg_next_f64(&rng) < 0.5) ? -1 : +1;
-            double* px = x;  /* endpoint of the current tree */
-            double* pr = r;
-            /* endpoints live in (x, r); we must keep the ORIGINAL root
-             * separate — (x, r) is reused as the moving endpoint */
-            for (int nn = 0; nn < nnew && !diverged; ++nn) {
-                mcmc_leapfrog_one(px, pr, eps, dir, grad, user, d, g,
-                                  xn, rn);
-                const double lpn = logpdf(xn, d, user);
-                const double An = lpn - 0.5 * mcmc_dot2(rn, d);
-                if (!isfinite(An) ||
-                    fabs(-An - H0) > RCRE_NUTS_DIVERGENCE_TOL) {
-                    diverged = 1;
-                    break;
+        double alpha_sum = 0.0;
+        int n_alpha = 0;
+
+        while (s == 1 && j < max_tree) {
+            const int v = (rcre_rng_pcg_next_f64(&rng) < 0.5) ? -1 : +1;
+            RCRE_NutsTreeRes tr;
+            if (v == -1) {
+                memcpy(q_start, xm, bytes);
+                memcpy(p_start, rm, bytes);
+                tr = nuts_build_tree(&ctx, 0, q_start, p_start, -1, j,
+                                     xm, rm, dx, dr, q_prop);
+            } else {
+                memcpy(q_start, xp, bytes);
+                memcpy(p_start, rp, bytes);
+                tr = nuts_build_tree(&ctx, 0, q_start, p_start, +1, j,
+                                     dx, dr, xp, rp, q_prop);
+            }
+            if (tr.s == 1 && n > 0) {
+                const double acc_prob = (tr.n < n)
+                                            ? (double)tr.n / (double)n
+                                            : 1.0;
+                if (rcre_rng_pcg_next_f64(&rng) < acc_prob) {
+                    memcpy(x, q_prop, bytes);
+                    moved = 1;
                 }
-                /* store the node */
-                memcpy(&nodes[(size_t)nnodes * d], xn,
-                       (size_t)d * sizeof(double));
-                nodeA[nnodes] = An;
-                ++nnodes;
-                if (An < Amin) Amin = An;
-                if (An > Amax) Amax = An;
-                px = xn;
-                pr = rn;
             }
-            if (diverged) {
-                stop = 1;
-                break;
-            }
-            /* H-G stopping criterion */
-            if (Amin < target || Amax < target) stop = 1;
-            /* endpoint becomes the current state for the next level */
-            memcpy(x, xn, (size_t)d * sizeof(double));
-            memcpy(r, rn, (size_t)d * sizeof(double));
+            n += tr.n;
+            diverged |= tr.diverged;
+            alpha_sum += tr.alpha_sum;
+            n_alpha += tr.n_alpha;
+            s = tr.s && nuts_no_uturn(xm, xp, rm, rp, d);
+            ++j;
         }
         if (diverged) ++divergent_count;
 
-        /* EXACT slice update over the tree (Neal 2011 slice HMC with a
-         * discrete trajectory set): the candidate set is
-         *     {root} union { m : A_m >= A0 + z }
-         * in that fixed order (root first, then nodes 0..n-1), and we
-         * pick UNIFORMLY from the candidates under the slice. The root
-         * is always under the slice (z <= 0), so the set is nonempty.
-         * (Measured bug: the first draft sampled all nodes with weights
-         * exp(A_m) — that is a generic MH kernel, NOT slice sampling:
-         * nodes below the slice must be excluded, not merely
-         * down-weighted. The chain ran but its banana moments were
-         * badly biased, E[y] = +1.04 vs 0.) */
-        int n_under = 1; /* the root, always under the slice */
-        for (int m = 0; m < nnodes; ++m)
-            if (nodeA[m] >= target) ++n_under;
-        const double usel = rcre_rng_pcg_next_f64(&rng);
-        const int sel = (int)(usel * (double)n_under); /* in [0, n_under) */
-        int pick = -1;
-        if (sel == 0) {
-            pick = -1; /* root is the first candidate */
-        } else {
-            int rank = 1; /* root already counted */
-            for (int m = 0; m < nnodes && pick < 0; ++m) {
-                if (nodeA[m] < target) continue;
-                if (rank == sel) {
-                    pick = m;
-                    break;
-                }
-                ++rank;
-            }
-        }
-        if (pick >= 0) {
-            memcpy(x, &nodes[(size_t)pick * d], (size_t)d * sizeof(double));
-        } else {
-            /* root picked: restore the iteration's root (x currently
-             * holds the tree endpoint from the growth loop) */
-            memcpy(x, xorig, (size_t)d * sizeof(double));
-        }
-        /* next iteration starts from the picked position with fresh
-         * momentum (r is resampled at the top of the loop) */
-
         if (k >= n_adapt) {
             const int di = k - n_adapt;
-            memcpy(&out[(size_t)di * d], x, (size_t)d * sizeof(double));
-            if (pick >= 0) ++sample_acc;
-        }
-
-        /* dual-averaging update during ADAPTATION ONLY (m = number of
-         * leapfrog steps taken; Stan's form of H-G SS4.1) */
-        if (k < n_adapt) {
-            /* divergence guard: any divergence halves eps (floor at
-             * EPS_MIN) — the standard slice-NUTS tuning lever; the
-             * acceptance signal alone does not see unstable
-             * trajectories. */
-            if (diverged) {
-                eps *= 0.5;
-                if (eps < RCRE_NUTS_EPS_MIN) eps = RCRE_NUTS_EPS_MIN;
-            }
-            const double acc_ind = (pick >= 0) ? 1.0 : 0.0;
-            const double w = 2.0 / (100.0 + 1.0); /* EMMA, span ~100 */
-            acc_ma += w * (acc_ind - acc_ma);
-            /* Robbins-Monro: step 1/sqrt(k) — sum of steps diverges
-             * (reaches the root), sum of squares converges (settles).
-             * accept > target  ->  eps was too small  ->  increase
-             * accept < target  ->  eps was too large  ->  decrease */
-            const double step =
-                RCRE_NUTS_DA_ALPHA *
-                (acc_ma - RCRE_NUTS_TARGET_ACCEPT) /
-                sqrt((double)(k + 1));
-            double log_eps = log(eps) + step;
-            if (log_eps < -6.9) log_eps = -6.9;   /* ~ 1e-3 */
-            if (log_eps > 1.6) log_eps = 1.6;     /* ~ 5.0  */
+            memcpy(&out[(size_t)di * (size_t)d], x, bytes);
+            if (moved) ++sample_acc;
+        } else {
+            const double m = (double)(k + 1);
+            const double alpha_stat = (n_alpha > 0)
+                                          ? (alpha_sum / (double)n_alpha)
+                                          : 0.0;
+            const double w = 1.0 / (m + da_t0);
+            Hbar = (1.0 - w) * Hbar + w * (RCRE_NUTS_TARGET_ACCEPT - alpha_stat);
+            double log_eps = mu - (sqrt(m) / da_gamma) * Hbar;
+            if (log_eps < log(RCRE_NUTS_EPS_MIN)) log_eps = log(RCRE_NUTS_EPS_MIN);
+            if (log_eps > log(RCRE_NUTS_EPS_MAX)) log_eps = log(RCRE_NUTS_EPS_MAX);
             eps = exp(log_eps);
+            const double eta = pow(m, -da_kappa);
+            log_eps_bar = eta * log_eps + (1.0 - eta) * log_eps_bar;
+            if (k + 1 == n_adapt) {
+                double le = log_eps_bar;
+                if (le < log(RCRE_NUTS_EPS_MIN)) le = log(RCRE_NUTS_EPS_MIN);
+                if (le > log(RCRE_NUTS_EPS_MAX)) le = log(RCRE_NUTS_EPS_MAX);
+                eps = exp(le);
+            }
         }
     }
 
@@ -24461,8 +24554,9 @@ RCRE_NODISCARD int rcre_mcmc_nuts_sample_f64(int d, const double* x0,
         *out_accept = (n_samples > 0)
                           ? (double)sample_acc / (double)n_samples
                           : 0.0;
-    free(x); free(r); free(xn); free(rn); free(g); free(xorig);
-    free(nodes); free(nodeA);
+    free(x); free(r); free(xm); free(rm); free(xp); free(rp);
+    free(xn); free(rn); free(g); free(q_start); free(p_start);
+    free(q_prop); free(dx); free(dr); free(depth_buf);
     return 0;
 }
 

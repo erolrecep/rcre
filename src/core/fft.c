@@ -111,18 +111,40 @@ static void fft_rec(double* re, double* im, size_t n, int invert) {
         }
     }
 
-    /* 2. X_k = sum_d W_n^{d k} F_d(k mod q) */
-    for (size_t k = 0; k < n; ++k) {
-        double sr = 0.0, si = 0.0;
-        const size_t m = k % q;
-        for (size_t d = 0; d < p; ++d) {
+    /* 2. Recombine residue DFTs: X_k = sum_d W_n^{d k} F_d(k mod q) */
+    if (p == 2) {
+        for (size_t m = 0; m < q; ++m) {
             double wr, wi;
-            fft_w(&wr, &wi, d * k, n, invert);
-            sr += wr * f_re[d * q + m] - wi * f_im[d * q + m];
-            si += wr * f_im[d * q + m] + wi * f_re[d * q + m];
+            fft_w(&wr, &wi, m, n, invert);
+            const double f0r = f_re[m],     f0i = f_im[m];
+            const double f1r = f_re[q + m], f1i = f_im[q + m];
+            const double tr = wr * f1r - wi * f1i;
+            const double ti = wr * f1i + wi * f1r;
+            re[m]     = f0r + tr;
+            im[m]     = f0i + ti;
+            re[m + q] = f0r - tr;
+            im[m + q] = f0i - ti;
         }
-        re[k] = sr;
-        im[k] = si;
+    } else {
+        for (size_t k = 0; k < n; ++k) {
+            const size_t m = k % q;
+            double sr = f_re[m], si = f_im[m];
+            double w1r, w1i;
+            fft_w(&w1r, &w1i, k, n, invert);
+            double wr = w1r, wi = w1i;
+            for (size_t d = 1; d < p; ++d) {
+                const double fr = f_re[d * q + m], fi = f_im[d * q + m];
+                sr += wr * fr - wi * fi;
+                si += wr * fi + wi * fr;
+                if (d + 1 < p) {
+                    const double nwr = wr * w1r - wi * w1i;
+                    const double nwi = wr * w1i + wi * w1r;
+                    wr = nwr; wi = nwi;
+                }
+            }
+            re[k] = sr;
+            im[k] = si;
+        }
     }
     free(f_re); free(f_im); free(buf_r); free(buf_i);
 }
@@ -139,6 +161,8 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
     double* aim = (double*)calloc(N, sizeof(double));
     double* bre = (double*)calloc(N, sizeof(double));
     double* bim = (double*)calloc(N, sizeof(double));
+    double* ch_re = (double*)malloc(n * sizeof(double));
+    double* ch_im = (double*)malloc(n * sizeof(double));
 
     /* a' side chirp c_j and b' side conjugate chirp — exact modular
      * phase (see fft_chirp). The Bluestein identity x_m = W^{m^2/2}
@@ -146,6 +170,8 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
     for (size_t j = 0; j < n; ++j) {
         double cr, ci;
         fft_chirp(&cr, &ci, j, n, invert);
+        ch_re[j] = cr;
+        ch_im[j] = ci;
         are[j] = re[j] * cr - im[j] * ci;
         aim[j] = re[j] * ci + im[j] * cr;
         /* conjugate chirp: negate the imaginary part */
@@ -172,14 +198,14 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
     fft_pow2_core(are, aim, N, !invert);
 
     /* apply the final chirp and the 1/N' convolution scale */
+    const double inv_N = 1.0 / (double)N;
     for (size_t j = 0; j < n; ++j) {
-        double cr, ci;
-        fft_chirp(&cr, &ci, j, n, invert);
-        const double yr = are[j] / (double)N, yi = aim[j] / (double)N;
+        const double cr = ch_re[j], ci = ch_im[j];
+        const double yr = are[j] * inv_N, yi = aim[j] * inv_N;
         re[j] = yr * cr - yi * ci;
         im[j] = yr * ci + yi * cr;
     }
-    free(are); free(aim); free(bre); free(bim);
+    free(are); free(aim); free(bre); free(bim); free(ch_re); free(ch_im);
 }
 
 /* ---- power-of-two fast path (H9, 2.6.0: the bar-gated table cache) ------ */
@@ -214,18 +240,29 @@ static void fft_pow2_core(double* re, double* im, size_t n, int invert) {
             im[j] = ti;
         }
     }
-    /* stages m = 2, 4, ..., n; per-stage table of m/2 twiddles
-     * W_m^t = exp(sign * 2 pi i t / m) */
+    /* Precompute n/2 twiddles once: W_n^t = exp(sign * 2 pi i t / n).
+     * Stage m uses stride step = n / m so W_m^t = W_n^{t * step}. */
+    const size_t n2 = n >> 1;
+    double* tw_re = (double*)malloc(n2 * sizeof(double));
+    double* tw_im = (double*)malloc(n2 * sizeof(double));
+    if (!tw_re || !tw_im) { free(tw_re); free(tw_im); return; }
     const double sgn = invert ? 1.0 : -1.0;
+    const double ang_base = sgn * 2.0 * M_PI / (double)n;
+    for (size_t t = 0; t < n2; ++t) {
+        const double ang = ang_base * (double)t;
+        tw_re[t] = cos(ang);
+        tw_im[t] = sin(ang);
+    }
     for (size_t m = 2; m <= n; m <<= 1) {
         const size_t half = m >> 1;
-        const double ang_step = sgn * 2.0 * M_PI / (double)m;
+        const size_t step = n / m;
         for (size_t k2 = 0; k2 < n; k2 += m) {
             for (size_t t = 0; t < half; ++t) {
-                const double wr = cos(ang_step * (double)t);
-                const double wi = sin(ang_step * (double)t);
-                const size_t a = (size_t)(k2 + t);
-                const size_t b = (size_t)(k2 + t + half);
+                const size_t tw_idx = t * step;
+                const double wr = tw_re[tw_idx];
+                const double wi = tw_im[tw_idx];
+                const size_t a = k2 + t;
+                const size_t b = a + half;
                 const double br = re[b], bi = im[b];
                 const double xr = wr * br - wi * bi;
                 const double xi = wr * bi + wi * br;
@@ -236,6 +273,8 @@ static void fft_pow2_core(double* re, double* im, size_t n, int invert) {
             }
         }
     }
+    free(tw_re);
+    free(tw_im);
 }
 
 RCRE_NODISCARD int rcre_fft_pow2_f64(double* re, double* im, size_t n,

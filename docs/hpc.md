@@ -1650,8 +1650,9 @@ The `benchmarks` job in `.github/workflows/ci.yml` executes this gate on both
   (`rcre-c23` env, `sysroot_linux-aarch64=2.17`), Ubuntu 18.04.6 LTS,
   OpenMPI 4.1.4, CUDA 10.2 (`sm_53` Tegra X1: **`test_gpu` 11/11 PASS /
   961 assertions** after adding the `cudaFuncGetAttributes` `16×16×16`
-  fallback in `src/extras/gpu_kernels.cu`; see `docs/benchmarks_sota.md`
-  §6.2 for the full 6-node × 59-suite = 354 test matrix).
+  fallback in `src/extras/gpu_kernels.cu`; all **6 edge cluster nodes**
+  now pass **59/59 = 354/354** generic `make test` suites — see
+  `docs/benchmarks_sota.md` §6.2 for root-cause fixes & timings).
   Building with GCC 13.4.0 also fixed `target("+dotprod"/"+i8mm"/"+bf16")`
   prefixes in `src/hal/kernels_neon.c`.
 - **Open validation gaps:** bare-metal x86-64 AVX-512 and Raspberry Pi 5

@@ -18,22 +18,35 @@
 
 #include "test_framework.h"
 
-/* Direct DFT oracle, F64. */
+/* Direct DFT oracle, F64 (precomputed 1-D twiddle tables: same O(n^2) sum,
+ * n trig calls instead of n^2). */
 static void dft_direct(const double* in_re, const double* in_im,
                        double* out_re, double* out_im, size_t n, int invert) {
     const double sign = invert ? 1.0 : -1.0;
+    double* tw_c = (double*)malloc(n * sizeof(double));
+    double* tw_s = (double*)malloc(n * sizeof(double));
+    if (!tw_c || !tw_s) { free(tw_c); free(tw_s); return; }
+    for (size_t m = 0; m < n; ++m) {
+        const double ang = sign * 2.0 * M_PI * (double)m / (double)n;
+        tw_c[m] = cos(ang);
+        tw_s[m] = sin(ang);
+    }
     for (size_t k = 0; k < n; ++k) {
         double sr = 0.0, si = 0.0;
+        size_t idx = 0;
         for (size_t j = 0; j < n; ++j) {
-            const double ang = sign * 2.0 * M_PI * (double)j * (double)k / (double)n;
-            const double c = cos(ang), s = sin(ang);
+            const double c = tw_c[idx], s = tw_s[idx];
             sr += in_re[j] * c - in_im[j] * s;
             si += in_re[j] * s + in_im[j] * c;
+            idx += k;
+            if (idx >= n) idx -= n;
         }
         out_re[k] = sr;
         out_im[k] = si;
         if (invert) { out_re[k] /= (double)n; out_im[k] /= (double)n; }
     }
+    free(tw_c);
+    free(tw_s);
 }
 
 static double rel_err(const double* a, const double* b, size_t n) {

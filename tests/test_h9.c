@@ -407,10 +407,9 @@ static void test_poisson3d_256(void) {
     printf("test_poisson3d_256:\n");
     const size_t nx = 256, ny = 256, nz = 256;
     const size_t n3 = nx * ny * nz;
+    /* Run blur3 before allocating u_ser/u_par and free u_ser before
+     * allocating a so peak RAM stays ~384 MB instead of ~768 MB. */
     double* b = (double*)malloc(n3 * sizeof(double));
-    double* u_ser = (double*)malloc(n3 * sizeof(double));
-    double* u_par = (double*)malloc(n3 * sizeof(double));
-    double* a = (double*)malloc(n3 * sizeof(double));
     uint64_t st = 0x51A;
     for (size_t i = 0; i < n3; ++i) b[i] = lcg01(&st) * 2.0 - 1.0;
     blur3(b, nx, ny, nz);
@@ -418,14 +417,24 @@ static void test_poisson3d_256(void) {
     for (size_t i = 0; i < n3; ++i)
         if (fabs(b[i]) > bmax) bmax = fabs(b[i]);
 
+    double* u_ser = (double*)malloc(n3 * sizeof(double));
     int rc1 = rcre_pde_poisson3d_fft_f64(nx, ny, nz, b, u_ser, NULL);
     CHECK(rc1 == 0, "256^3 serial rc");
+    double* u_par = (double*)malloc(n3 * sizeof(double));
     RCRE_ThreadPool* pool = rcre_threadpool_create(18);
     int rc2 = rcre_pde_poisson3d_fft_f64(nx, ny, nz, b, u_par, pool);
     rcre_threadpool_destroy(pool);
     CHECK(rc2 == 0, "256^3 pool rc");
     CHECK(memcmp(u_ser, u_par, n3 * sizeof(double)) == 0,
           "256^3 bit-identical serial vs pool-18 (the game-plan run)");
+
+    /* error inputs */
+    CHECK(rcre_pde_poisson3d_fft_f64(1, 4, 4, b, u_ser, NULL) == -1, "nx<2");
+    CHECK(rcre_pde_poisson3d_fft_f64(4, 4, 4, NULL, u_ser, NULL) == -1,
+          "null b");
+    free(u_ser);
+
+    double* a = (double*)malloc(n3 * sizeof(double));
     CHECK(rcre_pde_stencil7_f64(nx, ny, nz, u_par, a, NULL) == 0, "stencil7 rc");
     double rmax = 0.0;
     for (size_t i = 0; i < n3; ++i) {
@@ -435,14 +444,8 @@ static void test_poisson3d_256(void) {
     const double relres = rmax / bmax;
     printf("  [poisson3d 256^3] residual = %.3e (bar 1e-13)\n", relres);
     CHECK(relres <= 1e-13, "256^3 residual <= 1e-13");
-
-    /* error inputs */
-    CHECK(rcre_pde_poisson3d_fft_f64(1, 4, 4, b, u_ser, NULL) == -1, "nx<2");
-    CHECK(rcre_pde_poisson3d_fft_f64(4, 4, 4, NULL, u_ser, NULL) == -1,
-          "null b");
     CHECK(rcre_pde_stencil7_f64(4, 4, 4, NULL, a, NULL) == -1, "null u7");
     free(b);
-    free(u_ser);
     free(u_par);
     free(a);
 }

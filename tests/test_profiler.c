@@ -138,6 +138,17 @@ static void test_os_probes(void) {
 
     uint64_t u, s;
     rcre_prof_cpu_time_ns(&u, &s);
+    if (u + s == 0) {
+        /* Coarse OS tick granularity (e.g. ~4 ms jiffies on 4.9-tegra):
+         * burn CPU in bounded chunks until getrusage advances or 50 ms elapses. */
+        const uint64_t t0 = rcre_prof_now_ns();
+        volatile double spin = 0.0;
+        while (u + s == 0 && (rcre_prof_now_ns() - t0) < 50000000ULL) {
+            for (int i = 0; i < 50000; ++i) spin += (double)i * 1.000001;
+            rcre_prof_cpu_time_ns(&u, &s);
+        }
+        (void)spin;
+    }
     ASSERT_TRUE(u + s > 0);                    /* CPU time measurable */
 
     uint64_t io_r = 99, io_w = 99;

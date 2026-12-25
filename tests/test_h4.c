@@ -54,47 +54,49 @@ static double h4_rand(uint64_t* st) {
     return (double)((z >> 11) & ((1ull << 53) - 1)) * 0x1.0p-53 * 2.0 - 1.0;
 }
 
-/* ---- dense reference solve (Gaussian elimination, partial pivoting) ------- */
-/* (full builder, used by the tests) */
+/* ---- banded Cholesky reference solve (exact L L^T = A, half-bw = n) ------ */
+/* Lower-band storage: L[i*(bw+1) + d] holds L_{i, i-d} for 0 <= d <= bw.
+ * At n = 128 (m = 16384), storage is 16.9 MB instead of 2.15 GB dense. */
 static double* h4_solve_poisson(size_t n, const double* f) {
     const size_t m = n * n;
-    double* M = (double*)malloc(m * (m + 1) * sizeof(double));
-    if (!M) return NULL;
-    for (size_t j = 0; j < n; ++j)
-        for (size_t i = 0; i < n; ++i) {
-            const size_t c = j * n + i;
-            for (size_t q = 0; q <= m; ++q) M[c * (m + 1) + q] = 0.0;
-            M[c * (m + 1) + c] = 4.0;
-            M[c * (m + 1) + m] = f[c];
-            if (i > 0) M[c * (m + 1) + c - 1] = -1.0;
-            if (i + 1 < n) M[c * (m + 1) + c + 1] = -1.0;
-            if (j > 0) M[c * (m + 1) + c - n] = -1.0;
-            if (j + 1 < n) M[c * (m + 1) + c + n] = -1.0;
-        }
-    for (size_t c = 0; c < m; ++c) {
-        size_t p = c;
-        for (size_t r = c + 1; r < m; ++r)
-            if (fabs(M[r * (m + 1) + c]) > fabs(M[p * (m + 1) + c])) p = r;
-        if (p != c)
-            for (size_t q = c; q <= m; ++q) {
-                const double t = M[c * (m + 1) + q];
-                M[c * (m + 1) + q] = M[p * (m + 1) + q];
-                M[p * (m + 1) + q] = t;
+    const size_t bw = n;
+    const size_t stride = bw + 1;
+    double* L = (double*)calloc(m * stride, sizeof(double));
+    if (!L) return NULL;
+    for (size_t i = 0; i < m; ++i) {
+        const size_t jmin = (i > bw) ? (i - bw) : 0;
+        for (size_t j = jmin; j <= i; ++j) {
+            double s = 0.0;
+            if (j == i) s = 4.0;
+            else if (j + 1 == i && (i % n) != 0) s = -1.0;
+            else if (j + n == i) s = -1.0;
+            for (size_t k = jmin; k < j; ++k)
+                s -= L[i * stride + (i - k)] * L[j * stride + (j - k)];
+            if (j == i) {
+                if (s <= 0.0) { free(L); return NULL; }
+                L[i * stride] = sqrt(s);
+            } else {
+                L[i * stride + (i - j)] = s / L[j * stride];
             }
-        for (size_t r = c + 1; r < m; ++r) {
-            const double g = M[r * (m + 1) + c] / M[c * (m + 1) + c];
-            if (g == 0.0) continue;
-            for (size_t q = c; q <= m; ++q) M[r * (m + 1) + q] -= g * M[c * (m + 1) + q];
         }
     }
     double* x = (double*)malloc(m * sizeof(double));
-    if (!x) { free(M); return NULL; }
-    for (size_t i = m; i-- > 0;) {
-        double s = M[i * (m + 1) + m];
-        for (size_t j = i + 1; j < m; ++j) s -= M[i * (m + 1) + j] * x[j];
-        x[i] = s / M[i * (m + 1) + i];
+    if (!x) { free(L); return NULL; }
+    for (size_t i = 0; i < m; ++i) {
+        double s = f[i];
+        const size_t kmin = (i > bw) ? (i - bw) : 0;
+        for (size_t k = kmin; k < i; ++k)
+            s -= L[i * stride + (i - k)] * x[k];
+        x[i] = s / L[i * stride];
     }
-    free(M);
+    for (size_t i = m; i-- > 0;) {
+        double s = x[i];
+        const size_t kmax = (i + bw < m) ? (i + bw) : (m - 1);
+        for (size_t k = i + 1; k <= kmax; ++k)
+            s -= L[k * stride + (k - i)] * x[k];
+        x[i] = s / L[i * stride];
+    }
+    free(L);
     return x;
 }
 
@@ -356,11 +358,12 @@ static void test_pcg_ilu0_poisson(void) {
         int it = rcre_krylov_pcg_f64(&A, f, x, 1e-8, 4 * n, RCRE_PC_ILU0, &fac, 0,
                                      NULL, NULL);
         double* xs = h4_solve_poisson(n, f);
+        ASSERT_TRUE(xs != NULL);
         ASSERT_TRUE(it > 0);
         ASSERT_TRUE(it <= (int)(2 * n)); /* O(n) bar: measured ~n iterations */
-        ASSERT_TRUE(h4_rel_err(x, xs, nn) <= 1e-5);
+        ASSERT_TRUE(xs && h4_rel_err(x, xs, nn) <= 1e-5);
         printf("    Poisson %zux%zu: iters=%d rel_err=%.2e\n", n, n, it,
-               h4_rel_err(x, xs, nn));
+               xs ? h4_rel_err(x, xs, nn) : -1.0);
         /* GMRES(32) with the same ILU(0) preconditioner: validates the
          * preconditioned nonsymmetric path (M != I) and is the robust
          * nonsymmetric convergence gate (measured ~100 matvecs at 64^2). */
@@ -368,9 +371,9 @@ static void test_pcg_ilu0_poisson(void) {
         int itg = rcre_krylov_gmres_f64(&A, f, x, 1e-8, 4 * n, 32,
                                         RCRE_PC_ILU0, &fac, NULL, NULL);
         ASSERT_TRUE(itg > 0);
-        ASSERT_TRUE(h4_rel_err(x, xs, nn) <= 1e-5);
+        ASSERT_TRUE(xs && h4_rel_err(x, xs, nn) <= 1e-5);
         printf("    GMRES(32)+ILU0 %zux%zu: matvecs=%d rel_err=%.2e\n", n, n, itg,
-               h4_rel_err(x, xs, nn));
+               xs ? h4_rel_err(x, xs, nn) : -1.0);
         free(f); free(x); free(xs);
         free(fac.row_ptr); free(fac.col_idx); free(fac.values);
         h4_free_csr(&A);
@@ -465,6 +468,8 @@ static void test_mg_random_rhs(void) {
         uint64_t st = 0x123456789ull * (n + 1);
         for (size_t i = 0; i < nn; ++i) f[i] = h4_rand(&st);
         double* xs = h4_solve_poisson(n, f);
+        ASSERT_TRUE(xs != NULL);
+        if (!xs) { free(f); continue; }
         double nrm = 0.0;
         for (size_t i = 0; i < nn; ++i) nrm += xs[i] * xs[i];
         nrm = sqrt(nrm);
@@ -504,6 +509,8 @@ static void test_mg_f32(void) {
         f[i] = (float)fd[i];
     }
     double* xs = h4_solve_poisson(n, fd);
+    ASSERT_TRUE(xs != NULL);
+    if (!xs) { free(fd); free(f); return; }
     double nrm = 0.0;
     for (size_t i = 0; i < nn; ++i) nrm += xs[i] * xs[i];
     nrm = sqrt(nrm);

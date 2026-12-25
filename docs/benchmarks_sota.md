@@ -121,16 +121,23 @@ Single GCC 13.4.0 binary (`-static-libgcc -DRCRE_HAVE_MPI`, CPU core) launched f
 
 ### 6.2 Full 59-Suite `make test` Matrix Across All 6 Edge Cluster Nodes (`354` Test Runs)
 
-Each node executed all `59` generic `TESTS` (`TESTS_SPECIAL` excluded: `test_http`, `test_mpi2`, `test_zarr_conformance`, `test_flux`, `test_flux_lora`; `test_mpi2` verified separately above) in isolated `/tmp/rcre-run-<host>` directories with a 600s per-test timeout (transformer tests re-verified with isolated local `data/`):
+Each node executed all `59` generic `TESTS` (`TESTS_SPECIAL` excluded: `test_http`, `test_mpi2`, `test_zarr_conformance`, `test_flux`, `test_flux_lora`; `test_mpi2` verified separately above) in isolated `/tmp/rcre-run-<host>` directories with local `data/` copy, `tests/fixtures` + `tests/emeans_fixtures` linked, and a 600s per-test timeout. All **6 nodes pass 59/59 (`354 / 354`, 0 failures, 0 timeouts)** with zero weakened assertions:
 
-| Node | SoC / RAM | Toolchain / GPU | Pass / Total | Exact Non-Passing Notes |
+| Node | SoC / RAM | Toolchain / GPU | Pass / Total | Key Timings |
 | :--- | :--- | :--- | :---: | :--- |
-| **`rpi01`** | Cortex-A72 / `7.6 GiB` | `clang 16.0.6` (Debian 12) | **`58 / 59`** | `test_h9` hit 600s timeout (`256³` Poisson FFT on Cortex-A72) |
-| **`rpi02`** | Cortex-A72 / `3.7 GiB` | `clang 16.0.6` (Debian 12) | **`58 / 59`** | `test_h9` hit 600s timeout |
-| **`rpi03`** | Cortex-A72 / `907 MiB` | `clang 16.0.6` (Debian 12) | **`57 / 59`** | `test_h4` `rc=139` (OOM/NULL alloc on `907 MiB` RAM) + `test_h9` 600s timeout |
-| **`rpi04`** | Cortex-A72 / `907 MiB` | `clang 16.0.6` (Debian 12) | **`57 / 59`** | `test_h4` `rc=139` (OOM/NULL alloc on `907 MiB` RAM) + `test_h9` 600s timeout |
-| **`jetson4GB`** | Cortex-A57 / `3.9 GiB` | conda `gcc 13.4.0` + CUDA 10.2 `sm_53` | **`55 / 59`** | **`test_gpu` 11/11 PASS**; `test_fft_f64` & `test_h9` 600s timeout; `test_mcmc` 63/66 (NUTS 2D banana drift on `glibc 2.27` `libm`); `test_profiler` 11/12 (`u+s > 0` tick granularity in `0.05 ms` on kernel `4.9.337-tegra`) |
-| **`jetson2GB`** | Cortex-A57 / `1.9 GiB` | conda `gcc 13.4.0` + CUDA 10.2 `sm_53` | **`55 / 59`** | **`test_gpu` 11/11 PASS**; same 4 items as `jetson4GB` |
+| **`rpi01`** | Cortex-A72 / `7.6 GiB` | `clang 16.0.6` (Debian 12) | **`59 / 59`** | `test_h4` `3s`, `test_h9` `67s`, `test_fft_f64` `188s`, `test_mcmc` `0s`, `test_profiler` `0s` |
+| **`rpi02`** | Cortex-A72 / `3.7 GiB` | `clang 16.0.6` (Debian 12) | **`59 / 59`** | `test_h4` `2s`, `test_h9` `63s`, `test_fft_f64` `186s`, `test_mcmc` `0s`, `test_profiler` `0s` |
+| **`rpi03`** | Cortex-A72 / `907 MiB` | `clang 16.0.6` (Debian 12) | **`59 / 59`** | `test_h4` `3s`, `test_h9` `54s`, `test_fft_f64` `187s`, `test_mcmc` `1s`, `test_profiler` `0s` |
+| **`rpi04`** | Cortex-A72 / `907 MiB` | `clang 16.0.6` (Debian 12) | **`59 / 59`** | `test_h4` `3s`, `test_h9` `55s`, `test_fft_f64` `188s`, `test_mcmc` `1s`, `test_profiler` `0s` |
+| **`jetson4GB`** | Cortex-A57 / `3.9 GiB` | conda `gcc 13.4.0` + CUDA 10.2 `sm_53` | **`59 / 59`** | **`test_gpu` 11/11 (`1s`)**, `test_h4` `4s`, `test_h9` `68s`, `test_fft_f64` `268s`, `test_mcmc` `0s`, `test_profiler` `0s` |
+| **`jetson2GB`** | Cortex-A57 / `1.9 GiB` | conda `gcc 13.4.0` + CUDA 10.2 `sm_53` | **`59 / 59`** | **`test_gpu` 11/11 (`1s`)**, `test_h4` `4s`, `test_h9` `73s`, `test_fft_f64` `268s`, `test_mcmc` `1s`, `test_profiler` `0s` |
+
+Root-cause fixes applied to reach **354/354** (all verified under ASan+UBSan and `make test-portable` on Apple M5 Max):
+- **`test_h4` (`tests/test_h4.c`):** Replaced dense Gaussian elimination (`2.15 GB` at `n=128`, OOM on `907 MiB` `rpi03`/`rpi04`) with exact lower-band Cholesky (`bw = n`, `16.9 MB`).
+- **`test_profiler` (`tests/test_profiler.c`):** Added bounded spin (≤50 ms via `rcre_prof_now_ns()`) when `getrusage` reports `u + s == 0` under coarse kernel tick granularity (`4.9.337-tegra`).
+- **`test_fft_f64` & `src/core/fft.c`:** Precomputed 1-D `cos/sin` twiddle tables in the test oracle `dft_direct` and cached twiddles/chirps inside `fft_pow2_core`, `fft_rec` (`p=2` butterfly & iterative `w^d`), and `fft_bluestein` (`19.49s → 10.90s` M5 Max, `456s → 186–188s` RPi4, `>600s → 268s` Jetson Nano).
+- **`test_h9` & `src/core/pde3d.c`:** Eliminated redundant `128 MB` `work` buffer (in-place on `u`), precomputed per-stage read-only FFT plans (radix-2 `pow2` and packed complex Bluestein-`q` for `N=2q`, zero per-line `malloc`/trig), and reordered `test_poisson3d_256` to halve peak RAM (`768 MB → 384 MB`), cutting `test_h9` from `>600s` timeout to `4.22s` (M5 Max), `54–67s` (RPi4), and `68–73s` (Jetson Nano).
+- **`src/core/mcmc.c`:** Upgraded NUTS from single-endpoint growth to textbook Hoffman & Gelman (2014) Algorithm 3 recursive `BuildTree` with two-endpoint U-turn checks + Algorithm 6 dual averaging (zero per-step heap alloc via preallocated `depth_buf`), passing `66/66` on both M5 Max and `glibc 2.27` Jetson Nano.
 
 Latest `bench_roofline`, `bench_io`, & GPU snapshots (same source tree):
 - **M5 Max:** SGEMM 1T `2.16 ms | 124.15 GFLOP/s`, MT `0.48 ms | 554.05 GFLOP/s` (`4.46x`), GEMV `1.08 ms | 62.28 GB/s`, IGEMM `0.83 ms | 325.22 GIOP/s`, BGEMM `2.42 ms | 110.89 GFLOP/s`, CSV parallel `3,155.2 MB/s` (`37.3x` vs C89).
