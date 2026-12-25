@@ -7655,7 +7655,7 @@ void rcre_neon_gemm_i8(size_t M, size_t N, size_t K,
 
 #if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
 #if !defined(__ARM_FEATURE_DOTPROD)
-#define RCRE_TARGET_DOTPROD __attribute__((target("dotprod")))
+#define RCRE_TARGET_DOTPROD __attribute__((target("+dotprod")))
 #else
 #define RCRE_TARGET_DOTPROD
 #endif
@@ -7806,7 +7806,7 @@ void rcre_neon_gemm_i8_sdot(size_t M, size_t N, size_t K,
 
 #if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
 #if !defined(__ARM_FEATURE_MATMUL_INT8)
-#define RCRE_TARGET_I8MM __attribute__((target("i8mm")))
+#define RCRE_TARGET_I8MM __attribute__((target("+i8mm")))
 #else
 #define RCRE_TARGET_I8MM
 #endif
@@ -8073,7 +8073,7 @@ void rcre_neon_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
 
 #if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
 #if !defined(__ARM_FEATURE_BF16)
-#define RCRE_TARGET_BF16 __attribute__((target("bf16")))
+#define RCRE_TARGET_BF16 __attribute__((target("+bf16")))
 #else
 #define RCRE_TARGET_BF16
 #endif

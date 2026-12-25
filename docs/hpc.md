@@ -1537,8 +1537,19 @@ rcre_mpi_allreduce_sum_f64   /* ordered ascending-rank fold */
   `clang 16.0.6`):** `6/6` checks bit-identical to serial with exit
   code `0` across `rpi01` local (`-np 2`), `rpi01:1,rpi02:1`, and
   `rpi03:1,rpi04:1` (using `--mca pml ob1 --mca btl tcp,self --mca
-  btl_tcp_if_include 192.168.0.0/24 --mca osc pt2pt`). Bringing up
-  real MPI uncovered and fixed four latent bugs: `Makefile`
+  btl_tcp_if_include 192.168.0.0/24 --mca osc pt2pt`). **Also verified
+  heterogeneously across all 6 edge cluster nodes (`jetson4GB` +
+  `jetson2GB` Cortex-A57 Ubuntu 18.04 + `rpi01`–`rpi04` Cortex-A72
+  Debian 12, OpenMPI 4.1.4):** compiled once with conda-forge GCC
+  13.4.0 (`-static-libgcc -DRCRE_HAVE_MPI`, zero conda runtime libs on
+  RPis), `test_mpi2` passed `6/6` on `jetson4GB` local,
+  `jetson4GB+jetson2GB`, and `jetson2GB+rpi01`; N-rank distributed
+  benchmarks (`512²`/`1024²` halo stencil, `128²` Poisson CSR SpMV,
+  non-associative ordered allreduce) passed **100% bit-identical** at
+  `np = 1, 2, 6, 8, 24`, hitting **5.80× speedup** (`9.948 → 1.715 ms`)
+  on `1024²` stencil at `np = 6` (1 rank/node; see
+  `docs/benchmarks_sota.md` §6.1). Bringing up real MPI uncovered and
+  fixed four latent bugs: `Makefile`
   `HAVE_MPI` probe typo (`\135` → `\043`) + missing `$(MPI_CFLAGS)` in
   `test-mpi2`, incomplete `struct RCRE_MpiCtx` and missing
   `atexit(MPI_Finalize)` in `src/extras/mpi_real.c`, missing own-rank
@@ -1630,42 +1641,49 @@ The `benchmarks` job in `.github/workflows/ci.yml` executes this gate on both
 - **ARM64 Edge Cluster (`benchmarks/baselines/arm64_rpi4_cortex_a72.json`):**
   `rpi01`–`rpi04` (4× Raspberry Pi 4 Model B, `4× Cortex-A72`,
   `ARM NEON 128-bit`, features `0x3`: `SCALAR | NEON`), `clang 16.0.6`,
-  Debian 12 Bookworm, OpenMPI 4.1 (`GCC 12.2.0` lacks C23 `nullptr` /
-  fixed-underlying-type enums; Jetson Nano `Ubuntu 18.04 / GCC 7.5.0`
-  rejects `-std=c2x` and C23 headers — minimum toolchain is `GCC >= 13`
-  or `Clang >= 16`).
+  Debian 12 Bookworm, OpenMPI 4.1.4 (`GCC 12.2.0` lacks C23 `nullptr` /
+  fixed-underlying-type enums; minimum toolchain is `GCC >= 13` or
+  `Clang >= 16`).
+- **ARM64 Edge Cluster — Jetson Nano (`benchmarks/baselines/arm64_jetson_nano_cortex_a57.json`):**
+  `jetson4GB` / `jetson2GB` (2× NVIDIA Jetson Nano, `4× Cortex-A57`,
+  `ARM NEON 128-bit`, features `0x3`), conda-forge `gcc 13.4.0`
+  (`rcre-c23` env, `sysroot_linux-aarch64=2.17`), Ubuntu 18.04.6 LTS,
+  OpenMPI 4.1.4, CUDA 10.2 (`sm_53` Tegra X1: `test_gpu` 9/11 PASS /
+  937 assertions; open `gemm_f32` launch-config issue on Maxwell).
+  Building with GCC 13.4.0 also fixed `target("+dotprod"/"+i8mm"/"+bf16")`
+  prefixes in `src/hal/kernels_neon.c`.
 - **Open validation gaps:** bare-metal x86-64 AVX-512 and Raspberry Pi 5
   (`rpi5ai`, ARMv8.2 Cortex-A76 — pending Tailscale SSH check) baselines
   are not yet recorded.
 
-| Benchmark | M5 Max Median / p99 (ms) | M5 Max Throughput | `dlbox` AVX2 Median / p99 (ms) | `dlbox` AVX2 Throughput | `rpi01` Cortex-A72 Median / p99 (ms) | `rpi01` Throughput | Unit |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `gemm_f32_512` (1T) | `2.457 / 3.069` | **`109.25`** | `4.711 / 5.110` | **`56.98`** | `32.045 / 32.903` | **`8.38`** | `GFLOP/s` |
-| `gemm_f32_512_nt` (`_ex`, arena) | `2.015 / 2.172` | **`133.22`** | `4.219 / 4.241` | **`63.63`** | `31.291 / 33.684` | **`8.58`** | `GFLOP/s` |
-| `gemm_f32_512_mt` (MT, perf pool) | `0.457 / 0.654` | **`587.39`** | `1.107 / 1.413` | **`242.50`** | `14.670 / 14.757` | **`18.30`** | `GFLOP/s` |
-| `gemm_f32_shortwide_mt` (`12x2048x512`) | `0.100 / 0.109` | **`251.66`** | `0.171 / 0.234` | **`147.31`** | `3.317 / 3.423` | **`7.59`** | `GFLOP/s` |
-| `gemm_f64_512` (1T) | `4.534 / 4.729` | **`59.21`** | `9.992 / 10.266` | **`26.87`** | `79.708 / 80.123` | **`3.37`** | `GFLOP/s` |
-| `gemm_i8_512` (1T) | `0.800 / 0.822` | **`335.54`** | `5.451 / 5.489` | **`49.24`** | `38.056 / 38.506` | **`7.05`** | `GIOP/s` |
-| `gemm_bf16_512` (1T) | `2.377 / 2.503` | **`112.93`** | `4.807 / 4.987` | **`55.85`** | `30.982 / 31.322` | **`8.66`** | `GFLOP/s` |
-| `gemv_f32_4096` (1T) | `1.023 / 1.139` | **`65.63`** | `4.996 / 5.042` | **`13.44`** | `21.279 / 21.394` | **`3.16`** | `GB/s` |
-| `tp_fine_grained_4096` (default pool) | `0.117 / 0.154` | **`35.01`** | `0.336 / 0.381` | **`12.19`** | `0.252 / 0.279` | **`16.26`** | `Mtasks/s` |
-| `utf8_validate_16m` (1T ASCII) | `0.152 / 0.170` | **`110.38`** | `1.297 / 1.340` | **`12.93`** | `4.009 / 4.018` | **`4.19`** | `GB/s` |
+| Benchmark | M5 Max Throughput | `dlbox` AVX2 Throughput | `rpi01` Cortex-A72 | `jetson4GB` Cortex-A57 | Unit |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `gemm_f32_512` (1T) | **`109.25`** | **`56.98`** | **`8.38`** (`32.045 ms`) | **`7.23`** (`37.109 ms`) | `GFLOP/s` |
+| `gemm_f32_512_nt` (`_ex`, arena) | **`133.22`** | **`63.63`** | **`8.58`** (`31.291 ms`) | **`7.61`** (`35.262 ms`) | `GFLOP/s` |
+| `gemm_f32_512_mt` (MT, perf pool) | **`587.39`** | **`242.50`** | **`18.30`** (`14.670 ms`) | **`16.67`** (`16.103 ms`) | `GFLOP/s` |
+| `gemm_f32_shortwide_mt` (`12x2048x512`) | **`251.66`** | **`147.31`** | **`7.59`** (`3.317 ms`) | **`6.67`** (`3.774 ms`) | `GFLOP/s` |
+| `gemm_f64_512` (1T) | **`59.21`** | **`26.87`** | **`3.37`** (`79.708 ms`) | **`2.63`** (`102.014 ms`) | `GFLOP/s` |
+| `gemm_i8_512` (1T) | **`335.54`** | **`49.24`** | **`7.05`** (`38.056 ms`) | **`6.28`** (`42.773 ms`) | `GIOP/s` |
+| `gemm_bf16_512` (1T) | **`112.93`** | **`55.85`** | **`8.66`** (`30.982 ms`) | **`7.22`** (`37.169 ms`) | `GFLOP/s` |
+| `gemv_f32_4096` (1T) | **`65.63`** | **`13.44`** | **`3.16`** (`21.279 ms`) | **`1.02`** (`65.981 ms`) | `GB/s` |
+| `tp_fine_grained_4096` (default pool) | **`35.01`** | **`12.19`** | **`16.26`** (`0.252 ms`) | **`12.92`** (`0.317 ms`) | `Mtasks/s` |
+| `utf8_validate_16m` (1T ASCII) | **`110.38`** | **`12.93`** | **`4.19`** (`4.009 ms`) | **`4.44`** (`3.775 ms`) | `GB/s` |
 
 ### 14.2 Companion Suite Comparison (`bench_hal`, `bench_linalg`, `bench_h2`, `bench_h3` CI)
 
-| Routine | Apple M5 Max (NEON, clang 21.0.0) | `dlbox` (AVX2, gcc 15.2.0) | `rpi01` Cortex-A72 (NEON, clang 16.0.6) |
-| :--- | :--- | :--- | :--- |
-| `bench_hal` SGEMM `512^3` (HAL vs scalar) | `117.73` vs `19.69 GF/s` (`5.98x`) | `56.35` vs `16.48 GF/s` (`3.42x`) | `8.32` vs `2.00 GF/s` (`4.16x`) |
-| `bench_hal` RGB→Gray 1080p (HAL vs scalar) | `7966.2` vs `8476.8 MP/s` (`0.94x`) | `2310.3` vs `1235.1 MP/s` (`1.87x`) | `935.7` vs `505.1 MP/s` (`1.85x`) |
-| `bench_linalg` F64 GEMM `512^3` (HAL vs scalar) | `55.0` vs `28.7 GF/s` (`1.91x`) | `26.1` vs `8.7 GF/s` (`3.00x`) | `3.5` vs `1.5 GF/s` (`2.38x`) |
-| `bench_h2` F64 GEMM `1024^3` (blocked) | `55.5 GF/s` | `24.2 GF/s` | `3.4 GF/s` |
-| `bench_h2` F64 GEMM `2048^3` (blocked) | `54.9 GF/s` | `19.9 GF/s` | `3.6 GF/s` |
-| `bench_h2` FFT `2^20` (mixed-radix F64) | `24.3 Ms/s` (`2429.90 MF/s`) | `6.2 Ms/s` (`615.13 MF/s`) | `1.3 Ms/s` (`126.98 MF/s`) |
-| `bench_h2` FFT `1000003` (Bluestein prime) | `3.7 Ms/s` (`363.84 MF/s`) | `0.9 Ms/s` (`91.71 MF/s`) | `0.2 Ms/s` (`18.42 MF/s`) |
-| `bench_h2` TRSM `n=8192, nrhs=8` | `1748.3 MF/s` | `1095.6 MF/s` | `202.9 MF/s` |
-| `bench_h3` `syev_values` `n=512` (unaliased) | `0.114 s` | `0.342 s` | `2.237 s` |
-| `bench_h3` `syev_values+vec` `n=512` (unaliased) | `0.700 s` | `2.691 s` | `11.612 s` |
-| `bench_io` CSV parallel (1M floats, 7.5 MB) | `3,155.2 MB/s` (`37.3x`) | `1,002.3 MB/s` (`15.6x`) | `265.6 MB/s` (`15.3x`) |
+| Routine | Apple M5 Max (NEON, clang 21.0.0) | `dlbox` (AVX2, gcc 15.2.0) | `rpi01` Cortex-A72 (clang 16.0.6) | `jetson4GB` Cortex-A57 (gcc 13.4.0) |
+| :--- | :--- | :--- | :--- | :--- |
+| `bench_hal` SGEMM `512^3` (HAL vs scalar) | `117.73` vs `19.69 GF/s` (`5.98x`) | `56.35` vs `16.48 GF/s` (`3.42x`) | `8.32` vs `2.00 GF/s` (`4.16x`) | `6.99` vs `1.37 GF/s` (`5.10x`) |
+| `bench_hal` RGB→Gray 1080p (HAL vs scalar) | `7966.2` vs `8476.8 MP/s` (`0.94x`) | `2310.3` vs `1235.1 MP/s` (`1.87x`) | `935.7` vs `505.1 MP/s` (`1.85x`) | `585.7` vs `815.0 MP/s` (`0.72x`) |
+| `bench_linalg` F64 GEMM `512^3` (HAL vs scalar) | `55.0` vs `28.7 GF/s` (`1.91x`) | `26.1` vs `8.7 GF/s` (`3.00x`) | `3.5` vs `1.5 GF/s` (`2.38x`) | `2.5` vs `0.9 GF/s` (`2.91x`) |
+| `bench_h2` F64 GEMM `1024^3` (blocked) | `55.5 GF/s` | `24.2 GF/s` | `3.4 GF/s` | `2.6 GF/s` |
+| `bench_h2` F64 GEMM `2048^3` (blocked) | `54.9 GF/s` | `19.9 GF/s` | `3.6 GF/s` | `2.0 GF/s` |
+| `bench_h2` FFT `2^20` (mixed-radix F64) | `24.3 Ms/s` (`2429.90 MF/s`) | `6.2 Ms/s` (`615.13 MF/s`) | `1.3 Ms/s` (`126.98 MF/s`) | `0.5 Ms/s` (`48.89 MF/s`) |
+| `bench_h2` FFT `1000003` (Bluestein prime) | `3.7 Ms/s` (`363.84 MF/s`) | `0.9 Ms/s` (`91.71 MF/s`) | `0.2 Ms/s` (`18.42 MF/s`) | `0.1 Ms/s` (`7.24 MF/s`) |
+| `bench_h2` TRSM `n=8192, nrhs=8` | `1748.3 MF/s` | `1095.6 MF/s` | `202.9 MF/s` | `125.6 MF/s` |
+| `bench_h3` `syev_values` `n=512` (unaliased) | `0.114 s` | `0.342 s` | `2.237 s` | `0.886 s` |
+| `bench_h3` `syev_values+vec` `n=512` (unaliased) | `0.700 s` | `2.691 s` | `11.612 s` | `5.691 s` |
+| `bench_io` CSV parallel (1M floats, 7.5 MB) | `3,155.2 MB/s` (`37.3x`) | `1,002.3 MB/s` (`15.6x`) | `265.6 MB/s` (`15.3x`) | `159.1 MB/s` (`13.4x`) |
 
 `dlbox` GCC 15.2.0 verification passed the full `make test` suite (incl.
 `test_direct` 8/8 / 666 assertions and CUDA 13.3 `test_gpu` 11/11 / 961
