@@ -97,11 +97,33 @@ int rcre_gpu_cuda_gemm_f32(const float* A, size_t lda, const float* B,
                            size_t n, size_t k, float alpha, float beta,
                            void* stream) {
     if (m == 0 || n == 0 || k == 0) return 0;
-    const int TM = 32, TN = 32, TK = 8;
-    dim3 block(TN, TM);
-    dim3 grid((unsigned)((n + TN - 1) / TN), (unsigned)((m + TM - 1) / TM));
-    gemm_kernel<float, TM, TN, TK><<<grid, block, 0, (cudaStream_t)stream>>>(
-        A, lda, B, ldb, C, ldc, m, n, k, alpha, beta);
+    /* Keep the 32x32x8 (1024 threads/block) fast path on GPUs that support it
+     * (e.g. RTX 5060 Ti sm_120); fall back to 16x16x16 (256 threads/block) on
+     * older architectures such as Maxwell sm_53 where register limits cap the
+     * 32x32 kernel below 1024 threads/block. */
+    static int use_tile16 = -1;
+    if (use_tile16 < 0) {
+        cudaFuncAttributes attr;
+        if (cudaFuncGetAttributes(&attr, gemm_kernel<float, 32, 32, 8>) == cudaSuccess &&
+            attr.maxThreadsPerBlock >= 1024) {
+            use_tile16 = 0;
+        } else {
+            use_tile16 = 1;
+        }
+    }
+    if (!use_tile16) {
+        const int TM = 32, TN = 32, TK = 8;
+        dim3 block(TN, TM);
+        dim3 grid((unsigned)((n + TN - 1) / TN), (unsigned)((m + TM - 1) / TM));
+        gemm_kernel<float, TM, TN, TK><<<grid, block, 0, (cudaStream_t)stream>>>(
+            A, lda, B, ldb, C, ldc, m, n, k, alpha, beta);
+    } else {
+        const int TM = 16, TN = 16, TK = 16;
+        dim3 block(TN, TM);
+        dim3 grid((unsigned)((n + TN - 1) / TN), (unsigned)((m + TM - 1) / TM));
+        gemm_kernel<float, TM, TN, TK><<<grid, block, 0, (cudaStream_t)stream>>>(
+            A, lda, B, ldb, C, ldc, m, n, k, alpha, beta);
+    }
     RCRE_CHECK(cudaGetLastError());
     return 0;
 }

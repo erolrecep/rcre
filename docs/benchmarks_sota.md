@@ -119,10 +119,23 @@ Single GCC 13.4.0 binary (`-static-libgcc -DRCRE_HAVE_MPI`, CPU core) launched f
 
 *(1 rank/node delivers 5.18–5.80× wall-clock speedup on 2D stencils across 6 heterogeneous Cortex-A57/A72 boards; 4 ranks/node shows expected intra-node TCP polling/barrier latency on small 2–8 MB grids.)*
 
+### 6.2 Full 59-Suite `make test` Matrix Across All 6 Edge Cluster Nodes (`354` Test Runs)
+
+Each node executed all `59` generic `TESTS` (`TESTS_SPECIAL` excluded: `test_http`, `test_mpi2`, `test_zarr_conformance`, `test_flux`, `test_flux_lora`; `test_mpi2` verified separately above) in isolated `/tmp/rcre-run-<host>` directories with a 600s per-test timeout (transformer tests re-verified with isolated local `data/`):
+
+| Node | SoC / RAM | Toolchain / GPU | Pass / Total | Exact Non-Passing Notes |
+| :--- | :--- | :--- | :---: | :--- |
+| **`rpi01`** | Cortex-A72 / `7.6 GiB` | `clang 16.0.6` (Debian 12) | **`58 / 59`** | `test_h9` hit 600s timeout (`256³` Poisson FFT on Cortex-A72) |
+| **`rpi02`** | Cortex-A72 / `3.7 GiB` | `clang 16.0.6` (Debian 12) | **`58 / 59`** | `test_h9` hit 600s timeout |
+| **`rpi03`** | Cortex-A72 / `907 MiB` | `clang 16.0.6` (Debian 12) | **`57 / 59`** | `test_h4` `rc=139` (OOM/NULL alloc on `907 MiB` RAM) + `test_h9` 600s timeout |
+| **`rpi04`** | Cortex-A72 / `907 MiB` | `clang 16.0.6` (Debian 12) | **`57 / 59`** | `test_h4` `rc=139` (OOM/NULL alloc on `907 MiB` RAM) + `test_h9` 600s timeout |
+| **`jetson4GB`** | Cortex-A57 / `3.9 GiB` | conda `gcc 13.4.0` + CUDA 10.2 `sm_53` | **`55 / 59`** | **`test_gpu` 11/11 PASS**; `test_fft_f64` & `test_h9` 600s timeout; `test_mcmc` 63/66 (NUTS 2D banana drift on `glibc 2.27` `libm`); `test_profiler` 11/12 (`u+s > 0` tick granularity in `0.05 ms` on kernel `4.9.337-tegra`) |
+| **`jetson2GB`** | Cortex-A57 / `1.9 GiB` | conda `gcc 13.4.0` + CUDA 10.2 `sm_53` | **`55 / 59`** | **`test_gpu` 11/11 PASS**; same 4 items as `jetson4GB` |
+
 Latest `bench_roofline`, `bench_io`, & GPU snapshots (same source tree):
 - **M5 Max:** SGEMM 1T `2.16 ms | 124.15 GFLOP/s`, MT `0.48 ms | 554.05 GFLOP/s` (`4.46x`), GEMV `1.08 ms | 62.28 GB/s`, IGEMM `0.83 ms | 325.22 GIOP/s`, BGEMM `2.42 ms | 110.89 GFLOP/s`, CSV parallel `3,155.2 MB/s` (`37.3x` vs C89).
 - **`dlbox` AVX2:** SGEMM 1T `4.85 ms | 55.32 GFLOP/s`, MT `0.96 ms | 280.99 GFLOP/s` (`5.08x`), GEMV `4.65 ms | 14.44 GB/s`, IGEMM `5.44 ms | 49.33 GIOP/s`, BGEMM `4.80 ms | 55.95 GFLOP/s`, CSV parallel `1,002.3 MB/s` (`15.6x` vs C89).
-  - **RTX 5060 Ti (`sm_120`, CUDA 13.3, `bench_h6`):** SpMV `256×256` `0.012 ms` (**`18.34x`**), GEMM F32 `2048²` `31.37 ms` (**`547.7 GFLOP/s`**, `14.26x`), GEMM F64 `512²` `0.752 ms` (**`357.1 GFLOP/s`**, `13.60x`), Philox fill `105.66 Gwords/s` (**`511.42x`**), batched Jacobi-PCG `256×256` `42.36 ms` vs `473.63 ms` (**`11.18x`**); `test_gpu` **11/11 PASS (961 assertions)**.
+  - **RTX 5060 Ti (`sm_120`, CUDA 13.3, `bench_h6`):** SpMV `256×256` `0.012 ms` (**`18.02x`**), GEMM F32 `2048²` `31.29 ms` (**`549.1 GFLOP/s`**, `14.18x`), GEMM F64 `512²` `0.751 ms` (**`357.5 GFLOP/s`**, `13.25x`), Philox fill `105.70 Gwords/s` (**`490.53x`**), batched Jacobi-PCG `256×256` `42.26 ms` vs `453.71 ms` (**`10.74x`**); `test_gpu` **11/11 PASS (961 assertions)**.
 - **`rpi01` Cortex-A72 (Edge Cluster):** SGEMM 1T `31.13 ms | 8.62 GFLOP/s` (`4.16x` vs scalar in `bench_hal`), MT `14.86 ms | 18.07 GFLOP/s` (`2.10x`), GEMV `21.49 ms | 3.12 GB/s`, IGEMM `37.71 ms | 7.12 GIOP/s`, BGEMM `29.50 ms | 9.10 GFLOP/s`, CSV parallel `265.6 MB/s` (`15.3x` vs C89), RGB→Gray 1080p `2.216 ms | 935.7 MP/s` (`1.85x` vs scalar).
 - **`jetson4GB` Cortex-A57 (Edge Cluster):** SGEMM 1T `37.17 ms | 7.22 GFLOP/s` (`5.10x` vs scalar in `bench_hal`), MT `16.21 ms | 16.56 GFLOP/s` (`2.29x`), GEMV `64.42 ms | 1.04 GB/s`, IGEMM `42.57 ms | 6.31 GIOP/s`, BGEMM `36.73 ms | 7.31 GFLOP/s`, CSV parallel `159.1 MB/s` (`13.4x` vs C89), `bench_h3` `syev` `n=512` `0.886 s` (val) / `5.691 s` (vec).
-  - **Tegra X1 Maxwell (`sm_53`, 3.96 GiB, CUDA 10.2):** `test_gpu` **9/11 PASS (937 assertions)** — SpMV `256×256` `1.656 ms` (`1.27x`), GEMM F64 `512²` `88.26 ms` (`1.23x`), Philox fill `1.60 Gwords/s` (**`20.50x`**), batched Jacobi-PCG `256×256` `1,275.7 ms` vs `3,084.7 ms` (**`2.42x`**). *Open bug on `sm_53`:* `rcre_gpu_gemm_f32` launch fails on Maxwell (invalid configuration / resource limit — needs `sm_53`-aware launch check in `gpu_cuda.c`/`gpu_kernels.cu`).
+  - **Tegra X1 Maxwell (`sm_53`, 3.96 GiB, CUDA 10.2):** **`test_gpu` 11/11 PASS (961 assertions)** after adding the `cudaFuncGetAttributes` `16×16×16` fallback in `src/extras/gpu_kernels.cu` (`gemm_f32` `512²` `57.23 ms / 4.7 GF/s`, `1024²` `456.96 ms / 4.7 GF/s`; `2048²` hits the 5s display-GPU watchdog timer on `sm_53`). Prior non-timeout bars: SpMV `256×256` `1.656 ms` (`1.27x`), GEMM F64 `512²` `88.26 ms` (`1.23x`), Philox fill `1.60 Gwords/s` (**`20.50x`**), batched Jacobi-PCG `256×256` `1,275.7 ms` vs `3,084.7 ms` (**`2.42x`**).
