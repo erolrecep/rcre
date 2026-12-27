@@ -1591,10 +1591,16 @@ static int rcre_io_safetensors_parse_archive(RCRE_SafeTensorsArchive* arch) {
             } else if (rcre_slice_eq_cstr(field_name, "shape")) {
                 size_t dim_count = 0;
                 if (!rcre_io_json_parse_u64_array(json, &pos, entry.shape, RCRE_MAX_DIMS, &dim_count) ||
-                    dim_count == 0 || dim_count > RCRE_MAX_DIMS) {
+                    dim_count > RCRE_MAX_DIMS) {
                     return RCRE_ERR_IO;
                 }
-                entry.ndim = (uint8_t)dim_count;
+                if (dim_count == 0) {
+                    /* 0-D scalar tensor (e.g., PyTorch BatchNorm2d.num_batches_tracked) */
+                    entry.ndim = 1;
+                    entry.shape[0] = 1;
+                } else {
+                    entry.ndim = (uint8_t)dim_count;
+                }
                 has_shape = true;
             } else if (rcre_slice_eq_cstr(field_name, "data_offsets")) {
                 size_t offs[2] = {0, 0};

@@ -153,7 +153,7 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | **Homography, RANSAC & Panorama Stitching** | 8-DOF DLT (Gauss–Jordan partial pivoting), RANSAC inlier consensus, projective bilinear warp, cylindrical projection, 2-image stitcher | `src/cv/homography.c` |
 | **Integral Images & Lucas–Kanade Optical Flow** | 2D Summed-Area Table (SAT), $\mathcal{O}(1)$ box filter, and dense/strided Lucas–Kanade velocity field | `src/cv/optical_flow.c` |
 | **Zero-Dependency Image Codecs** | PPM (P6), BMP (24-bit), PNG (built-in zlib/DEFLATE Huffman, Paeth/Sub/Up/Avg filters, CRC32/Adler-32), baseline JPEG (8×8 DCT, Huffman, YCbCr) | `src/cv/codec.c` |
-| **CNN Primitives & ONNX Subset Runner** | Conv2D, Depthwise/Pointwise Conv2D, BatchNorm2D + Conv-BN folding, ReLU6, GAP, Softmax; zero-dep ONNX Protobuf graph executor | `src/cv/nn.c`, `src/cv/onnx_subset.c` |
+| **CNN Primitives & ONNX U-Net Runtime** | Conv2D (strip-chunked `im2col` + BLIS GEMM), Depthwise/Pointwise Conv2D, BatchNorm2D + Conv-BN folding, ReLU6, GAP, Softmax; zero-dep ONNX Protobuf graph executor (`Conv`, `ConvTranspose`, `MaxPool`/`AveragePool`, `Resize`, `Concat`, `GroupNorm`, `BatchNorm`, `InstanceNorm`, `Slice`, `Pad`, `SiLU`/`LeakyReLU`/`Sigmoid`/`Tanh`, `Add`/`Sub`/`Mul`/`Div`, `Clip`, F16/I64) | `src/cv/nn.c`, `src/cv/onnx_subset.c` |
 
 ### 13. Classical Machine Learning, Preprocessing & Vector Search
 | Algorithm / Mechanism | Method & Key Details | Source |
@@ -169,8 +169,9 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | Algorithm / Mechanism | Method & Key Details | Source |
 | :--- | :--- | :--- |
 | **Scalar Reverse-Mode Autograd DAG** | `micrograd`-style scalar nodes, explicit-stack iterative topological sort (cycle-checked), Graphviz export | `src/autograd/scalar_autograd.c` |
-| **Dynamic Tensor Tape VJP Autograd** | 30+ differentiable ops (`matmul`, `conv2d`, `attention`, `mhsa`, `layernorm`, `groupnorm`, `film`, `adaln`, `patchify`/`unpatchify`, `reparameterize`, activations) + Xavier/He init | `src/autograd/tensor_autograd.c` |
-| **Losses & Deep Learning Optimizers** | MSE, BCE, Cross-Entropy, $\beta$-VAE KL; **SGD w/ Momentum**, **Decoupled AdamW**, **Lion**, factored **Adafactor**, global $L_2$ grad-norm clipping | `src/nn/loss.c`, `src/nn/optim.c` |
+| **Dynamic Tensor Tape VJP Autograd** | 35+ differentiable ops (`matmul`, strip-chunked `im2col`/`col2im` BLIS-GEMM `conv2d` & `conv_transpose2d`, `maxpool2d`, `upsample2d_bilinear`, `center_crop_4d`, `pad_4d`, `attention`, `mhsa`, `layernorm`, `groupnorm`, `film`, `adaln`, `patchify`/`unpatchify`, `reparameterize`, activations), optional MT/GPU exec ctx & Xavier/He init | `src/autograd/tensor_autograd.c` |
+| **General-Purpose Production U-Net (`RCRE_UNet`)** | Depth 2–5 configurable encoder–decoder (MaxPool/AvgPool/Strided, Bilinear/Nearest/ConvTranspose, GroupNorm/None/BN-infer, ReLU/SiLU/LeakyReLU, residual & global-residual modes), zero-grad ping-pong & overlap-tiled inference, stage-checkpointed training, multi-schema `.safetensors` (Native/PyTorch/HF Diffusers/Custom, F32/F16/BF16) & ONNX Protobuf export | `src/nn/unet.c`, `include/rcre_unet.h` |
+| **Losses, Metrics & Deep Learning Optimizers** | MSE, BCE, BCE-with-Logits, Cross-Entropy, Spatial CE, Soft Dice (binary/multi-class), L1, Charbonnier, $\beta$-VAE KL, IoU/Dice eval; **SGD w/ Momentum**, **Decoupled AdamW**, **Lion**, factored **Adafactor**, global $L_2$ grad-norm clipping | `src/nn/loss.c`, `src/nn/optim.c` |
 
 ### 15. Transformers & LLM Inference / Training
 | Algorithm / Mechanism | Method & Key Details | Source |

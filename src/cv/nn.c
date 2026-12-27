@@ -125,6 +125,85 @@ RCRE_NODISCARD int rcre_nn_conv2d(const RCRE_Tensor* input,
     size_t kernel_spatial = k_h * k_w;
     size_t filter_stride = in_c * kernel_spatial;
 
+    /* Fast path: 1x1 stride=1 pad=0 via direct BLIS GEMM (zero im2col buffer) */
+    if (k_h == 1 && k_w == 1 && stride_h == 1 && stride_w == 1 && pad_h == 0 && pad_w == 0) {
+        for (size_t b = 0; b < batch_size; ++b) {
+            const float* cur_in = in_ptr + b * in_batch_stride;
+            float* cur_out = out_ptr + b * out_batch_stride;
+            rcre_hal.gemm_f32(out_c, in_channel_stride, in_c, 1.0f,
+                              w_ptr, in_c, cur_in, in_channel_stride,
+                              0.0f, cur_out, in_channel_stride);
+            if (b_ptr) {
+                for (size_t oc = 0; oc < out_c; ++oc) {
+                    float bv = b_ptr[oc];
+                    float* row = cur_out + oc * out_channel_stride;
+                    for (size_t i = 0; i < out_channel_stride; ++i) row[i] += bv;
+                }
+            }
+        }
+        return RCRE_OK;
+    }
+
+    /* Strip-chunked im2col + BLIS GEMM inside RCRE_ArenaTemp (zero heap allocs) */
+    if (arena != nullptr && filter_stride > 0 && out_w > 0 && out_h > 0 &&
+        arena->capacity > arena->offset + 4096U) {
+        size_t budget = (arena->capacity - arena->offset - 4096U) / 2U;
+        size_t chunk_h = (out_h <= 64U) ? out_h : 64U;
+        while (chunk_h >= 1U) {
+            if (filter_stride * (chunk_h * out_w) * sizeof(float) + 64U <= budget) break;
+            if (chunk_h == 1U) { chunk_h = 0; break; }
+            chunk_h = (chunk_h + 1U) / 2U;
+        }
+        if (chunk_h > 0) {
+            RCRE_ArenaTemp tmp = rcre_arena_temp_begin(arena);
+            float* col = (float*)rcre_arena_alloc(arena, filter_stride * chunk_h * out_w * sizeof(float), 64);
+            if (col) {
+                for (size_t b = 0; b < batch_size; ++b) {
+                    const float* cur_in = in_ptr + b * in_batch_stride;
+                    float* cur_out = out_ptr + b * out_batch_stride;
+                    for (size_t y0 = 0; y0 < out_h; y0 += chunk_h) {
+                        size_t bh = (y0 + chunk_h <= out_h) ? chunk_h : (out_h - y0);
+                        size_t P = bh * out_w;
+                        for (size_t ic = 0; ic < in_c; ++ic) {
+                            const float* ic_in = cur_in + ic * in_channel_stride;
+                            for (size_t kh = 0; kh < k_h; ++kh) {
+                                for (size_t kw = 0; kw < k_w; ++kw) {
+                                    float* dst_row = col + ((ic * k_h + kh) * k_w + kw) * P;
+                                    for (size_t dy = 0; dy < bh; ++dy) {
+                                        int64_t ih = (int64_t)((y0 + dy) * stride_h + kh) - (int64_t)pad_h;
+                                        float* dst_line = dst_row + dy * out_w;
+                                        if (ih < 0 || ih >= (int64_t)in_h) {
+                                            memset(dst_line, 0, out_w * sizeof(float));
+                                            continue;
+                                        }
+                                        const float* src_row = ic_in + (size_t)ih * in_w;
+                                        for (size_t ow = 0; ow < out_w; ++ow) {
+                                            int64_t iw = (int64_t)(ow * stride_w + kw) - (int64_t)pad_w;
+                                            dst_line[ow] = (iw >= 0 && iw < (int64_t)in_w) ? src_row[(size_t)iw] : 0.0f;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        rcre_hal.gemm_f32(out_c, P, filter_stride, 1.0f,
+                                          w_ptr, filter_stride, col, P,
+                                          0.0f, cur_out + y0 * out_w, out_channel_stride);
+                        if (b_ptr) {
+                            for (size_t oc = 0; oc < out_c; ++oc) {
+                                float bv = b_ptr[oc];
+                                float* row = cur_out + oc * out_channel_stride + y0 * out_w;
+                                for (size_t i = 0; i < P; ++i) row[i] += bv;
+                            }
+                        }
+                    }
+                }
+                rcre_arena_temp_end(tmp);
+                return RCRE_OK;
+            }
+            rcre_arena_temp_end(tmp);
+        }
+    }
+
     for (size_t b = 0; b < batch_size; ++b) {
         const float* cur_in = in_ptr + b * in_batch_stride;
         float* cur_out = out_ptr + b * out_batch_stride;

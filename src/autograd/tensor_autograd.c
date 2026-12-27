@@ -13,23 +13,61 @@
 
 #include "rcre_autograd.h"
 #include "rcre_rng.h"
+#include "extras/rcre_gpu.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <float.h>
 
 #if defined(__APPLE__) && defined(RCRE_USE_BLAS)
 #include <Accelerate/Accelerate.h>
 #endif
 
 /* ========================================================================= */
+/* Thread-Local Autograd Execution Context (MT BLIS / Optional GPU Offload)  */
+/* ========================================================================= */
+
+static _Thread_local RCRE_AutogradExecCtx g_ag_exec_ctx = {0};
+static _Thread_local RCRE_Arena* g_ag_backward_arena = nullptr;
+
+void rcre_autograd_set_exec_ctx(const RCRE_AutogradExecCtx* ctx) {
+    if (ctx) {
+        g_ag_exec_ctx = *ctx;
+    } else {
+        memset(&g_ag_exec_ctx, 0, sizeof(g_ag_exec_ctx));
+    }
+}
+
+RCRE_AutogradExecCtx rcre_autograd_get_exec_ctx(void) {
+    return g_ag_exec_ctx;
+}
+
+/* ========================================================================= */
 /* Internal General GEMM with Transpose Support                              */
 /* ========================================================================= */
 
-static void rcre_ag_gemm(bool transA, bool transB, size_t M, size_t N, size_t K,
-                         float alpha, const float* A, size_t lda,
-                         const float* B, size_t ldb,
-                         float beta, float* C, size_t ldc) {
+static void ag_gemm_f32(bool transA, bool transB, size_t M, size_t N, size_t K,
+                        float alpha, const float* A, size_t lda,
+                        const float* B, size_t ldb,
+                        float beta, float* C, size_t ldc,
+                        RCRE_Arena* scratch) {
+    if (M == 0 || N == 0 || K == 0) return;
+    if (!rcre_hal.gemm_f32 || !rcre_hal.gemm_f32_ex) {
+        rcre_hal_init();
+    }
+    const uint64_t min_ops = (g_ag_exec_ctx.gpu_min_ops > 0)
+                                 ? (uint64_t)g_ag_exec_ctx.gpu_min_ops
+                                 : 2000000ULL;
+    if (g_ag_exec_ctx.gpu_ctx != nullptr && !transA && !transB &&
+        lda == K && ldb == N && ldc == N &&
+        (uint64_t)M * (uint64_t)N * (uint64_t)K >= min_ops) {
+        if (rcre_gpu_gemm_f32_host(g_ag_exec_ctx.gpu_ctx, M, N, K,
+                                   alpha, A, lda, B, ldb,
+                                   beta, C, ldc) == RCRE_OK) {
+            return;
+        }
+    }
 #if defined(__APPLE__) && defined(RCRE_USE_BLAS)
     cblas_sgemm(CblasRowMajor,
                 transA ? CblasTrans : CblasNoTrans,
@@ -39,8 +77,23 @@ static void rcre_ag_gemm(bool transA, bool transB, size_t M, size_t N, size_t K,
                 B, (int)ldb,
                 beta, C, (int)ldc);
 #else
-    rcre_linalg_gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, nullptr);
+    if (!transA && !transB) {
+        if (g_ag_exec_ctx.pool != nullptr) {
+            rcre_hal_gemm_f32_mt(g_ag_exec_ctx.pool, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+        } else {
+            rcre_hal.gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+        }
+    } else {
+        rcre_hal.gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
+    }
 #endif
+}
+
+static void rcre_ag_gemm(bool transA, bool transB, size_t M, size_t N, size_t K,
+                         float alpha, const float* A, size_t lda,
+                         const float* B, size_t ldb,
+                         float beta, float* C, size_t ldc) {
+    ag_gemm_f32(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, g_ag_backward_arena);
 }
 
 /* ========================================================================= */
@@ -392,12 +445,15 @@ static void backward_sigmoid(RCRE_TensorNode* node) {
 
 void rcre_tensor_tape_backward(RCRE_TensorTape* tape) {
     if (!tape || tape->count == 0) return;
+    RCRE_Arena* prev_arena = g_ag_backward_arena;
+    g_ag_backward_arena = tape->arena;
     for (size_t i = tape->count; i > 0; --i) {
         RCRE_TensorNode* node = &tape->nodes[i - 1];
         if (node->backward != nullptr) {
             node->backward(node);
         }
     }
+    g_ag_backward_arena = prev_arena;
 }
 
 RCRE_Tensor* rcre_autograd_matmul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b) {
@@ -501,38 +557,84 @@ RCRE_Tensor* rcre_autograd_sigmoid(RCRE_TensorTape* tape, RCRE_Tensor* x) {
     return out;
 }
 
-static void backward_conv2d(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    RCRE_Tensor* w   = node->inputs[1];
-    size_t stride  = node->aux[0];
-    size_t padding = node->aux[1];
+/* ========================================================================= */
+/* Zero-Malloc Strip-Chunked im2col / col2im + GEMM-Accelerated Conv2D       */
+/* ========================================================================= */
 
-    size_t N = x->shape[0], C_in = x->shape[1], H = x->shape[2], W = x->shape[3];
-    size_t C_out = w->shape[0], kH = w->shape[2], kW = w->shape[3];
-    size_t H_out = out->shape[2], W_out = out->shape[3];
+static void ag_im2col_strip(
+    const float* x_n, size_t C_in, size_t H, size_t W,
+    size_t kH, size_t kW, size_t stride, size_t padding,
+    size_t y0, size_t bh, size_t W_out, float* col)
+{
+    const size_t P = bh * W_out;
+    const size_t HW = H * W;
+    for (size_t ci = 0; ci < C_in; ++ci) {
+        const float* x_c = x_n + ci * HW;
+        for (size_t kh = 0; kh < kH; ++kh) {
+            for (size_t kw = 0; kw < kW; ++kw) {
+                const size_t k_row = (ci * kH + kh) * kW + kw;
+                float* dst_row = col + k_row * P;
+                for (size_t dy = 0; dy < bh; ++dy) {
+                    const ptrdiff_t hi = (ptrdiff_t)((y0 + dy) * stride + kh) - (ptrdiff_t)padding;
+                    float* dst_line = dst_row + dy * W_out;
+                    if (hi < 0 || hi >= (ptrdiff_t)H) {
+                        memset(dst_line, 0, W_out * sizeof(float));
+                        continue;
+                    }
+                    const float* x_row = x_c + (size_t)hi * W;
+                    if (stride == 1 && padding == 1 && kW == 3 && W == W_out) {
+                        if (kw == 0) {
+                            dst_line[0] = 0.0f;
+                            if (W > 1) memcpy(dst_line + 1, x_row, (W - 1) * sizeof(float));
+                        } else if (kw == 1) {
+                            memcpy(dst_line, x_row, W * sizeof(float));
+                        } else {
+                            if (W > 1) memcpy(dst_line, x_row + 1, (W - 1) * sizeof(float));
+                            dst_line[W - 1] = 0.0f;
+                        }
+                    } else {
+                        for (size_t wo = 0; wo < W_out; ++wo) {
+                            const ptrdiff_t wi = (ptrdiff_t)(wo * stride + kw) - (ptrdiff_t)padding;
+                            dst_line[wo] = (wi >= 0 && wi < (ptrdiff_t)W) ? x_row[(size_t)wi] : 0.0f;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
-    const float* xd = rcre_tensor_f32_data(x);
-    const float* wd = rcre_tensor_f32_data(w);
-    const float* og = out->grad;
-
-    for (size_t n = 0; n < N; ++n) {
-        for (size_t co = 0; co < C_out; ++co) {
-            for (size_t ho = 0; ho < H_out; ++ho) {
-                for (size_t wo = 0; wo < W_out; ++wo) {
-                    float g = og[((n * C_out + co) * H_out + ho) * W_out + wo];
-                    if (g == 0.0f) continue;
-                    for (size_t ci = 0; ci < C_in; ++ci) {
-                        for (size_t kh = 0; kh < kH; ++kh) {
-                            ptrdiff_t hi = (ptrdiff_t)(ho * stride + kh) - (ptrdiff_t)padding;
-                            if (hi < 0 || hi >= (ptrdiff_t)H) continue;
-                            for (size_t kw = 0; kw < kW; ++kw) {
-                                ptrdiff_t wi = (ptrdiff_t)(wo * stride + kw) - (ptrdiff_t)padding;
-                                if (wi < 0 || wi >= (ptrdiff_t)W) continue;
-                                size_t x_idx = ((n * C_in + ci) * H + (size_t)hi) * W + (size_t)wi;
-                                size_t w_idx = ((co * C_in + ci) * kH + kh) * kW + kw;
-                                if (x->grad) x->grad[x_idx] += g * wd[w_idx];
-                                if (w->grad) w->grad[w_idx] += g * xd[x_idx];
+static void ag_col2im_strip_add(
+    const float* col, size_t C_in, size_t H, size_t W,
+    size_t kH, size_t kW, size_t stride, size_t padding,
+    size_t y0, size_t bh, size_t W_out, float* dx_n)
+{
+    const size_t P = bh * W_out;
+    const size_t HW = H * W;
+    for (size_t ci = 0; ci < C_in; ++ci) {
+        float* dx_c = dx_n + ci * HW;
+        for (size_t kh = 0; kh < kH; ++kh) {
+            for (size_t kw = 0; kw < kW; ++kw) {
+                const size_t k_row = (ci * kH + kh) * kW + kw;
+                const float* src_row = col + k_row * P;
+                for (size_t dy = 0; dy < bh; ++dy) {
+                    const ptrdiff_t hi = (ptrdiff_t)((y0 + dy) * stride + kh) - (ptrdiff_t)padding;
+                    if (hi < 0 || hi >= (ptrdiff_t)H) continue;
+                    const float* src_line = src_row + dy * W_out;
+                    float* dx_row = dx_c + (size_t)hi * W;
+                    if (stride == 1 && padding == 1 && kW == 3 && W == W_out) {
+                        if (kw == 0) {
+                            for (size_t x = 1; x < W; ++x) dx_row[x - 1] += src_line[x];
+                        } else if (kw == 1) {
+                            for (size_t x = 0; x < W; ++x) dx_row[x] += src_line[x];
+                        } else {
+                            for (size_t x = 0; x + 1 < W; ++x) dx_row[x + 1] += src_line[x];
+                        }
+                    } else {
+                        for (size_t wo = 0; wo < W_out; ++wo) {
+                            const ptrdiff_t wi = (ptrdiff_t)(wo * stride + kw) - (ptrdiff_t)padding;
+                            if (wi >= 0 && wi < (ptrdiff_t)W) {
+                                dx_row[(size_t)wi] += src_line[wo];
                             }
                         }
                     }
@@ -542,26 +644,31 @@ static void backward_conv2d(RCRE_TensorNode* node) {
     }
 }
 
-RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight,
-                                  size_t stride, size_t padding) {
-    if (!tape || !is_f32(x) || !is_f32(weight) || x->ndim != 4 || weight->ndim != 4 ||
-        stride == 0 || x->shape[1] != weight->shape[1]) {
-        return nullptr;
+static size_t ag_choose_conv_chunk_h(RCRE_Arena* arena, size_t C_out, size_t K, size_t H_out, size_t W_out,
+                                     bool need_pack_y, bool allow_full_for_gpu) {
+    if (!arena || K == 0 || W_out == 0 || H_out == 0) return 0;
+    const size_t headroom = 4096U;
+    if (arena->capacity <= arena->offset + headroom) return 0;
+    const size_t free_bytes = arena->capacity - arena->offset - headroom;
+    /* Reserve at most 50% of free arena so subsequent ops / GEMM packing still have room */
+    const size_t budget = free_bytes / 2U;
+    size_t chunk_h = (allow_full_for_gpu || H_out <= 64U) ? H_out : 64U;
+    while (chunk_h >= 1U) {
+        size_t P = chunk_h * W_out;
+        size_t col_bytes = K * P * sizeof(float) + 64U;
+        size_t pack_bytes = (need_pack_y && chunk_h < H_out) ? (C_out * P * sizeof(float) + 64U) : 0U;
+        if (col_bytes + pack_bytes <= budget) return chunk_h;
+        if (chunk_h == 1U) break;
+        chunk_h = (chunk_h + 1U) / 2U;
+        if (chunk_h > H_out) chunk_h = H_out;
     }
-    size_t N = x->shape[0], C_in = x->shape[1], H = x->shape[2], W = x->shape[3];
-    size_t C_out = weight->shape[0], kH = weight->shape[2], kW = weight->shape[3];
-    if (H + 2U * padding < kH || W + 2U * padding < kW) return nullptr;
-    size_t H_out = (H + 2U * padding - kH) / stride + 1U;
-    size_t W_out = (W + 2U * padding - kW) / stride + 1U;
+    return 0;
+}
 
-    size_t out_shape[4] = { N, C_out, H_out, W_out };
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, out_shape, 4);
-    if (!out) return nullptr;
-
-    const float* xd = rcre_tensor_f32_data(x);
-    const float* wd = rcre_tensor_f32_data(weight);
-    float* od = rcre_tensor_f32_data(out);
-
+static void ag_conv2d_scalar_fwd(const float* xd, const float* wd, float* od,
+                                 size_t N, size_t C_in, size_t H, size_t W,
+                                 size_t C_out, size_t kH, size_t kW,
+                                 size_t stride, size_t padding, size_t H_out, size_t W_out) {
     for (size_t n = 0; n < N; ++n) {
         for (size_t co = 0; co < C_out; ++co) {
             for (size_t ho = 0; ho < H_out; ++ho) {
@@ -581,6 +688,197 @@ RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Te
                     }
                     od[((n * C_out + co) * H_out + ho) * W_out + wo] = acc;
                 }
+            }
+        }
+    }
+}
+
+static void ag_conv2d_scalar_bwd(const float* xd, const float* wd, const float* og,
+                                 float* xg, float* wg,
+                                 size_t N, size_t C_in, size_t H, size_t W,
+                                 size_t C_out, size_t kH, size_t kW,
+                                 size_t stride, size_t padding, size_t H_out, size_t W_out) {
+    for (size_t n = 0; n < N; ++n) {
+        for (size_t co = 0; co < C_out; ++co) {
+            for (size_t ho = 0; ho < H_out; ++ho) {
+                for (size_t wo = 0; wo < W_out; ++wo) {
+                    float g = og[((n * C_out + co) * H_out + ho) * W_out + wo];
+                    if (g == 0.0f) continue;
+                    for (size_t ci = 0; ci < C_in; ++ci) {
+                        for (size_t kh = 0; kh < kH; ++kh) {
+                            ptrdiff_t hi = (ptrdiff_t)(ho * stride + kh) - (ptrdiff_t)padding;
+                            if (hi < 0 || hi >= (ptrdiff_t)H) continue;
+                            for (size_t kw = 0; kw < kW; ++kw) {
+                                ptrdiff_t wi = (ptrdiff_t)(wo * stride + kw) - (ptrdiff_t)padding;
+                                if (wi < 0 || wi >= (ptrdiff_t)W) continue;
+                                size_t x_idx = ((n * C_in + ci) * H + (size_t)hi) * W + (size_t)wi;
+                                size_t w_idx = ((co * C_in + ci) * kH + kh) * kW + kw;
+                                if (xg) xg[x_idx] += g * wd[w_idx];
+                                if (wg) wg[w_idx] += g * xd[x_idx];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void backward_conv2d(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    RCRE_Tensor* w   = node->inputs[1];
+    if (!x->grad && !w->grad) return;
+
+    size_t stride  = node->aux[0];
+    size_t padding = node->aux[1];
+
+    size_t N = x->shape[0], C_in = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t C_out = w->shape[0], kH = w->shape[2], kW = w->shape[3];
+    size_t H_out = out->shape[2], W_out = out->shape[3];
+    size_t HW = H * W;
+    size_t HW_out = H_out * W_out;
+    size_t K = C_in * kH * kW;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    const float* wd = rcre_tensor_f32_data(w);
+    const float* og = out->grad;
+
+    /* Fast path: 1x1 stride=1 pad=0 requires zero im2col workspace */
+    if (kH == 1 && kW == 1 && stride == 1 && padding == 0) {
+        for (size_t n = 0; n < N; ++n) {
+            const float* x_n  = xd + n * C_in * HW;
+            const float* og_n = og + n * C_out * HW;
+            if (w->grad) {
+                ag_gemm_f32(false, true, C_out, C_in, HW, 1.0f,
+                            og_n, HW, x_n, HW, 1.0f, w->grad, C_in, g_ag_backward_arena);
+            }
+            if (x->grad) {
+                float* xg_n = x->grad + n * C_in * HW;
+                ag_gemm_f32(true, false, C_in, HW, C_out, 1.0f,
+                            wd, C_in, og_n, HW, 1.0f, xg_n, HW, g_ag_backward_arena);
+            }
+        }
+        return;
+    }
+
+    RCRE_Arena* scratch = g_ag_backward_arena;
+    size_t chunk_h = ag_choose_conv_chunk_h(scratch, C_out, K, H_out, W_out, true, false);
+    if (chunk_h == 0) {
+        ag_conv2d_scalar_bwd(xd, wd, og, x->grad, w->grad,
+                             N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+        return;
+    }
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    const size_t max_P = chunk_h * W_out;
+    float* col = (float*)rcre_arena_alloc(scratch, K * max_P * sizeof(float), 64);
+    float* dy_pack = (chunk_h < H_out)
+                         ? (float*)rcre_arena_alloc(scratch, C_out * max_P * sizeof(float), 64)
+                         : nullptr;
+    if (!col || (chunk_h < H_out && !dy_pack)) {
+        rcre_arena_temp_end(tmp);
+        ag_conv2d_scalar_bwd(xd, wd, og, x->grad, w->grad,
+                             N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+        return;
+    }
+
+    for (size_t n = 0; n < N; ++n) {
+        const float* x_n  = xd + n * C_in * HW;
+        const float* og_n = og + n * C_out * HW_out;
+        float* xg_n = x->grad ? (x->grad + n * C_in * HW) : nullptr;
+
+        for (size_t y0 = 0; y0 < H_out; y0 += chunk_h) {
+            const size_t bh = (y0 + chunk_h <= H_out) ? chunk_h : (H_out - y0);
+            const size_t P = bh * W_out;
+            const float* dy_ptr = og_n;
+            if (bh < H_out) {
+                for (size_t co = 0; co < C_out; ++co) {
+                    memcpy(dy_pack + co * P, og_n + co * HW_out + y0 * W_out, P * sizeof(float));
+                }
+                dy_ptr = dy_pack;
+            }
+            if (w->grad) {
+                ag_im2col_strip(x_n, C_in, H, W, kH, kW, stride, padding, y0, bh, W_out, col);
+                ag_gemm_f32(false, true, C_out, K, P, 1.0f,
+                            dy_ptr, P, col, P, 1.0f, w->grad, K, scratch);
+            }
+            if (xg_n) {
+                ag_gemm_f32(true, false, K, P, C_out, 1.0f,
+                            wd, K, dy_ptr, P, 0.0f, col, P, scratch);
+                ag_col2im_strip_add(col, C_in, H, W, kH, kW, stride, padding, y0, bh, W_out, xg_n);
+            }
+        }
+    }
+    rcre_arena_temp_end(tmp);
+}
+
+RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight,
+                                  size_t stride, size_t padding) {
+    if (!tape || !is_f32(x) || !is_f32(weight) || x->ndim != 4 || weight->ndim != 4 ||
+        stride == 0 || x->shape[1] != weight->shape[1]) {
+        return nullptr;
+    }
+    size_t N = x->shape[0], C_in = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t C_out = weight->shape[0], kH = weight->shape[2], kW = weight->shape[3];
+    if (H + 2U * padding < kH || W + 2U * padding < kW) return nullptr;
+    size_t H_out = (H + 2U * padding - kH) / stride + 1U;
+    size_t W_out = (W + 2U * padding - kW) / stride + 1U;
+    size_t HW = H * W;
+    size_t HW_out = H_out * W_out;
+    size_t K = C_in * kH * kW;
+
+    size_t out_shape[4] = { N, C_out, H_out, W_out };
+    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, out_shape, 4);
+    if (!out) return nullptr;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    const float* wd = rcre_tensor_f32_data(weight);
+    float* od = rcre_tensor_f32_data(out);
+
+    /* Fast path: 1x1 stride=1 pad=0 requires zero im2col workspace */
+    if (kH == 1 && kW == 1 && stride == 1 && padding == 0) {
+        for (size_t n = 0; n < N; ++n) {
+            ag_gemm_f32(false, false, C_out, HW, C_in, 1.0f,
+                        wd, C_in, xd + n * C_in * HW, HW,
+                        0.0f, od + n * C_out * HW, HW, tape->arena);
+        }
+    } else {
+        const bool want_gpu = (g_ag_exec_ctx.gpu_ctx != nullptr);
+        size_t chunk_h = ag_choose_conv_chunk_h(tape->arena, C_out, K, H_out, W_out, want_gpu, want_gpu);
+        if (chunk_h == 0) {
+            ag_conv2d_scalar_fwd(xd, wd, od, N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+        } else {
+            RCRE_ArenaTemp tmp = rcre_arena_temp_begin(tape->arena);
+            const size_t max_P = chunk_h * W_out;
+            float* col = (float*)rcre_arena_alloc(tape->arena, K * max_P * sizeof(float), 64);
+            float* y_pack = (want_gpu && chunk_h < H_out)
+                                ? (float*)rcre_arena_alloc(tape->arena, C_out * max_P * sizeof(float), 64)
+                                : nullptr;
+            if (!col || (want_gpu && chunk_h < H_out && !y_pack)) {
+                rcre_arena_temp_end(tmp);
+                ag_conv2d_scalar_fwd(xd, wd, od, N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+            } else {
+                for (size_t n = 0; n < N; ++n) {
+                    const float* x_n = xd + n * C_in * HW;
+                    float* y_n = od + n * C_out * HW_out;
+                    for (size_t y0 = 0; y0 < H_out; y0 += chunk_h) {
+                        const size_t bh = (y0 + chunk_h <= H_out) ? chunk_h : (H_out - y0);
+                        const size_t P = bh * W_out;
+                        ag_im2col_strip(x_n, C_in, H, W, kH, kW, stride, padding, y0, bh, W_out, col);
+                        if (bh < H_out && y_pack != nullptr) {
+                            ag_gemm_f32(false, false, C_out, P, K, 1.0f,
+                                        wd, K, col, P, 0.0f, y_pack, P, tape->arena);
+                            for (size_t co = 0; co < C_out; ++co) {
+                                memcpy(y_n + co * HW_out + y0 * W_out, y_pack + co * P, P * sizeof(float));
+                            }
+                        } else {
+                            ag_gemm_f32(false, false, C_out, P, K, 1.0f,
+                                        wd, K, col, P, 0.0f, y_n + y0 * W_out, HW_out, tape->arena);
+                        }
+                    }
+                }
+                rcre_arena_temp_end(tmp);
             }
         }
     }
@@ -2269,5 +2567,486 @@ RCRE_Tensor* rcre_autograd_embed_lookup(RCRE_TensorTape* tape, RCRE_Tensor* tabl
     node->out = out; node->inputs[0] = table; node->num_inputs = 1;
     node->aux[0] = (size_t)(uintptr_t)idx_copy;
     node->backward = ag_backward_embed_lookup;
+    return out;
+}
+
+/* ========================================================================= */
+/* U-Net Primitives: MaxPool2d, Bilinear Upsample, Crop, Pad, ConvTranspose  */
+/* ========================================================================= */
+
+static void ag_backward_maxpool2d(RCRE_TensorNode* node) {
+    RCRE_Tensor* out   = node->out;
+    RCRE_Tensor* x     = node->inputs[0];
+    RCRE_Tensor* idx_t = node->inputs[1];
+    if (!x->grad || !idx_t || !idx_t->data) return;
+
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t Ho = out->shape[2], Wo = out->shape[3];
+    size_t HW = H * W;
+    size_t HWo = Ho * Wo;
+    const uint32_t* argmax = (const uint32_t*)idx_t->data;
+    const float* og = out->grad;
+
+    for (size_t n = 0; n < N; ++n) {
+        for (size_t c = 0; c < C; ++c) {
+            float* xg_ch = x->grad + (n * C + c) * HW;
+            const float* og_ch = og + (n * C + c) * HWo;
+            const uint32_t* idx_ch = argmax + (n * C + c) * HWo;
+            for (size_t i = 0; i < HWo; ++i) {
+                xg_ch[idx_ch[i]] += og_ch[i];
+            }
+        }
+    }
+}
+
+RCRE_Tensor* rcre_autograd_maxpool2d(RCRE_TensorTape* tape, RCRE_Tensor* x,
+                                     size_t kernel_size, size_t stride) {
+    if (!tape || !ag_is_f32_contig(x) || x->ndim != 4 || kernel_size == 0 || stride == 0) {
+        return nullptr;
+    }
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    if (H < kernel_size || W < kernel_size) return nullptr;
+    size_t Ho = (H - kernel_size) / stride + 1U;
+    size_t Wo = (W - kernel_size) / stride + 1U;
+
+    RCRE_Tensor* out = rcre_tensor_alloc_4d(tape->arena, N, C, Ho, Wo);
+    if (!out) return nullptr;
+
+    RCRE_Tensor* idx_t = (RCRE_Tensor*)rcre_arena_alloc(tape->arena, sizeof(RCRE_Tensor), alignof(RCRE_Tensor));
+    if (!idx_t) return nullptr;
+    memset(idx_t, 0, sizeof(*idx_t));
+    size_t idx_shape[4] = { N, C, Ho, Wo };
+    *idx_t = rcre_tensor_create(idx_shape, 4, RCRE_DTYPE_I32, RCRE_LAYOUT_CHW, tape->arena);
+    if (!idx_t->data) return nullptr;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    float* od = rcre_tensor_f32_data(out);
+    uint32_t* argmax = (uint32_t*)idx_t->data;
+    size_t HW = H * W;
+    size_t HWo = Ho * Wo;
+
+    for (size_t n = 0; n < N; ++n) {
+        for (size_t c = 0; c < C; ++c) {
+            const float* x_ch = xd + (n * C + c) * HW;
+            float* o_ch = od + (n * C + c) * HWo;
+            uint32_t* idx_ch = argmax + (n * C + c) * HWo;
+            for (size_t ho = 0; ho < Ho; ++ho) {
+                for (size_t wo = 0; wo < Wo; ++wo) {
+                    float best = -FLT_MAX;
+                    uint32_t best_idx = (uint32_t)((ho * stride) * W + (wo * stride));
+                    for (size_t kh = 0; kh < kernel_size; ++kh) {
+                        size_t hi = ho * stride + kh;
+                        for (size_t kw = 0; kw < kernel_size; ++kw) {
+                            size_t wi = wo * stride + kw;
+                            uint32_t pos = (uint32_t)(hi * W + wi);
+                            float v = x_ch[pos];
+                            if (v > best) {
+                                best = v;
+                                best_idx = pos;
+                            }
+                        }
+                    }
+                    o_ch[ho * Wo + wo] = best;
+                    idx_ch[ho * Wo + wo] = best_idx;
+                }
+            }
+        }
+    }
+
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out        = out;
+    node->inputs[0]  = x;
+    node->inputs[1]  = idx_t;
+    node->num_inputs = 2;
+    node->backward   = ag_backward_maxpool2d;
+    return out;
+}
+
+static void ag_bilinear_coords(size_t out_idx, size_t in_size, size_t out_size, bool align_corners,
+                               size_t* i0, size_t* i1, float* w0, float* w1) {
+    if (in_size <= 1) {
+        *i0 = 0; *i1 = 0; *w0 = 1.0f; *w1 = 0.0f;
+        return;
+    }
+    float src;
+    if (align_corners) {
+        src = (out_size > 1) ? ((float)out_idx * (float)(in_size - 1U) / (float)(out_size - 1U)) : 0.0f;
+    } else {
+        src = ((float)out_idx + 0.5f) * ((float)in_size / (float)out_size) - 0.5f;
+    }
+    if (src < 0.0f) src = 0.0f;
+    float max_src = (float)(in_size - 1U);
+    if (src > max_src) src = max_src;
+    size_t idx0 = (size_t)floorf(src);
+    size_t idx1 = (idx0 + 1U < in_size) ? (idx0 + 1U) : idx0;
+    float frac = src - (float)idx0;
+    *i0 = idx0; *i1 = idx1;
+    *w0 = 1.0f - frac;
+    *w1 = frac;
+}
+
+static void ag_backward_upsample2d_bilinear(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    if (!x->grad) return;
+    bool align_corners = (node->aux[2] != 0);
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t Ho = out->shape[2], Wo = out->shape[3];
+    size_t HW = H * W, HWo = Ho * Wo;
+    const float* og = out->grad;
+
+    for (size_t ho = 0; ho < Ho; ++ho) {
+        size_t y0, y1; float wy0, wy1;
+        ag_bilinear_coords(ho, H, Ho, align_corners, &y0, &y1, &wy0, &wy1);
+        for (size_t wo = 0; wo < Wo; ++wo) {
+            size_t x0, x1; float wx0, wx1;
+            ag_bilinear_coords(wo, W, Wo, align_corners, &x0, &x1, &wx0, &wx1);
+            float w00 = wy0 * wx0, w01 = wy0 * wx1, w10 = wy1 * wx0, w11 = wy1 * wx1;
+            size_t opos = ho * Wo + wo;
+            for (size_t nc = 0; nc < N * C; ++nc) {
+                float g = og[nc * HWo + opos];
+                float* xch = x->grad + nc * HW;
+                xch[y0 * W + x0] += g * w00;
+                xch[y0 * W + x1] += g * w01;
+                xch[y1 * W + x0] += g * w10;
+                xch[y1 * W + x1] += g * w11;
+            }
+        }
+    }
+}
+
+RCRE_Tensor* rcre_autograd_upsample2d_bilinear(RCRE_TensorTape* tape, RCRE_Tensor* x,
+                                               size_t scale_h, size_t scale_w, bool align_corners) {
+    if (!tape || !ag_is_f32_contig(x) || x->ndim != 4 || scale_h == 0 || scale_w == 0) {
+        return nullptr;
+    }
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t Ho = H * scale_h, Wo = W * scale_w;
+    size_t HW = H * W, HWo = Ho * Wo;
+
+    RCRE_Tensor* out = rcre_tensor_alloc_4d(tape->arena, N, C, Ho, Wo);
+    if (!out) return nullptr;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    float* od = rcre_tensor_f32_data(out);
+
+    for (size_t ho = 0; ho < Ho; ++ho) {
+        size_t y0, y1; float wy0, wy1;
+        ag_bilinear_coords(ho, H, Ho, align_corners, &y0, &y1, &wy0, &wy1);
+        for (size_t wo = 0; wo < Wo; ++wo) {
+            size_t x0, x1; float wx0, wx1;
+            ag_bilinear_coords(wo, W, Wo, align_corners, &x0, &x1, &wx0, &wx1);
+            float w00 = wy0 * wx0, w01 = wy0 * wx1, w10 = wy1 * wx0, w11 = wy1 * wx1;
+            size_t opos = ho * Wo + wo;
+            for (size_t nc = 0; nc < N * C; ++nc) {
+                const float* xch = xd + nc * HW;
+                od[nc * HWo + opos] = xch[y0 * W + x0] * w00 + xch[y0 * W + x1] * w01 +
+                                      xch[y1 * W + x0] * w10 + xch[y1 * W + x1] * w11;
+            }
+        }
+    }
+
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out        = out;
+    node->inputs[0]  = x;
+    node->num_inputs = 1;
+    node->aux[0]     = scale_h;
+    node->aux[1]     = scale_w;
+    node->aux[2]     = align_corners ? 1U : 0U;
+    node->backward   = ag_backward_upsample2d_bilinear;
+    return out;
+}
+
+static void ag_backward_center_crop_4d(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    if (!x->grad) return;
+    size_t y_off = node->aux[0];
+    size_t x_off = node->aux[1];
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t Ho = out->shape[2], Wo = out->shape[3];
+    const float* og = out->grad;
+
+    for (size_t nc = 0; nc < N * C; ++nc) {
+        float* xch = x->grad + nc * H * W;
+        const float* och = og + nc * Ho * Wo;
+        for (size_t y = 0; y < Ho; ++y) {
+            float* dst = xch + (y + y_off) * W + x_off;
+            const float* src = och + y * Wo;
+            for (size_t j = 0; j < Wo; ++j) dst[j] += src[j];
+        }
+    }
+}
+
+RCRE_Tensor* rcre_autograd_center_crop_4d(RCRE_TensorTape* tape, RCRE_Tensor* x,
+                                          size_t target_h, size_t target_w) {
+    if (!tape || !ag_is_f32_contig(x) || x->ndim != 4 ||
+        target_h == 0 || target_w == 0 ||
+        target_h > x->shape[2] || target_w > x->shape[3]) {
+        return nullptr;
+    }
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t y_off = (H - target_h) / 2U;
+    size_t x_off = (W - target_w) / 2U;
+
+    RCRE_Tensor* out = rcre_tensor_alloc_4d(tape->arena, N, C, target_h, target_w);
+    if (!out) return nullptr;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    float* od = rcre_tensor_f32_data(out);
+    for (size_t nc = 0; nc < N * C; ++nc) {
+        const float* xch = xd + nc * H * W;
+        float* och = od + nc * target_h * target_w;
+        for (size_t y = 0; y < target_h; ++y) {
+            memcpy(och + y * target_w, xch + (y + y_off) * W + x_off, target_w * sizeof(float));
+        }
+    }
+
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out        = out;
+    node->inputs[0]  = x;
+    node->num_inputs = 1;
+    node->aux[0]     = y_off;
+    node->aux[1]     = x_off;
+    node->backward   = ag_backward_center_crop_4d;
+    return out;
+}
+
+static void ag_backward_pad_4d(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    if (!x->grad) return;
+    size_t pad_top  = node->aux[0];
+    size_t pad_left = node->aux[2];
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t Ho = out->shape[2], Wo = out->shape[3];
+    const float* og = out->grad;
+
+    for (size_t nc = 0; nc < N * C; ++nc) {
+        float* xch = x->grad + nc * H * W;
+        const float* och = og + nc * Ho * Wo;
+        for (size_t y = 0; y < H; ++y) {
+            const float* src = och + (y + pad_top) * Wo + pad_left;
+            float* dst = xch + y * W;
+            for (size_t j = 0; j < W; ++j) dst[j] += src[j];
+        }
+    }
+}
+
+RCRE_Tensor* rcre_autograd_pad_4d(RCRE_TensorTape* tape, RCRE_Tensor* x,
+                                  size_t pad_top, size_t pad_bottom,
+                                  size_t pad_left, size_t pad_right, float value) {
+    if (!tape || !ag_is_f32_contig(x) || x->ndim != 4) return nullptr;
+    size_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t Ho = H + pad_top + pad_bottom;
+    size_t Wo = W + pad_left + pad_right;
+
+    RCRE_Tensor* out = rcre_tensor_alloc_4d(tape->arena, N, C, Ho, Wo);
+    if (!out) return nullptr;
+
+    float* od = rcre_tensor_f32_data(out);
+    if (value != 0.0f) {
+        for (size_t i = 0; i < out->numel; ++i) od[i] = value;
+    }
+
+    const float* xd = rcre_tensor_f32_data(x);
+    for (size_t nc = 0; nc < N * C; ++nc) {
+        const float* xch = xd + nc * H * W;
+        float* och = od + nc * Ho * Wo;
+        for (size_t y = 0; y < H; ++y) {
+            memcpy(och + (y + pad_top) * Wo + pad_left, xch + y * W, W * sizeof(float));
+        }
+    }
+
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out        = out;
+    node->inputs[0]  = x;
+    node->num_inputs = 1;
+    node->aux[0]     = pad_top;
+    node->aux[1]     = pad_bottom;
+    node->aux[2]     = pad_left;
+    node->aux[3]     = pad_right;
+    node->backward   = ag_backward_pad_4d;
+    return out;
+}
+
+static void ag_conv_transpose2d_scalar_fwd(const float* xd, const float* wd, float* od,
+                                           size_t N, size_t C_in, size_t H, size_t W,
+                                           size_t C_out, size_t kH, size_t kW,
+                                           size_t stride, size_t padding, size_t H_out, size_t W_out) {
+    memset(od, 0, N * C_out * H_out * W_out * sizeof(float));
+    for (size_t n = 0; n < N; ++n) {
+        for (size_t ci = 0; ci < C_in; ++ci) {
+            for (size_t hi = 0; hi < H; ++hi) {
+                for (size_t wi = 0; wi < W; ++wi) {
+                    float xv = xd[((n * C_in + ci) * H + hi) * W + wi];
+                    if (xv == 0.0f) continue;
+                    for (size_t co = 0; co < C_out; ++co) {
+                        for (size_t kh = 0; kh < kH; ++kh) {
+                            ptrdiff_t ho = (ptrdiff_t)(hi * stride + kh) - (ptrdiff_t)padding;
+                            if (ho < 0 || ho >= (ptrdiff_t)H_out) continue;
+                            for (size_t kw = 0; kw < kW; ++kw) {
+                                ptrdiff_t wo = (ptrdiff_t)(wi * stride + kw) - (ptrdiff_t)padding;
+                                if (wo < 0 || wo >= (ptrdiff_t)W_out) continue;
+                                od[((n * C_out + co) * H_out + (size_t)ho) * W_out + (size_t)wo] +=
+                                    xv * wd[((ci * C_out + co) * kH + kh) * kW + kw];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void ag_conv_transpose2d_scalar_bwd(const float* xd, const float* wd, const float* og,
+                                           float* xg, float* wg,
+                                           size_t N, size_t C_in, size_t H, size_t W,
+                                           size_t C_out, size_t kH, size_t kW,
+                                           size_t stride, size_t padding, size_t H_out, size_t W_out) {
+    for (size_t n = 0; n < N; ++n) {
+        for (size_t ci = 0; ci < C_in; ++ci) {
+            for (size_t hi = 0; hi < H; ++hi) {
+                for (size_t wi = 0; wi < W; ++wi) {
+                    size_t x_idx = ((n * C_in + ci) * H + hi) * W + wi;
+                    float xv = xd[x_idx];
+                    float gsum = 0.0f;
+                    for (size_t co = 0; co < C_out; ++co) {
+                        for (size_t kh = 0; kh < kH; ++kh) {
+                            ptrdiff_t ho = (ptrdiff_t)(hi * stride + kh) - (ptrdiff_t)padding;
+                            if (ho < 0 || ho >= (ptrdiff_t)H_out) continue;
+                            for (size_t kw = 0; kw < kW; ++kw) {
+                                ptrdiff_t wo = (ptrdiff_t)(wi * stride + kw) - (ptrdiff_t)padding;
+                                if (wo < 0 || wo >= (ptrdiff_t)W_out) continue;
+                                float g = og[((n * C_out + co) * H_out + (size_t)ho) * W_out + (size_t)wo];
+                                size_t w_idx = ((ci * C_out + co) * kH + kh) * kW + kw;
+                                if (xg) gsum += g * wd[w_idx];
+                                if (wg) wg[w_idx] += g * xv;
+                            }
+                        }
+                    }
+                    if (xg) xg[x_idx] += gsum;
+                }
+            }
+        }
+    }
+}
+
+static void ag_backward_conv_transpose2d(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    RCRE_Tensor* w   = node->inputs[1];
+    if (!x->grad && !w->grad) return;
+
+    size_t stride  = node->aux[0];
+    size_t padding = node->aux[1];
+    size_t N = x->shape[0], C_in = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t C_out = w->shape[1], kH = w->shape[2], kW = w->shape[3];
+    size_t H_out = out->shape[2], W_out = out->shape[3];
+    size_t HW = H * W, HW_out = H_out * W_out;
+    size_t K = C_out * kH * kW;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    const float* wd = rcre_tensor_f32_data(w);
+    const float* og = out->grad;
+
+    RCRE_Arena* scratch = g_ag_backward_arena;
+    size_t chunk_h = ag_choose_conv_chunk_h(scratch, C_in, K, H, W, false, false);
+    if (chunk_h < H) chunk_h = 0; /* Full-plane col needed for clean GEMM duality; fallback if tight */
+    if (chunk_h == 0) {
+        ag_conv_transpose2d_scalar_bwd(xd, wd, og, x->grad, w->grad,
+                                       N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+        return;
+    }
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
+    float* dcol = (float*)rcre_arena_alloc(scratch, K * HW * sizeof(float), 64);
+    if (!dcol) {
+        rcre_arena_temp_end(tmp);
+        ag_conv_transpose2d_scalar_bwd(xd, wd, og, x->grad, w->grad,
+                                       N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+        return;
+    }
+
+    for (size_t n = 0; n < N; ++n) {
+        const float* x_n  = xd + n * C_in * HW;
+        const float* og_n = og + n * C_out * HW_out;
+        ag_im2col_strip(og_n, C_out, H_out, W_out, kH, kW, stride, padding, 0, H, W, dcol);
+        if (x->grad) {
+            float* xg_n = x->grad + n * C_in * HW;
+            ag_gemm_f32(false, false, C_in, HW, K, 1.0f,
+                        wd, K, dcol, HW, 1.0f, xg_n, HW, scratch);
+        }
+        if (w->grad) {
+            ag_gemm_f32(false, true, C_in, K, HW, 1.0f,
+                        x_n, HW, dcol, HW, 1.0f, w->grad, K, scratch);
+        }
+    }
+    rcre_arena_temp_end(tmp);
+}
+
+/* Weight layout follows PyTorch/ONNX convention: [C_in, C_out, kH, kW] */
+RCRE_Tensor* rcre_autograd_conv_transpose2d(RCRE_TensorTape* tape, RCRE_Tensor* x,
+                                            RCRE_Tensor* weight, size_t stride,
+                                            size_t padding, size_t output_padding) {
+    if (!tape || !ag_is_f32_contig(x) || !ag_is_f32_contig(weight) ||
+        x->ndim != 4 || weight->ndim != 4 || stride == 0 ||
+        x->shape[1] != weight->shape[0]) {
+        return nullptr;
+    }
+    size_t N = x->shape[0], C_in = x->shape[1], H = x->shape[2], W = x->shape[3];
+    size_t C_out = weight->shape[1], kH = weight->shape[2], kW = weight->shape[3];
+    ptrdiff_t ho_s = (ptrdiff_t)((H - 1U) * stride + kH + output_padding) - (ptrdiff_t)(2U * padding);
+    ptrdiff_t wo_s = (ptrdiff_t)((W - 1U) * stride + kW + output_padding) - (ptrdiff_t)(2U * padding);
+    if (ho_s <= 0 || wo_s <= 0) return nullptr;
+    size_t H_out = (size_t)ho_s;
+    size_t W_out = (size_t)wo_s;
+    size_t HW = H * W, HW_out = H_out * W_out;
+    size_t K = C_out * kH * kW;
+
+    RCRE_Tensor* out = rcre_tensor_alloc_4d(tape->arena, N, C_out, H_out, W_out);
+    if (!out) return nullptr;
+
+    const float* xd = rcre_tensor_f32_data(x);
+    const float* wd = rcre_tensor_f32_data(weight);
+    float* od = rcre_tensor_f32_data(out);
+
+    size_t chunk_h = ag_choose_conv_chunk_h(tape->arena, C_in, K, H, W, false, false);
+    if (chunk_h < H) chunk_h = 0;
+    if (chunk_h == 0) {
+        ag_conv_transpose2d_scalar_fwd(xd, wd, od, N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+    } else {
+        RCRE_ArenaTemp tmp = rcre_arena_temp_begin(tape->arena);
+        float* col = (float*)rcre_arena_alloc(tape->arena, K * HW * sizeof(float), 64);
+        if (!col) {
+            rcre_arena_temp_end(tmp);
+            ag_conv_transpose2d_scalar_fwd(xd, wd, od, N, C_in, H, W, C_out, kH, kW, stride, padding, H_out, W_out);
+        } else {
+            memset(od, 0, N * C_out * HW_out * sizeof(float));
+            for (size_t n = 0; n < N; ++n) {
+                ag_gemm_f32(true, false, K, HW, C_in, 1.0f,
+                            wd, K, xd + n * C_in * HW, HW,
+                            0.0f, col, HW, tape->arena);
+                ag_col2im_strip_add(col, C_out, H_out, W_out, kH, kW, stride, padding, 0, H, W,
+                                    od + n * C_out * HW_out);
+            }
+            rcre_arena_temp_end(tmp);
+        }
+    }
+
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out        = out;
+    node->inputs[0]  = x;
+    node->inputs[1]  = weight;
+    node->num_inputs = 2;
+    node->aux[0]     = stride;
+    node->aux[1]     = padding;
+    node->aux[2]     = output_padding;
+    node->backward   = ag_backward_conv_transpose2d;
     return out;
 }

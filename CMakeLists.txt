@@ -53,6 +53,7 @@ set(RCRE_CORE_SRCS
     src/nn/optim.c
     src/nn/data.c
     src/nn/vis.c
+    src/nn/unet.c
     src/hal/cpu_probe.c
     src/hal/hal_dispatch.c
     src/hal/kernels_scalar.c

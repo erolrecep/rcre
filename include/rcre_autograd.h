@@ -22,6 +22,24 @@
 extern "C" {
 #endif
 
+/* Optional opaque GPU context handle (defined in include/extras/rcre_gpu.h). */
+typedef struct RCRE_GpuCtx RCRE_GpuCtx;
+
+/* ========================================================================= */
+/* 0. Optional Thread-Local Execution Context for Autograd GEMM/Conv2D       */
+/* ========================================================================= */
+
+typedef struct RCRE_AutogradExecCtx {
+    RCRE_ThreadPool* pool;        /* Optional threadpool for MT SGEMM (NULL = 1T) */
+    RCRE_GpuCtx*     gpu_ctx;     /* Optional H6 GPU ctx ("metal"/"cuda"/"cpu")   */
+    size_t           gpu_min_ops; /* Min M*N*K FLOPs to offload to GPU (0 = 2M)   */
+} RCRE_AutogradExecCtx;
+
+/** Sets the calling thread's autograd execution context (NULL resets to default 1T CPU). */
+void rcre_autograd_set_exec_ctx(const RCRE_AutogradExecCtx* ctx);
+/** Returns the calling thread's active autograd execution context. */
+RCRE_NODISCARD RCRE_AutogradExecCtx rcre_autograd_get_exec_ctx(void);
+
 /* ========================================================================= */
 /* 1. Scalar Reverse-Mode Automatic Differentiation (DAG / Micrograd-style)   */
 /* ========================================================================= */
@@ -195,8 +213,13 @@ RCRE_NODISCARD RCRE_Tensor* rcre_autograd_reshape(RCRE_TensorTape* tape, RCRE_Te
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_slice_cols(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t col_start, size_t col_width);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_concat_channels(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_upsample2d_nearest(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t scale);
+RCRE_NODISCARD RCRE_Tensor* rcre_autograd_upsample2d_bilinear(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t scale_h, size_t scale_w, bool align_corners);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_avgpool2d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t kernel_size, size_t stride);
+RCRE_NODISCARD RCRE_Tensor* rcre_autograd_maxpool2d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t kernel_size, size_t stride);
+RCRE_NODISCARD RCRE_Tensor* rcre_autograd_center_crop_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t target_h, size_t target_w);
+RCRE_NODISCARD RCRE_Tensor* rcre_autograd_pad_4d(RCRE_TensorTape* tape, RCRE_Tensor* x, size_t pad_top, size_t pad_bottom, size_t pad_left, size_t pad_right, float value);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_conv2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, size_t stride, size_t padding);
+RCRE_NODISCARD RCRE_Tensor* rcre_autograd_conv_transpose2d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* weight, size_t stride, size_t padding, size_t output_padding);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_patchify(RCRE_TensorTape* tape, RCRE_Tensor* img, size_t patch_size);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_unpatchify(RCRE_TensorTape* tape, RCRE_Tensor* tokens, size_t channels, size_t height, size_t width, size_t patch_size);
 RCRE_NODISCARD RCRE_Tensor* rcre_autograd_add_pos_emb_3d(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* pos_emb);
@@ -231,6 +254,40 @@ float rcre_loss_kl_divergence(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, 
  * reconstruction loss on the same tape. Returns the unweighted mean KL value;
  * adds beta * dKL/dmu and beta * dKL/dlogvar into grad_mu->grad / grad_logvar->grad. */
 float rcre_loss_kl_divergence_add(const RCRE_Tensor* mu, const RCRE_Tensor* logvar, float beta, RCRE_Tensor* grad_mu, RCRE_Tensor* grad_logvar);
+
+/* Numerically stable binary cross-entropy with logits. pos_weight <= 0 means 1.0f. */
+float rcre_loss_bce_with_logits(const RCRE_Tensor* logits, const RCRE_Tensor* targets, float pos_weight, RCRE_Tensor* grad_out);
+
+/* Per-pixel softmax cross-entropy for 4D [N, C, H, W] logits and [N * H * W] masks.
+ * class_weights may be NULL; ignore_index = RCRE_NPOS disables ignoring. */
+float rcre_loss_spatial_ce_logits(const RCRE_Tensor* logits, const size_t* masks, const float* class_weights, size_t ignore_index, RCRE_Tensor* grad_out);
+
+/* Differentiable Soft Dice loss over 4D [N, C, H, W] logits.
+ * binary_mode=true applies sigmoid per element; false applies channel softmax against one-hot targets.
+ * Returns unweighted Dice loss; writes loss_weight * dL/dlogits into grad_out->grad (= or +=). */
+float rcre_loss_soft_dice_weighted(const RCRE_Tensor* logits, const RCRE_Tensor* targets, float smooth, bool binary_mode, float loss_weight, bool accumulate_grad, RCRE_Tensor* grad_out);
+float rcre_loss_soft_dice(const RCRE_Tensor* logits, const RCRE_Tensor* targets, float smooth, bool binary_mode, bool accumulate_grad, RCRE_Tensor* grad_out);
+
+/* Edge-preserving restoration losses (MAE L1 and smooth Charbonnier L1). */
+float rcre_loss_l1(const RCRE_Tensor* preds, const RCRE_Tensor* targets, RCRE_Tensor* grad_out);
+float rcre_loss_charbonnier(const RCRE_Tensor* preds, const RCRE_Tensor* targets, float eps, RCRE_Tensor* grad_out);
+
+/* Segmentation evaluation metrics & mask conversion. */
+typedef struct RCRE_SegMetrics {
+    float  mean_iou;
+    float  mean_dice;
+    float  pixel_acc;
+    size_t valid_pixels;
+} RCRE_SegMetrics;
+
+RCRE_NODISCARD int rcre_seg_logits_to_mask(
+    const RCRE_Tensor* logits, float binary_thresh, size_t* out_mask);
+
+RCRE_NODISCARD int rcre_metric_seg_eval(
+    const size_t* pred_masks, const size_t* target_masks,
+    size_t num_pixels, size_t num_classes, size_t ignore_index,
+    float* out_class_iou, float* out_class_dice,
+    RCRE_SegMetrics* out_summary);
 
 /*
  * Returns the index of the first target outside [0, num_classes), or -1 if

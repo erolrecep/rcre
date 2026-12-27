@@ -2882,6 +2882,13 @@ RCRE_NODISCARD int rcre_rng_philox4x32_fill(uint32_t* out, size_t n,
 #endif
 
 /* ========================================================================= */
+/* General-Purpose Production U-Net Engine (rcre_unet)                       */
+/* ========================================================================= */
+#ifndef RCRE_NO_UNET
+#include "rcre_unet.h"
+#endif
+
+/* ========================================================================= */
 /* Data Science Terminal & ASCII Visualizations (rcre_vis_ds)                */
 /* ========================================================================= */
 #ifndef RCRE_NO_VIS_DS
