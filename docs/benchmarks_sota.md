@@ -107,7 +107,7 @@ Captured with `bin/bench_regression --samples 25 --json` (`-std=c2x -O3 -ffp-con
 
 ### 6.1 Heterogeneous 6-Node Edge Cluster OpenMPI 4.1.4 Scaling (`jetson4GB` + `jetson2GB` + `rpi01`–`rpi04`)
 
-Single GCC 13.4.0 binary (`-static-libgcc -DRCRE_HAVE_MPI`, CPU core) launched from `jetson4GB` over Gigabit Ethernet (`--mca pml ob1 --mca btl tcp,self --mca btl_tcp_if_include 192.168.0.0/24 --mca osc pt2pt`). Every run passed **100% bit-identity (`memcmp == 0`, `rc = 0`)** against the serial oracle on rank 0:
+Single GCC 13.4.0 binary (`-static-libgcc -DRCRE_HAVE_MPI`, CPU core) launched from `jetson4GB` over Gigabit Ethernet (`--mca pml ob1 --mca btl tcp,self --mca btl_tcp_if_include eth0 --mca osc pt2pt`). Every run passed **100% bit-identity (`memcmp == 0`, `rc = 0`)** against the serial oracle on rank 0:
 
 | Topology | Ranks | Stencil `512×512` (Serial → Dist) | Stencil `1024×1024` (Serial → Dist) | SpMV `128×128` (Serial → Dist) | Ordered Allreduce | Bit-Identical |
 | :--- | :---: | ---: | ---: | ---: | :--- | :---: |

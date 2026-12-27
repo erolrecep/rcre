@@ -1537,7 +1537,7 @@ rcre_mpi_allreduce_sum_f64   /* ordered ascending-rank fold */
   `clang 16.0.6`):** `6/6` checks bit-identical to serial with exit
   code `0` across `rpi01` local (`-np 2`), `rpi01:1,rpi02:1`, and
   `rpi03:1,rpi04:1` (using `--mca pml ob1 --mca btl tcp,self --mca
-  btl_tcp_if_include 192.168.0.0/24 --mca osc pt2pt`). **Also verified
+  btl_tcp_if_include eth0 --mca osc pt2pt`). **Also verified
   heterogeneously across all 6 edge cluster nodes (`jetson4GB` +
   `jetson2GB` Cortex-A57 Ubuntu 18.04 + `rpi01`–`rpi04` Cortex-A72
   Debian 12, OpenMPI 4.1.4):** compiled once with conda-forge GCC
