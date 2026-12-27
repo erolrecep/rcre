@@ -1,0 +1,46 @@
+name: Notify c-project-builder
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "include/**"
+      - "src/**"
+      - "scripts/amalgamate.py"
+      - "tests/test_framework.h"
+      - "LICENSE"
+      - "apps/rcre/include/**"
+      - "apps/rcre/src/**"
+      - "apps/rcre/scripts/amalgamate.py"
+      - "apps/rcre/tests/test_framework.h"
+      - "apps/rcre/LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-cpb-sync:
+    name: Trigger c-project-builder RCRE Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Dispatch rcre-updated Event
+        env:
+          CPB_DISPATCH_TOKEN: ${{ secrets.CPB_DISPATCH_TOKEN }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CPB_DISPATCH_TOKEN}" ]; then
+            echo "::notice::CPB_DISPATCH_TOKEN is not set. To enable instant push-triggered syncs, add a fine-grained PAT named CPB_DISPATCH_TOKEN (Contents: Read and write on erolrecep/c-project-builder). Scheduled 6-hour sync in c-project-builder remains active without any secret."
+            exit 0
+          fi
+          curl --fail-with-body -sS -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${CPB_DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/erolrecep/c-project-builder/dispatches \
+            -d "{\"event_type\":\"rcre-updated\",\"client_payload\":{\"sha\":\"${GITHUB_SHA_VAL}\",\"ref\":\"${GITHUB_REF_VAL}\"}}"
+          echo "Dispatched rcre-updated to erolrecep/c-project-builder for ${GITHUB_SHA_VAL}"
