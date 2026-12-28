@@ -15,61 +15,54 @@
 
 #include "rcre.h"
 
-void rcre_linalg_gemm_f32(size_t M, size_t N, size_t K, float alpha,
-                          const float* A, size_t lda, const float* B, size_t ldb,
-                          float beta, float* C, size_t ldc) {
-    rcre_hal.gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-}
+RCRE_ENFORCE_NO_HEAP_ALLOC()
 
-void rcre_linalg_gemm_f64(size_t M, size_t N, size_t K, double alpha,
-                          const double* A, size_t lda, const double* B, size_t ldb,
-                          double beta, double* C, size_t ldc) {
-    rcre_hal.gemm_f64(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-}
+#define RCRE_DEFINE_LINALG_GEMM(SUFFIX, TYPE) \
+    void rcre_linalg_gemm_##SUFFIX(size_t M, size_t N, size_t K, TYPE alpha, \
+                                   const TYPE* A, size_t lda, const TYPE* B, size_t ldb, \
+                                   TYPE beta, TYPE* C, size_t ldc) { \
+        rcre_hal.gemm_##SUFFIX(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); \
+    }
 
-void rcre_linalg_gemv_f32(size_t M, size_t N, float alpha,
-                          const float* A, size_t lda, const float* x,
-                          float beta, float* y) {
-    rcre_hal.gemv_f32(M, N, alpha, A, lda, x, beta, y);
-}
+#define RCRE_DEFINE_LINALG_GEMV(SUFFIX, TYPE) \
+    void rcre_linalg_gemv_##SUFFIX(size_t M, size_t N, TYPE alpha, \
+                                   const TYPE* A, size_t lda, const TYPE* x, \
+                                   TYPE beta, TYPE* y) { \
+        rcre_hal.gemv_##SUFFIX(M, N, alpha, A, lda, x, beta, y); \
+    }
 
-void rcre_linalg_gemv_f64(size_t M, size_t N, double alpha,
-                          const double* A, size_t lda, const double* x,
-                          double beta, double* y) {
-    rcre_hal.gemv_f64(M, N, alpha, A, lda, x, beta, y);
-}
+#define RCRE_DEFINE_LINALG_AXPY(SUFFIX, TYPE) \
+    void rcre_linalg_axpy_##SUFFIX(size_t n, TYPE alpha, const TYPE* x, TYPE* y) { \
+        rcre_hal.axpy_##SUFFIX(n, alpha, x, y); \
+    }
 
-void rcre_linalg_axpy_f32(size_t n, float alpha, const float* x, float* y) {
-    rcre_hal.axpy_f32(n, alpha, x, y);
-}
+#define RCRE_DEFINE_LINALG_SCALE(SUFFIX, TYPE) \
+    void rcre_linalg_scale_##SUFFIX(size_t n, TYPE alpha, TYPE* x) { \
+        rcre_hal.scale_##SUFFIX(n, alpha, x); \
+    }
 
-void rcre_linalg_axpy_f64(size_t n, double alpha, const double* x, double* y) {
-    rcre_hal.axpy_f64(n, alpha, x, y);
-}
+#define RCRE_DEFINE_LINALG_DOT(SUFFIX, TYPE) \
+    TYPE rcre_linalg_dot_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
+        return rcre_hal.dot_##SUFFIX(x, y, n); \
+    }
 
-void rcre_linalg_scale_f32(size_t n, float alpha, float* x) {
-    rcre_hal.scale_f32(n, alpha, x);
-}
+#define RCRE_DEFINE_LINALG_SUM(SUFFIX, TYPE) \
+    TYPE rcre_linalg_sum_##SUFFIX(const TYPE* x, size_t n) { \
+        return rcre_hal.sum_##SUFFIX(x, n); \
+    }
 
-void rcre_linalg_scale_f64(size_t n, double alpha, double* x) {
-    rcre_hal.scale_f64(n, alpha, x);
-}
-
-float rcre_linalg_dot_f32(const float* x, const float* y, size_t n) {
-    return rcre_hal.dot_f32(x, y, n);
-}
-
-double rcre_linalg_dot_f64(const double* x, const double* y, size_t n) {
-    return rcre_hal.dot_f64(x, y, n);
-}
-
-float rcre_linalg_sum_f32(const float* x, size_t n) {
-    return rcre_hal.sum_f32(x, n);
-}
-
-double rcre_linalg_sum_f64(const double* x, size_t n) {
-    return rcre_hal.sum_f64(x, n);
-}
+RCRE_DEFINE_LINALG_GEMM(f32, float)
+RCRE_DEFINE_LINALG_GEMM(f64, double)
+RCRE_DEFINE_LINALG_GEMV(f32, float)
+RCRE_DEFINE_LINALG_GEMV(f64, double)
+RCRE_DEFINE_LINALG_AXPY(f32, float)
+RCRE_DEFINE_LINALG_AXPY(f64, double)
+RCRE_DEFINE_LINALG_SCALE(f32, float)
+RCRE_DEFINE_LINALG_SCALE(f64, double)
+RCRE_DEFINE_LINALG_DOT(f32, float)
+RCRE_DEFINE_LINALG_DOT(f64, double)
+RCRE_DEFINE_LINALG_SUM(f32, float)
+RCRE_DEFINE_LINALG_SUM(f64, double)
 
 /* ========================================================================= */
 /* H2 (2.2.0) — Blocked GEMM + triangular solves                             */

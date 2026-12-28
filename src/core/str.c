@@ -10,6 +10,8 @@
 #include "rcre_str.h"
 #include <string.h>
 
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
 /* ========================================================================= */
 /* Internal Helpers (namespaced with rcre_str__ for amalgamation uniqueness) */
 /* ========================================================================= */

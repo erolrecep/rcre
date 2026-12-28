@@ -4,9 +4,7 @@
  */
 
 #include "transformer_internal.h"
-#ifdef RCRE_ENABLE_PROFILING
 #include "rcre_prof.h"
-#endif
 
 /* --------------------------------------------------------------------- */
 /* Sampling scratch (P1 fix): steady-state zero-heap sampling.            */
@@ -184,63 +182,33 @@ int rcre_gpt_generate(
 
 bool rcre_gpt_save_checkpoint(const RCRE_GPTModel *model, const char *filepath) {
     if (!model) return false;
-#ifdef RCRE_ENABLE_PROFILING
-    RCRE_ProfScope prof_z = rcre_prof_scope_begin(rcre_prof_global(), "gpt_save_checkpoint");
-#endif
+    RCRE_PROF_GLOBAL_BEGIN("gpt_save_checkpoint", prof_z);
     FILE *f = fopen(filepath, "wb");
     if (!f) {
-#ifdef RCRE_ENABLE_PROFILING
-        rcre_prof_scope_end(&prof_z);
-#endif
+        RCRE_PROF_GLOBAL_END(prof_z);
         return false;
     }
     const uint32_t magic = 0x31505447u; /* "GPT1" */
     const uint8_t version = RCRE_GPT_CKPT_FORMAT_VERSION;
-    if (fwrite(&magic, sizeof(magic), 1, f) != 1) { fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
-    return false; }
-    if (fwrite(&version, sizeof(version), 1, f) != 1) { fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
-    return false; }
-    if (fwrite(&model->config, sizeof(RCRE_GPTConfig), 1, f) != 1) { fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
-    return false; }
-    if (fwrite(&model->num_params, sizeof(size_t), 1, f) != 1) { fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
-    return false; }
-    if (fwrite(model->params, sizeof(float), model->num_params, f) != model->num_params) { fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
-    return false; }
+    if (fwrite(&magic, sizeof(magic), 1, f) != 1) { fclose(f); RCRE_PROF_GLOBAL_END(prof_z); return false; }
+    if (fwrite(&version, sizeof(version), 1, f) != 1) { fclose(f); RCRE_PROF_GLOBAL_END(prof_z); return false; }
+    if (fwrite(&model->config, sizeof(RCRE_GPTConfig), 1, f) != 1) { fclose(f); RCRE_PROF_GLOBAL_END(prof_z); return false; }
+    if (fwrite(&model->num_params, sizeof(size_t), 1, f) != 1) { fclose(f); RCRE_PROF_GLOBAL_END(prof_z); return false; }
+    if (fwrite(model->params, sizeof(float), model->num_params, f) != model->num_params) { fclose(f); RCRE_PROF_GLOBAL_END(prof_z); return false; }
     fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_io_record(rcre_prof_global(), true,
+    RCRE_PROF_GLOBAL_IO(true,
                         (sizeof(magic) + sizeof(version) + sizeof(RCRE_GPTConfig) + sizeof(size_t)) +
                         (size_t)model->num_params * sizeof(float));
-    rcre_prof_scope_end(&prof_z);
-#endif
+    RCRE_PROF_GLOBAL_END(prof_z);
     return true;
 }
 
 bool rcre_gpt_load_checkpoint(RCRE_GPTModel *model, const char *filepath) {
     if (!model) return false;
-#ifdef RCRE_ENABLE_PROFILING
-    RCRE_ProfScope prof_z = rcre_prof_scope_begin(rcre_prof_global(), "gpt_load_checkpoint");
-#endif
+    RCRE_PROF_GLOBAL_BEGIN("gpt_load_checkpoint", prof_z);
     FILE *f = fopen(filepath, "rb");
     if (!f) {
-#ifdef RCRE_ENABLE_PROFILING
-        rcre_prof_scope_end(&prof_z);
-#endif
+        RCRE_PROF_GLOBAL_END(prof_z);
         return false;
     }
     uint32_t magic = 0;
@@ -264,11 +232,9 @@ bool rcre_gpt_load_checkpoint(RCRE_GPTModel *model, const char *filepath) {
     if (ok) ok = (fread(&count, sizeof(size_t), 1, f) == 1) && (count == model->num_params);
     if (ok) ok = (fread(model->params, sizeof(float), count, f) == count);
     fclose(f);
-#ifdef RCRE_ENABLE_PROFILING
-    if (ok) rcre_prof_io_record(rcre_prof_global(), false,
+    if (ok) RCRE_PROF_GLOBAL_IO(false,
                                 (sizeof(uint32_t) + sizeof(uint8_t) + sizeof(RCRE_GPTConfig) + sizeof(size_t)) +
                                 (size_t)model->num_params * sizeof(float));
-    rcre_prof_scope_end(&prof_z);
-#endif
+    RCRE_PROF_GLOBAL_END(prof_z);
     return ok;
 }

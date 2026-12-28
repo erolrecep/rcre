@@ -8,19 +8,10 @@
 #include "rcre.h"
 #include <string.h>
 
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
 RCRE_NODISCARD size_t rcre_dtype_size(RCRE_DType dtype) {
-    switch (dtype) {
-        case RCRE_DTYPE_U8:   return 1;
-        case RCRE_DTYPE_I8:   return 1;
-        case RCRE_DTYPE_F16:  return 2;
-        case RCRE_DTYPE_BF16: return 2;
-        case RCRE_DTYPE_I32:    return 4;
-        case RCRE_DTYPE_F32:    return 4;
-        case RCRE_DTYPE_STR_ID: return 4;
-        case RCRE_DTYPE_I64:    return 8;
-        case RCRE_DTYPE_F64:  return 8;
-        default:              return 0;
-    }
+    return RCRE_DTYPE_SIZE(dtype);
 }
 
 RCRE_NODISCARD size_t rcre_tensor_numel(const RCRE_Tensor* t) {
@@ -33,7 +24,7 @@ RCRE_NODISCARD size_t rcre_tensor_numel(const RCRE_Tensor* t) {
 }
 
 RCRE_NODISCARD size_t rcre_tensor_nbytes(const RCRE_Tensor* t) {
-    return rcre_tensor_numel(t) * rcre_dtype_size(t->dtype);
+    return rcre_tensor_numel(t) * RCRE_DTYPE_SIZE(t->dtype);
 }
 
 RCRE_NODISCARD bool rcre_tensor_is_contiguous(const RCRE_Tensor* t) {
@@ -116,7 +107,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_tensor_slice(const RCRE_Tensor* src,
 
     dst = *src;
     size_t offset_elements = 0;
-    size_t elem_size = rcre_dtype_size(src->dtype);
+    size_t elem_size = RCRE_DTYPE_SIZE(src->dtype);
 
     for (uint8_t i = 0; i < src->ndim; ++i) {
         if (starts[i] > ends[i] || ends[i] > src->shape[i]) {
@@ -297,22 +288,19 @@ static int rcre_tensor_binary_broadcast(
     const RCRE_Tensor* a, const RCRE_Tensor* b,
     RCRE_Arena* arena, RCRE_Tensor* dst, bool is_mul
 ) {
-    if (!a || !b || !a->data || !b->data || !arena || !dst ||
-        a->dtype != RCRE_DTYPE_F32 || b->dtype != RCRE_DTYPE_F32) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(a && b && a->data && b->data && arena && dst &&
+                   a->dtype == RCRE_DTYPE_F32 && b->dtype == RCRE_DTYPE_F32);
 
     size_t out_shape[RCRE_MAX_DIMS] = {0};
     uint8_t out_ndim = 0;
-    int rc = rcre_tensor_broadcast_shape(a->shape, a->ndim, b->shape, b->ndim, out_shape, &out_ndim);
-    if (rc != RCRE_OK) return rc;
+    RCRE_TRY(rcre_tensor_broadcast_shape(a->shape, a->ndim, b->shape, b->ndim, out_shape, &out_ndim));
 
     RCRE_Tensor va = rcre_tensor_broadcast_to(a, out_shape, out_ndim);
     RCRE_Tensor vb = rcre_tensor_broadcast_to(b, out_shape, out_ndim);
-    if (!va.data || !vb.data) return RCRE_ERR_SHAPE_MISMATCH;
+    if (RCRE_UNLIKELY(!va.data || !vb.data)) return RCRE_ERR_SHAPE_MISMATCH;
 
     *dst = rcre_tensor_create(out_shape, out_ndim, RCRE_DTYPE_F32, a->layout, arena);
-    if (!dst->data) return RCRE_ERR_OUT_OF_MEMORY;
+    RCRE_CHECK_OOM(dst->data);
 
     const float* pa = (const float*)va.data;
     const float* pb = (const float*)vb.data;

@@ -60,6 +60,60 @@ RCRE_NODISCARD uint32_t rcre_abi_version(void);
 #endif
 
 /* ========================================================================= */
+/* Compiler Hints, Utility, Error-Flow & Zero-Malloc Guard Macros            */
+/* ========================================================================= */
+
+#if defined(__GNUC__) || defined(__clang__)
+  #define RCRE_LIKELY(x)   __builtin_expect(!!(x), 1)
+  #define RCRE_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+  #define RCRE_LIKELY(x)   (!!(x))
+  #define RCRE_UNLIKELY(x) (!!(x))
+#endif
+
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+  #define RCRE_ALIGNOF(T) alignof(T)
+#else
+  #define RCRE_ALIGNOF(T) _Alignof(T)
+#endif
+
+#define RCRE_ARRAY_LEN(arr) (sizeof(arr) / sizeof((arr)[0]))
+
+#define RCRE_STRINGIFY_(x) #x
+#define RCRE_STRINGIFY(x)  RCRE_STRINGIFY_(x)
+#define RCRE_CONCAT_(a, b) a ## b
+#define RCRE_CONCAT(a, b)  RCRE_CONCAT_(a, b)
+
+#ifndef RCRE_DEFAULT_ALIGNMENT
+  #define RCRE_DEFAULT_ALIGNMENT 64U
+#endif
+
+#if !defined(RCRE_IMPLEMENTATION) && (defined(__GNUC__) || defined(__clang__))
+  #define RCRE_ENFORCE_NO_HEAP_ALLOC() \
+      _Pragma("GCC poison malloc calloc realloc free")
+#else
+  #define RCRE_ENFORCE_NO_HEAP_ALLOC()
+#endif
+
+#define RCRE_TRY(expr) do { \
+    int rcre_try_rc_ = (expr); \
+    if (RCRE_UNLIKELY(rcre_try_rc_ != RCRE_OK)) return rcre_try_rc_; \
+} while (0)
+
+#define RCRE_TRY_GOTO(expr, rc_var, label) do { \
+    (rc_var) = (expr); \
+    if (RCRE_UNLIKELY((rc_var) != RCRE_OK)) goto label; \
+} while (0)
+
+#define RCRE_CHECK_ARG(cond) do { \
+    if (RCRE_UNLIKELY(!(cond))) return RCRE_ERR_INVALID_ARG; \
+} while (0)
+
+#define RCRE_CHECK_OOM(ptr) do { \
+    if (RCRE_UNLIKELY(!(ptr))) return RCRE_ERR_OUT_OF_MEMORY; \
+} while (0)
+
+/* ========================================================================= */
 /* Debug Hooks                                                               */
 /* ========================================================================= */
 
@@ -72,35 +126,82 @@ RCRE_NODISCARD uint32_t rcre_abi_version(void);
   #endif
 #endif
 
+#if defined(RCRE_DEBUG) && !defined(RCRE_FREESTANDING)
+void rcre_debug_assert_fail(const char* expr, const char* file, int line, const char* func);
+#define RCRE_DEBUG_ASSERT(cond) do { \
+    if (RCRE_UNLIKELY(!(cond))) { \
+        rcre_debug_assert_fail(#cond, __FILE__, __LINE__, __func__); \
+    } \
+} while (0)
+#else
+#define RCRE_DEBUG_ASSERT(cond) ((void)0)
+#endif
+
 /* ========================================================================= */
-/* Status & Error Codes                                                      */
+/* Status & Error Codes (X-Macro Single Source of Truth)                     */
 /* ========================================================================= */
 
+#define RCRE_STATUS_LIST(X) \
+    X(RCRE_OK,                  0, "OK") \
+    X(RCRE_ERR_INVALID_ARG,    -1, "Invalid argument") \
+    X(RCRE_ERR_OUT_OF_MEMORY,  -2, "Out of memory") \
+    X(RCRE_ERR_SHAPE_MISMATCH, -3, "Shape mismatch") \
+    X(RCRE_ERR_UNSUPPORTED_OP, -4, "Unsupported operation") \
+    X(RCRE_ERR_TIMEOUT,        -5, "Timeout") \
+    X(RCRE_ERR_IO,             -6, "I/O error")
+
 typedef enum {
-    RCRE_OK                  =  0,
-    RCRE_ERR_INVALID_ARG     = -1,
-    RCRE_ERR_OUT_OF_MEMORY   = -2,
-    RCRE_ERR_SHAPE_MISMATCH  = -3,
-    RCRE_ERR_UNSUPPORTED_OP  = -4,
-    RCRE_ERR_TIMEOUT         = -5,
-    RCRE_ERR_IO              = -6
+#define RCRE_STATUS_ENUM_(name, val, msg) name = (val),
+    RCRE_STATUS_LIST(RCRE_STATUS_ENUM_)
+#undef RCRE_STATUS_ENUM_
 } RCRE_Status;
 
+RCRE_NODISCARD static inline const char* rcre_status_str(RCRE_Status status) {
+    switch (status) {
+#define RCRE_STATUS_CASE_(name, val, msg) case name: return (msg);
+        RCRE_STATUS_LIST(RCRE_STATUS_CASE_)
+#undef RCRE_STATUS_CASE_
+        default: return "Unknown error";
+    }
+}
+
 /* ========================================================================= */
-/* Data Types & Layouts                                                      */
+/* Data Types & Layouts (X-Macro Single Source of Truth)                     */
 /* ========================================================================= */
 
+/* X(enum_name, id, byte_size, st_name, npy_descr, dl_code, dl_bits, arrow_fmt)
+ * dl_code: 0=INT, 1=UINT, 2=FLOAT, 4=BFLOAT, 255=UNSUPPORTED */
+#define RCRE_DTYPE_LIST(X) \
+    X(RCRE_DTYPE_U8,     0, 1, "U8",   "|u1",   1,  8, "C") \
+    X(RCRE_DTYPE_I32,    1, 4, "I32",  "<i4",   0, 32, "i") \
+    X(RCRE_DTYPE_I64,    2, 8, "I64",  "<i8",   0, 64, "l") \
+    X(RCRE_DTYPE_F32,    3, 4, "F32",  "<f4",   2, 32, "f") \
+    X(RCRE_DTYPE_F16,    4, 2, "F16",  "<f2",   2, 16, "e") \
+    X(RCRE_DTYPE_BF16,   5, 2, "BF16", "<b2",   4, 16, "b") \
+    X(RCRE_DTYPE_I8,     6, 1, "I8",   "|i1",   0,  8, "c") \
+    X(RCRE_DTYPE_F64,    7, 8, "F64",  "<f8",   2, 64, "g") \
+    X(RCRE_DTYPE_STR_ID, 8, 4, nullptr, nullptr, 255, 0, nullptr)
+
 typedef enum {
-    RCRE_DTYPE_U8   = 0, /* 8-bit unsigned integer (image pixels, quantized bins) */
-    RCRE_DTYPE_I32  = 1, /* 32-bit signed integer (class labels, indices)          */
-    RCRE_DTYPE_I64  = 2, /* 64-bit signed integer (token IDs, Arrow/NumPy int64)   */
-    RCRE_DTYPE_F32  = 3, /* 32-bit single precision float                         */
-    RCRE_DTYPE_F16  = 4, /* 16-bit IEEE 754-2008 half precision float             */
-    RCRE_DTYPE_BF16 = 5, /* 16-bit Google Brain bfloat16 format                   */
-    RCRE_DTYPE_I8     = 6, /* 8-bit signed quantized integer                        */
-    RCRE_DTYPE_F64    = 7, /* 64-bit IEEE-754 double precision (HPC scientific, H0) */
-    RCRE_DTYPE_STR_ID = 8  /* 32-bit dictionary-encoded string ID (RCRE_StrPool)    */
+#define RCRE_DTYPE_ENUM_(name, id, sz, st, npy, dlc, dlb, arrow) name = (id),
+    RCRE_DTYPE_LIST(RCRE_DTYPE_ENUM_)
+#undef RCRE_DTYPE_ENUM_
+    RCRE_DTYPE_COUNT
 } RCRE_DType;
+
+RCRE_NODISCARD static inline size_t rcre_dtype_size_inline(RCRE_DType dtype) {
+    static const uint8_t s_dtype_sizes[RCRE_DTYPE_COUNT] = {
+#define RCRE_DTYPE_SIZE_ENTRY_(name, id, sz, st, npy, dlc, dlb, arrow) [name] = (uint8_t)(sz),
+        RCRE_DTYPE_LIST(RCRE_DTYPE_SIZE_ENTRY_)
+#undef RCRE_DTYPE_SIZE_ENTRY_
+    };
+    if (RCRE_UNLIKELY((unsigned)dtype >= (unsigned)RCRE_DTYPE_COUNT)) {
+        return 0U;
+    }
+    return (size_t)s_dtype_sizes[(unsigned)dtype];
+}
+
+#define RCRE_DTYPE_SIZE(dt) rcre_dtype_size_inline((dt))
 
 typedef enum {
     RCRE_LAYOUT_UNKNOWN = 0,
@@ -162,6 +263,45 @@ RCRE_NODISCARD int rcre_arena_from_buffer(RCRE_Arena* arena, void* backing_buffe
  * remainder can therefore fail even though `size <= free_capacity`.
  */
 RCRE_NODISCARD void* rcre_arena_alloc(RCRE_Arena* arena, size_t size, size_t align);
+
+/**
+ * @brief Inline overflow-checked bump-pointer allocator powering typed arena macros.
+ */
+RCRE_NODISCARD static inline void* rcre_arena_alloc_fast(RCRE_Arena* arena, size_t count, size_t elem_size, size_t align) {
+    if (RCRE_UNLIKELY(!arena || !arena->buffer || count == 0 || elem_size == 0)) {
+        return nullptr;
+    }
+    if (RCRE_UNLIKELY(count > SIZE_MAX / elem_size)) {
+        return nullptr;
+    }
+    size_t size = count * elem_size;
+    if (align == 0) {
+        align = RCRE_DEFAULT_ALIGNMENT;
+    }
+    if (RCRE_UNLIKELY((align & (align - 1U)) != 0U)) {
+        return nullptr;
+    }
+    uintptr_t current_ptr = (uintptr_t)(arena->buffer + arena->offset);
+    uintptr_t aligned_ptr = (current_ptr + (align - 1U)) & ~((uintptr_t)(align - 1U));
+    size_t padding = (size_t)(aligned_ptr - current_ptr);
+    if (RCRE_UNLIKELY(padding > arena->capacity - arena->offset ||
+                      size > (arena->capacity - arena->offset) - padding)) {
+        return nullptr;
+    }
+    arena->offset += padding + size;
+    if (arena->offset > arena->high_watermark) {
+        arena->high_watermark = arena->offset;
+    }
+    arena->alloc_count++;
+    return (void*)aligned_ptr;
+}
+
+#define RCRE_ARENA_PUSH(arena, T) \
+    ((T*)rcre_arena_alloc_fast((arena), 1U, sizeof(T), RCRE_ALIGNOF(T)))
+#define RCRE_ARENA_PUSH_ARRAY(arena, T, count) \
+    ((T*)rcre_arena_alloc_fast((arena), (count), sizeof(T), RCRE_ALIGNOF(T)))
+#define RCRE_ARENA_PUSH_ALIGNED(arena, T, count, align) \
+    ((T*)rcre_arena_alloc_fast((arena), (count), sizeof(T), (align)))
 
 /**
  * @brief Resets the arena offset back to zero in O(1) time without freeing OS memory.
@@ -229,6 +369,15 @@ RCRE_NODISCARD RCRE_Slice rcre_slice_from_cstr(const char* cstr);
 RCRE_NODISCARD RCRE_Slice rcre_slice_sub(RCRE_Slice s, size_t start, size_t end);
 RCRE_NODISCARD bool rcre_slice_eq(RCRE_Slice a, RCRE_Slice b);
 RCRE_NODISCARD bool rcre_slice_eq_cstr(RCRE_Slice a, const char* cstr);
+
+#define RCRE_SLICE_LIT(lit) \
+    ((RCRE_Slice){ \
+        .data = (sizeof(lit) > 1U) ? (const uint8_t*)(lit) : nullptr, \
+        .len  = sizeof(lit) - 1U \
+    })
+
+#define RCRE_SLICE_EQ_LIT(s, lit) \
+    rcre_slice_eq((s), RCRE_SLICE_LIT(lit))
 RCRE_NODISCARD bool rcre_slice_starts_with(RCRE_Slice s, RCRE_Slice prefix);
 RCRE_NODISCARD bool rcre_slice_ends_with(RCRE_Slice s, RCRE_Slice suffix);
 RCRE_NODISCARD RCRE_Slice rcre_slice_trim_ascii(RCRE_Slice s);
@@ -284,6 +433,12 @@ RCRE_NODISCARD static inline float* rcre_tensor_f32_data(const RCRE_Tensor* t) {
 RCRE_NODISCARD RCRE_Tensor rcre_tensor_create(const size_t* shape, uint8_t ndim, 
                                              RCRE_DType dtype, RCRE_Layout layout, 
                                              RCRE_Arena* arena);
+
+#define RCRE_TENSOR_CREATE_SHAPE(dtype, layout, arena, ...) \
+    rcre_tensor_create( \
+        (const size_t[]){ __VA_ARGS__ }, \
+        (uint8_t)(sizeof((const size_t[]){ __VA_ARGS__ }) / sizeof(size_t)), \
+        (dtype), (layout), (arena))
 
 /**
  * @brief Wraps an existing external memory buffer into an RCRE_Tensor view.
@@ -2854,11 +3009,7 @@ typedef RCRE_Slice RCRE_StrView;
  * @brief Constructs a zero-cost RCRE_Slice from a C string literal at compile time.
  *        Zero strlen() overhead; empty literal "" yields rcre_slice_empty().
  */
-#define RCRE_STR(lit)                                                        \
-    ((RCRE_Slice){                                                           \
-        .data = (sizeof(lit) > 1U) ? (const uint8_t*)(lit) : nullptr,        \
-        .len  = sizeof(lit) - 1U                                             \
-    })
+#define RCRE_STR(lit) RCRE_SLICE_LIT(lit)
 
 /**
  * @brief printf-family format specifier & argument pair for non-NUL slices.
@@ -3778,8 +3929,10 @@ RCRE_NODISCARD int rcre_codec_save_jpeg(const RCRE_Tensor* img, const char* file
 /* 2. Minimal Zero-Dependency ONNX Protobuf Inference Subset                 */
 /* ========================================================================= */
 
-#define RCRE_ONNX_MAX_NODES   128
-#define RCRE_ONNX_MAX_TENSORS 256
+#define RCRE_ONNX_MAX_NODES   512
+#define RCRE_ONNX_MAX_TENSORS 1024
+#define RCRE_ONNX_MAX_NAME    128
+#define RCRE_ONNX_MAX_INPUTS  6
 
 typedef enum {
     RCRE_ONNX_OP_UNKNOWN = 0,
@@ -3790,38 +3943,84 @@ typedef enum {
     RCRE_ONNX_OP_SOFTMAX,
     RCRE_ONNX_OP_CONV,
     RCRE_ONNX_OP_MAXPOOL,
-    RCRE_ONNX_OP_GLOBAL_AVG_POOL
+    RCRE_ONNX_OP_GLOBAL_AVG_POOL,
+    /* U-Net & modern vision extensions */
+    RCRE_ONNX_OP_AVGPOOL,
+    RCRE_ONNX_OP_CONV_TRANSPOSE,
+    RCRE_ONNX_OP_RESIZE,
+    RCRE_ONNX_OP_CONCAT,
+    RCRE_ONNX_OP_GROUP_NORM,
+    RCRE_ONNX_OP_BATCH_NORM,
+    RCRE_ONNX_OP_INSTANCE_NORM,
+    RCRE_ONNX_OP_SIGMOID,
+    RCRE_ONNX_OP_LEAKY_RELU,
+    RCRE_ONNX_OP_SILU,
+    RCRE_ONNX_OP_TANH,
+    RCRE_ONNX_OP_MUL,
+    RCRE_ONNX_OP_SUB,
+    RCRE_ONNX_OP_DIV,
+    RCRE_ONNX_OP_CLIP,
+    RCRE_ONNX_OP_SLICE,
+    RCRE_ONNX_OP_PAD,
+    RCRE_ONNX_OP_CONSTANT,
+    RCRE_ONNX_OP_IDENTITY,
+    RCRE_ONNX_OP_CAST
 } RCRE_ONNXOpType;
 
 typedef struct {
-    char*  name;
-    float* data;
-    size_t dims[4];
-    uint8_t ndim;
-    size_t numel;
+    char*    name;
+    float*   data;       /* Populated for FLOAT (1) and FLOAT16 (10, auto-converted) */
+    int64_t* i64_data;   /* Populated for INT64 (7)                                  */
+    int      data_type;  /* ONNX TensorProto.DataType: 1=F32, 7=I64, 10=F16          */
+    size_t   dims[4];
+    uint8_t  ndim;
+    size_t   numel;
 } RCRE_ONNXTensor;
 
 typedef struct {
     RCRE_ONNXOpType op;
-    char            inputs[4][64];
+    char            inputs[RCRE_ONNX_MAX_INPUTS][RCRE_ONNX_MAX_NAME];
     size_t          n_inputs;
-    char            output[64];
+    char            output[RCRE_ONNX_MAX_NAME];
     int             stride;
+    int             stride_h;
+    int             stride_w;
     int             pad;
+    int             pad_top;
+    int             pad_left;
+    int             pad_bottom;
+    int             pad_right;
     int             kernel;
+    int             kernel_h;
+    int             kernel_w;
+    int             out_pad_h;
+    int             out_pad_w;
     int             trans_b;
+    int             axis;
+    int             num_groups;
+    float           eps;
+    float           alpha;
+    char            mode[32];       /* "nearest", "linear", "constant"          */
+    char            coord_mode[32]; /* "half_pixel", "align_corners", "asymmetric" */
+    bool            has_const_val;
+    RCRE_ONNXTensor const_val;
 } RCRE_ONNXNode;
 
 typedef struct {
-    char            input_name[64];
-    char            output_name[64];
-    RCRE_ONNXTensor initializers[RCRE_ONNX_MAX_TENSORS];
-    size_t          n_init;
-    RCRE_ONNXNode   nodes[RCRE_ONNX_MAX_NODES];
-    size_t          n_nodes;
+    char             input_name[RCRE_ONNX_MAX_NAME];
+    char             output_name[RCRE_ONNX_MAX_NAME];
+    char             graph_inputs[8][RCRE_ONNX_MAX_NAME];
+    size_t           n_graph_inputs;
+    RCRE_ONNXTensor* initializers;
+    size_t           n_init;
+    size_t           init_cap;
+    RCRE_ONNXNode*   nodes;
+    size_t           n_nodes;
+    size_t           node_cap;
 } RCRE_ONNXModel;
 
 RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNXModel* out_model);
+RCRE_NODISCARD int rcre_onnx_load_file(const char* filepath, RCRE_ONNXModel* out_model);
 RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor* input,
                                  RCRE_Arena* arena, RCRE_Tensor* output);
 void rcre_onnx_free(RCRE_ONNXModel* model);
@@ -3882,6 +4081,13 @@ RCRE_NODISCARD size_t rcre_onnx_build_mlp_protobuf(
 /* ========================================================================= */
 #ifndef RCRE_NO_RECON
 /* [rcre_recon.h omitted in --profile=cv] */
+#endif
+
+/* ========================================================================= */
+/* General-Purpose Production U-Net Engine (rcre_unet)                       */
+/* ========================================================================= */
+#ifndef RCRE_NO_UNET
+/* [rcre_unet.h omitted in --profile=cv] */
 #endif
 
 /* ========================================================================= */
@@ -4082,6 +4288,20 @@ bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath);
 #define RCRE_PROFILE_END(var_) \
     rcre_prof_scope_end(&(var_))
 
+/* Compile-out global engine profiling macros (0 instructions when disabled) */
+#ifdef RCRE_ENABLE_PROFILING
+  #define RCRE_PROF_GLOBAL_BEGIN(name_, var_) \
+      RCRE_ProfScope var_ = rcre_prof_scope_begin(rcre_prof_global(), (name_))
+  #define RCRE_PROF_GLOBAL_END(var_) \
+      rcre_prof_scope_end(&(var_))
+  #define RCRE_PROF_GLOBAL_IO(is_write_, bytes_) \
+      rcre_prof_io_record(rcre_prof_global(), (is_write_), (bytes_))
+#else
+  #define RCRE_PROF_GLOBAL_BEGIN(name_, var_)    ((void)0)
+  #define RCRE_PROF_GLOBAL_END(var_)             ((void)0)
+  #define RCRE_PROF_GLOBAL_IO(is_write_, bytes_) ((void)0)
+#endif
+
 #ifdef __cplusplus
 }
 #endif
@@ -4100,6 +4320,49 @@ bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath);
 #ifndef RCRE_HAL_INTERNAL_H
 #define RCRE_HAL_INTERNAL_H
 
+
+/* Centralized compile-time ISA build predicates */
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  #define RCRE_BUILD_ARM_NEON 1
+#else
+  #define RCRE_BUILD_ARM_NEON 0
+#endif
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+  #define RCRE_BUILD_ARM_I8MM 1
+#else
+  #define RCRE_BUILD_ARM_I8MM 0
+#endif
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+  #define RCRE_BUILD_ARM_DOTPROD 1
+#else
+  #define RCRE_BUILD_ARM_DOTPROD 0
+#endif
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+  #define RCRE_BUILD_ARM_BF16 1
+#else
+  #define RCRE_BUILD_ARM_BF16 0
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX512F__) || defined(__clang__) || defined(__GNUC__))
+  #define RCRE_BUILD_X86_AVX512 1
+#else
+  #define RCRE_BUILD_X86_AVX512 0
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
+  #define RCRE_BUILD_X86_AVX2 1
+#else
+  #define RCRE_BUILD_X86_AVX2 0
+#endif
+
+#if defined(__wasm_simd128__)
+  #define RCRE_BUILD_WASM_SIMD 1
+#else
+  #define RCRE_BUILD_WASM_SIMD 0
+#endif
 
 /* Scalar Reference Micro-Kernels */
 void rcre_scalar_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
@@ -4169,7 +4432,7 @@ float  rcre_scalar_sum_f32(const float* x, size_t n);
 double rcre_scalar_sum_f64(const double* x, size_t n);
 
 /* ARM NEON 128-bit Micro-Kernels */
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if RCRE_BUILD_ARM_NEON
 void rcre_neon_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
                         const float* A, size_t lda, 
                         const float* B, size_t ldb, 
@@ -4222,19 +4485,19 @@ void rcre_neon_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
                          const uint16_t* A, size_t lda,
                          const uint16_t* B, size_t ldb,
                          float beta, float* C, size_t ldc);
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if RCRE_BUILD_ARM_BF16
 void rcre_neon_gemm_bf16_bfmmla(size_t M, size_t N, size_t K, float alpha,
                                 const uint16_t* A, size_t lda,
                                 const uint16_t* B, size_t ldb,
                                 float beta, float* C, size_t ldc);
 #endif
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+#if RCRE_BUILD_ARM_DOTPROD
 void rcre_neon_gemm_i8_sdot(size_t M, size_t N, size_t K,
                             const int8_t* A, size_t lda,
                             const int8_t* B, size_t ldb,
                             int32_t* C, size_t ldc);
 #endif
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if RCRE_BUILD_ARM_I8MM
 void rcre_neon_gemm_i8_i8mm(size_t M, size_t N, size_t K,
                             const int8_t* A, size_t lda,
                             const int8_t* B, size_t ldb,
@@ -4249,7 +4512,7 @@ double rcre_neon_sum_f64(const double* x, size_t n);
 #endif
 
 /* x86 AVX2 256-bit Micro-Kernels (runtime-dispatched on Clang/GCC even without global -mavx2) */
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX2
 
 /* H0 (2.1.0): F64 cells — AVX2 256-bit / 4-wide doubles */
 void rcre_avx2_gemm_f64(size_t M, size_t N, size_t K, double alpha,
@@ -4344,7 +4607,7 @@ void rcre_avx2_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
 #endif
 
 /* x86 AVX-512 512-bit Micro-Kernels */
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX512F__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX512
 void rcre_avx512_gemm_f32(size_t M, size_t N, size_t K, float alpha,
                           const float* A, size_t lda,
                           const float* B, size_t ldb,
@@ -4360,7 +4623,7 @@ void rcre_avx512_axpy_f32(size_t n, float alpha, const float* x, float* y);
 #endif
 
 /* WebAssembly 128-bit SIMD Micro-Kernels */
-#if defined(__wasm_simd128__)
+#if RCRE_BUILD_WASM_SIMD
 void rcre_wasm_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
                         const float* A, size_t lda, 
                         const float* B, size_t ldb, 
@@ -9738,7 +10001,7 @@ static atomic_int s_hal_state = 0;
 static void rcre_hal_select_backend(void) {
     uint32_t feats = rcre_cpu_get_features();
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if RCRE_BUILD_ARM_NEON
     if (feats & RCRE_CPU_FEAT_NEON) {
         rcre_hal.backend_name   = "ARM NEON 128-bit";
         rcre_hal.cpu_features   = feats;
@@ -9746,12 +10009,12 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.gemv_f32       = rcre_neon_gemv_f32;
         rcre_hal.dot_f32        = rcre_neon_dot_f32;
         rcre_hal.dot_i8         = rcre_neon_dot_i8;
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if RCRE_BUILD_ARM_I8MM
         if (feats & RCRE_CPU_FEAT_ARM_I8MM) {
             rcre_hal.gemm_i8    = rcre_neon_gemm_i8_i8mm;
         } else
 #endif
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+#if RCRE_BUILD_ARM_DOTPROD
         if (feats & RCRE_CPU_FEAT_ARM_DOTPROD) {
             rcre_hal.gemm_i8    = rcre_neon_gemm_i8_sdot;
         } else
@@ -9762,7 +10025,7 @@ static void rcre_hal_select_backend(void) {
 /* On Apple Silicon (M-series), NEON vbfmmlaq_f32 tops out at ~63 GF/s
  * while NEON BF16->F32 widening into the 8x12 FMLA micro-kernel sustains
  * >104 GF/s. Non-Apple ARMv8.6+ servers (e.g. Graviton 3/4) use BFMMLA. */
-#if !defined(__APPLE__) && defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if !defined(__APPLE__) && RCRE_BUILD_ARM_BF16
         if (feats & RCRE_CPU_FEAT_ARM_BF16) {
             rcre_hal.gemm_bf16  = rcre_neon_gemm_bf16_bfmmla;
         } else
@@ -9794,7 +10057,7 @@ static void rcre_hal_select_backend(void) {
 
 /* H0: AVX-512 is checked BEFORE AVX2 — an AVX-512 host gets 8-wide f64,
  * keeping the 512-bit F32 cells. */
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX512F__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX512
     if (feats & RCRE_CPU_FEAT_AVX512F) {
         rcre_hal.backend_name   = "x86 AVX-512 512-bit";
         rcre_hal.cpu_features   = feats;
@@ -9828,7 +10091,7 @@ static void rcre_hal_select_backend(void) {
     }
 #endif
 
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX2
     if (feats & RCRE_CPU_FEAT_AVX2) {
         rcre_hal.backend_name   = "x86 AVX2 256-bit";
         rcre_hal.cpu_features   = feats;
@@ -9860,7 +10123,7 @@ static void rcre_hal_select_backend(void) {
     }
 #endif
 
-#if defined(__wasm_simd128__)
+#if RCRE_BUILD_WASM_SIMD
     if (feats & RCRE_CPU_FEAT_WASM_SIMD) {
         rcre_hal.backend_name   = "WebAssembly SIMD 128-bit";
         rcre_hal.cpu_features   = feats;
@@ -9977,7 +10240,7 @@ void rcre_hal_gemm_f32_mt(RCRE_ThreadPool* pool,
     }
 
     bool split_m = (M >= N);
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if RCRE_BUILD_ARM_NEON
     const size_t nr_align = 12U;
 #else
     const size_t nr_align = 16U;
@@ -10016,20 +10279,24 @@ __attribute__((constructor)) static void rcre_hal_auto_init(void) {
  */
 
 #ifndef RCRE_FREESTANDING
+#include <stdio.h>
 #include <stdlib.h>
 #endif
 #include <string.h>
 
-#define RCRE_DEFAULT_ALIGNMENT 64
+#if defined(RCRE_DEBUG) && !defined(RCRE_FREESTANDING)
+void rcre_debug_assert_fail(const char* expr, const char* file, int line, const char* func) {
+    fprintf(stderr, "[RCRE ASSERT FAILED] %s:%d (%s): %s\n", file, line, func, expr);
+    abort();
+}
+#endif
 
 uint32_t rcre_abi_version(void) {
     return RCRE_ABI_VERSION;
 }
 
 RCRE_NODISCARD int rcre_arena_from_buffer(RCRE_Arena* arena, void* backing_buffer, size_t capacity) {
-    if (!arena || !backing_buffer || capacity == 0) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(arena && backing_buffer && capacity > 0);
     arena->buffer         = (uint8_t*)backing_buffer;
     arena->capacity       = capacity;
     arena->offset         = 0;
@@ -10085,33 +10352,7 @@ RCRE_NODISCARD RCRE_Arena* rcre_arena_create(size_t capacity) {
 #endif /* !RCRE_FREESTANDING */
 
 RCRE_NODISCARD void* rcre_arena_alloc(RCRE_Arena* arena, size_t size, size_t align) {
-    if (!arena || !arena->buffer || size == 0) {
-        return NULL;
-    }
-
-    if (align == 0) {
-        align = RCRE_DEFAULT_ALIGNMENT;
-    }
-
-    /* Verify alignment is a power of two */
-    if ((align & (align - 1)) != 0) {
-        return NULL;
-    }
-
-    uintptr_t current_ptr = (uintptr_t)(arena->buffer + arena->offset);
-    uintptr_t aligned_ptr = (current_ptr + (align - 1)) & ~((uintptr_t)(align - 1));
-    size_t padding = (size_t)(aligned_ptr - current_ptr);
-
-    if (arena->offset + padding + size > arena->capacity) {
-        return NULL; /* Out of arena capacity */
-    }
-
-    arena->offset += padding + size;
-    if (arena->offset > arena->high_watermark) {
-        arena->high_watermark = arena->offset;
-    }
-    arena->alloc_count++;
-    return (void*)aligned_ptr;
+    return rcre_arena_alloc_fast(arena, 1U, size, align);
 }
 
 void rcre_arena_reset(RCRE_Arena* arena) {
@@ -10197,6 +10438,8 @@ void rcre_graph_ctx_destroy(RCRE_GraphCtx* ctx) {
 
 #include <string.h>
 #include <limits.h>
+
+RCRE_ENFORCE_NO_HEAP_ALLOC()
 
 static inline bool slice_is_ascii_space(uint8_t c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
@@ -10620,6 +10863,8 @@ char* rcre_sb_to_cstr(RCRE_StrBuilder* sb) {
  */
 
 #include <string.h>
+
+RCRE_ENFORCE_NO_HEAP_ALLOC()
 
 /* ========================================================================= */
 /* Internal Helpers (namespaced with rcre_str__ for amalgamation uniqueness) */
@@ -12363,19 +12608,10 @@ RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b) {
 
 #include <string.h>
 
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
 RCRE_NODISCARD size_t rcre_dtype_size(RCRE_DType dtype) {
-    switch (dtype) {
-        case RCRE_DTYPE_U8:   return 1;
-        case RCRE_DTYPE_I8:   return 1;
-        case RCRE_DTYPE_F16:  return 2;
-        case RCRE_DTYPE_BF16: return 2;
-        case RCRE_DTYPE_I32:    return 4;
-        case RCRE_DTYPE_F32:    return 4;
-        case RCRE_DTYPE_STR_ID: return 4;
-        case RCRE_DTYPE_I64:    return 8;
-        case RCRE_DTYPE_F64:  return 8;
-        default:              return 0;
-    }
+    return RCRE_DTYPE_SIZE(dtype);
 }
 
 RCRE_NODISCARD size_t rcre_tensor_numel(const RCRE_Tensor* t) {
@@ -12388,7 +12624,7 @@ RCRE_NODISCARD size_t rcre_tensor_numel(const RCRE_Tensor* t) {
 }
 
 RCRE_NODISCARD size_t rcre_tensor_nbytes(const RCRE_Tensor* t) {
-    return rcre_tensor_numel(t) * rcre_dtype_size(t->dtype);
+    return rcre_tensor_numel(t) * RCRE_DTYPE_SIZE(t->dtype);
 }
 
 RCRE_NODISCARD bool rcre_tensor_is_contiguous(const RCRE_Tensor* t) {
@@ -12471,7 +12707,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_tensor_slice(const RCRE_Tensor* src,
 
     dst = *src;
     size_t offset_elements = 0;
-    size_t elem_size = rcre_dtype_size(src->dtype);
+    size_t elem_size = RCRE_DTYPE_SIZE(src->dtype);
 
     for (uint8_t i = 0; i < src->ndim; ++i) {
         if (starts[i] > ends[i] || ends[i] > src->shape[i]) {
@@ -12652,22 +12888,19 @@ static int rcre_tensor_binary_broadcast(
     const RCRE_Tensor* a, const RCRE_Tensor* b,
     RCRE_Arena* arena, RCRE_Tensor* dst, bool is_mul
 ) {
-    if (!a || !b || !a->data || !b->data || !arena || !dst ||
-        a->dtype != RCRE_DTYPE_F32 || b->dtype != RCRE_DTYPE_F32) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(a && b && a->data && b->data && arena && dst &&
+                   a->dtype == RCRE_DTYPE_F32 && b->dtype == RCRE_DTYPE_F32);
 
     size_t out_shape[RCRE_MAX_DIMS] = {0};
     uint8_t out_ndim = 0;
-    int rc = rcre_tensor_broadcast_shape(a->shape, a->ndim, b->shape, b->ndim, out_shape, &out_ndim);
-    if (rc != RCRE_OK) return rc;
+    RCRE_TRY(rcre_tensor_broadcast_shape(a->shape, a->ndim, b->shape, b->ndim, out_shape, &out_ndim));
 
     RCRE_Tensor va = rcre_tensor_broadcast_to(a, out_shape, out_ndim);
     RCRE_Tensor vb = rcre_tensor_broadcast_to(b, out_shape, out_ndim);
-    if (!va.data || !vb.data) return RCRE_ERR_SHAPE_MISMATCH;
+    if (RCRE_UNLIKELY(!va.data || !vb.data)) return RCRE_ERR_SHAPE_MISMATCH;
 
     *dst = rcre_tensor_create(out_shape, out_ndim, RCRE_DTYPE_F32, a->layout, arena);
-    if (!dst->data) return RCRE_ERR_OUT_OF_MEMORY;
+    RCRE_CHECK_OOM(dst->data);
 
     const float* pa = (const float*)va.data;
     const float* pb = (const float*)vb.data;
@@ -12726,61 +12959,54 @@ RCRE_NODISCARD int rcre_tensor_mul_broadcast(
  */
 
 
-void rcre_linalg_gemm_f32(size_t M, size_t N, size_t K, float alpha,
-                          const float* A, size_t lda, const float* B, size_t ldb,
-                          float beta, float* C, size_t ldc) {
-    rcre_hal.gemm_f32(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-}
+RCRE_ENFORCE_NO_HEAP_ALLOC()
 
-void rcre_linalg_gemm_f64(size_t M, size_t N, size_t K, double alpha,
-                          const double* A, size_t lda, const double* B, size_t ldb,
-                          double beta, double* C, size_t ldc) {
-    rcre_hal.gemm_f64(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-}
+#define RCRE_DEFINE_LINALG_GEMM(SUFFIX, TYPE) \
+    void rcre_linalg_gemm_##SUFFIX(size_t M, size_t N, size_t K, TYPE alpha, \
+                                   const TYPE* A, size_t lda, const TYPE* B, size_t ldb, \
+                                   TYPE beta, TYPE* C, size_t ldc) { \
+        rcre_hal.gemm_##SUFFIX(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); \
+    }
 
-void rcre_linalg_gemv_f32(size_t M, size_t N, float alpha,
-                          const float* A, size_t lda, const float* x,
-                          float beta, float* y) {
-    rcre_hal.gemv_f32(M, N, alpha, A, lda, x, beta, y);
-}
+#define RCRE_DEFINE_LINALG_GEMV(SUFFIX, TYPE) \
+    void rcre_linalg_gemv_##SUFFIX(size_t M, size_t N, TYPE alpha, \
+                                   const TYPE* A, size_t lda, const TYPE* x, \
+                                   TYPE beta, TYPE* y) { \
+        rcre_hal.gemv_##SUFFIX(M, N, alpha, A, lda, x, beta, y); \
+    }
 
-void rcre_linalg_gemv_f64(size_t M, size_t N, double alpha,
-                          const double* A, size_t lda, const double* x,
-                          double beta, double* y) {
-    rcre_hal.gemv_f64(M, N, alpha, A, lda, x, beta, y);
-}
+#define RCRE_DEFINE_LINALG_AXPY(SUFFIX, TYPE) \
+    void rcre_linalg_axpy_##SUFFIX(size_t n, TYPE alpha, const TYPE* x, TYPE* y) { \
+        rcre_hal.axpy_##SUFFIX(n, alpha, x, y); \
+    }
 
-void rcre_linalg_axpy_f32(size_t n, float alpha, const float* x, float* y) {
-    rcre_hal.axpy_f32(n, alpha, x, y);
-}
+#define RCRE_DEFINE_LINALG_SCALE(SUFFIX, TYPE) \
+    void rcre_linalg_scale_##SUFFIX(size_t n, TYPE alpha, TYPE* x) { \
+        rcre_hal.scale_##SUFFIX(n, alpha, x); \
+    }
 
-void rcre_linalg_axpy_f64(size_t n, double alpha, const double* x, double* y) {
-    rcre_hal.axpy_f64(n, alpha, x, y);
-}
+#define RCRE_DEFINE_LINALG_DOT(SUFFIX, TYPE) \
+    TYPE rcre_linalg_dot_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
+        return rcre_hal.dot_##SUFFIX(x, y, n); \
+    }
 
-void rcre_linalg_scale_f32(size_t n, float alpha, float* x) {
-    rcre_hal.scale_f32(n, alpha, x);
-}
+#define RCRE_DEFINE_LINALG_SUM(SUFFIX, TYPE) \
+    TYPE rcre_linalg_sum_##SUFFIX(const TYPE* x, size_t n) { \
+        return rcre_hal.sum_##SUFFIX(x, n); \
+    }
 
-void rcre_linalg_scale_f64(size_t n, double alpha, double* x) {
-    rcre_hal.scale_f64(n, alpha, x);
-}
-
-float rcre_linalg_dot_f32(const float* x, const float* y, size_t n) {
-    return rcre_hal.dot_f32(x, y, n);
-}
-
-double rcre_linalg_dot_f64(const double* x, const double* y, size_t n) {
-    return rcre_hal.dot_f64(x, y, n);
-}
-
-float rcre_linalg_sum_f32(const float* x, size_t n) {
-    return rcre_hal.sum_f32(x, n);
-}
-
-double rcre_linalg_sum_f64(const double* x, size_t n) {
-    return rcre_hal.sum_f64(x, n);
-}
+RCRE_DEFINE_LINALG_GEMM(f32, float)
+RCRE_DEFINE_LINALG_GEMM(f64, double)
+RCRE_DEFINE_LINALG_GEMV(f32, float)
+RCRE_DEFINE_LINALG_GEMV(f64, double)
+RCRE_DEFINE_LINALG_AXPY(f32, float)
+RCRE_DEFINE_LINALG_AXPY(f64, double)
+RCRE_DEFINE_LINALG_SCALE(f32, float)
+RCRE_DEFINE_LINALG_SCALE(f64, double)
+RCRE_DEFINE_LINALG_DOT(f32, float)
+RCRE_DEFINE_LINALG_DOT(f64, double)
+RCRE_DEFINE_LINALG_SUM(f32, float)
+RCRE_DEFINE_LINALG_SUM(f64, double)
 
 /* ========================================================================= */
 /* H2 (2.2.0) — Blocked GEMM + triangular solves                             */
@@ -12917,64 +13143,45 @@ int rcre_linalg_trsv_f64(int uplo, int trans, int diag, double alpha,
  */
 
 
-#include <stdlib.h>
+RCRE_ENFORCE_NO_HEAP_ALLOC()
 
-double rcre_sum_neumaier_f64(const double* x, size_t n) {
-    double sum = 0.0, c = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const double t = sum + x[i];
-        /* Neumaier's fix over Kahan: track the lost low part of BOTH the
-         * running sum and the incoming term, so it works when |x[i]| >>
-         * |sum| (plain Kahan silently loses the term entirely then). */
-        if (sum >= x[i])
-            c += ((sum - t) + x[i]);
-        else
-            c += ((x[i] - t) + sum);
-        sum = t;
+/* Precision-templated Kahan-Neumaier compensated reductions (zero duplication) */
+#define RCRE_DEFINE_SUM_NEUMAIER(SUFFIX, TYPE) \
+    TYPE rcre_sum_neumaier_##SUFFIX(const TYPE* x, size_t n) { \
+        TYPE sum = (TYPE)0, c = (TYPE)0; \
+        for (size_t i = 0; i < n; ++i) { \
+            const TYPE t = sum + x[i]; \
+            if (sum >= x[i]) \
+                c += ((sum - t) + x[i]); \
+            else \
+                c += ((x[i] - t) + sum); \
+            sum = t; \
+        } \
+        return sum + c; \
     }
-    return sum + c;
-}
 
-float rcre_sum_neumaier_f32(const float* x, size_t n) {
-    float sum = 0.0f, c = 0.0f;
-    for (size_t i = 0; i < n; ++i) {
-        const float t = sum + x[i];
-        if (sum >= x[i])
-            c += ((sum - t) + x[i]);
-        else
-            c += ((x[i] - t) + sum);
-        sum = t;
+#define RCRE_DEFINE_DOT_NEUMAIER(SUFFIX, TYPE) \
+    TYPE rcre_dot_neumaier_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
+        TYPE sum = (TYPE)0, c = (TYPE)0; \
+        for (size_t i = 0; i < n; ++i) { \
+            const TYPE p = x[i] * y[i]; \
+            const TYPE t = sum + p; \
+            if (sum >= p) \
+                c += ((sum - t) + p); \
+            else \
+                c += ((p - t) + sum); \
+            sum = t; \
+        } \
+        return sum + c; \
     }
-    return sum + c;
-}
 
-double rcre_dot_neumaier_f64(const double* x, const double* y, size_t n) {
-    double sum = 0.0, c = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const double p = x[i] * y[i];
-        const double t = sum + p;
-        if (sum >= p)
-            c += ((sum - t) + p);
-        else
-            c += ((p - t) + sum);
-        sum = t;
-    }
-    return sum + c;
-}
-
-float rcre_dot_neumaier_f32(const float* x, const float* y, size_t n) {
-    float sum = 0.0f, c = 0.0f;
-    for (size_t i = 0; i < n; ++i) {
-        const float p = x[i] * y[i];
-        const float t = sum + p;
-        if (sum >= p)
-            c += ((sum - t) + p);
-        else
-            c += ((p - t) + sum);
-        sum = t;
-    }
-    return sum + c;
-}
+/* Neumaier's fix over Kahan: track the lost low part of BOTH the running sum
+ * and the incoming term, so it works when |x[i]| >> |sum| (plain Kahan
+ * silently loses the term entirely then). */
+RCRE_DEFINE_SUM_NEUMAIER(f64, double)
+RCRE_DEFINE_SUM_NEUMAIER(f32, float)
+RCRE_DEFINE_DOT_NEUMAIER(f64, double)
+RCRE_DEFINE_DOT_NEUMAIER(f32, float)
 
 /* Recursive two-way split: depth ~log2(n), each FP add combines two
  * equal-magnitude partials. This is both the "best realistic" reference
@@ -13578,11 +13785,9 @@ RCRE_NODISCARD int rcre_tensor_adapt(const RCRE_Tensor* src,
                                      const RCRE_PreprocessSpec* spec, 
                                      RCRE_Arena* arena, 
                                      RCRE_Tensor* dst) {
-    if (!src || !src->data || !spec || !dst) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(src && src->data && spec && dst);
 
-    if (src->dtype != RCRE_DTYPE_U8 && src->dtype != RCRE_DTYPE_F32) {
+    if (RCRE_UNLIKELY(src->dtype != RCRE_DTYPE_U8 && src->dtype != RCRE_DTYPE_F32)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
@@ -15706,49 +15911,44 @@ static const uint8_t rcre_io_npy_magic[6] = { 0x93, 'N', 'U', 'M', 'P', 'Y' };
 
 static const char* rcre_io_dtype_to_npy_descr(RCRE_DType dtype) {
     switch (dtype) {
-        case RCRE_DTYPE_U8:   return "|u1";
-        case RCRE_DTYPE_I8:   return "|i1";
-        case RCRE_DTYPE_F16:  return "<f2";
-        case RCRE_DTYPE_BF16: return "<b2";
-        case RCRE_DTYPE_I32:  return "<i4";
-        case RCRE_DTYPE_I64:  return "<i8";
-        case RCRE_DTYPE_F32:  return "<f4";
-        case RCRE_DTYPE_F64:  return "<f8";
-        default:              return nullptr;
+#define RCRE_IO_NPY_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) case name: return (npy);
+        RCRE_DTYPE_LIST(RCRE_IO_NPY_CASE_)
+#undef RCRE_IO_NPY_CASE_
+        default: return nullptr;
     }
 }
 
 static bool rcre_io_npy_descr_to_dtype(RCRE_Slice descr, RCRE_DType* out_dtype) {
-    if (rcre_slice_eq_cstr(descr, "|u1") || rcre_slice_eq_cstr(descr, "<u1") || rcre_slice_eq_cstr(descr, "u1")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "|u1") || RCRE_SLICE_EQ_LIT(descr, "<u1") || RCRE_SLICE_EQ_LIT(descr, "u1")) {
         *out_dtype = RCRE_DTYPE_U8;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "|i1") || rcre_slice_eq_cstr(descr, "<i1") || rcre_slice_eq_cstr(descr, "i1")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "|i1") || RCRE_SLICE_EQ_LIT(descr, "<i1") || RCRE_SLICE_EQ_LIT(descr, "i1")) {
         *out_dtype = RCRE_DTYPE_I8;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<f2") || rcre_slice_eq_cstr(descr, "=f2") || rcre_slice_eq_cstr(descr, "f2") || rcre_slice_eq_cstr(descr, "|f2")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<f2") || RCRE_SLICE_EQ_LIT(descr, "=f2") || RCRE_SLICE_EQ_LIT(descr, "f2") || RCRE_SLICE_EQ_LIT(descr, "|f2")) {
         *out_dtype = RCRE_DTYPE_F16;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<b2") || rcre_slice_eq_cstr(descr, "=b2") || rcre_slice_eq_cstr(descr, "b2") || rcre_slice_eq_cstr(descr, "|b2") ||
-        rcre_slice_eq_cstr(descr, "<V2") || rcre_slice_eq_cstr(descr, "|V2")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<b2") || RCRE_SLICE_EQ_LIT(descr, "=b2") || RCRE_SLICE_EQ_LIT(descr, "b2") || RCRE_SLICE_EQ_LIT(descr, "|b2") ||
+        RCRE_SLICE_EQ_LIT(descr, "<V2") || RCRE_SLICE_EQ_LIT(descr, "|V2")) {
         *out_dtype = RCRE_DTYPE_BF16;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<i4") || rcre_slice_eq_cstr(descr, "=i4") || rcre_slice_eq_cstr(descr, "i4")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<i4") || RCRE_SLICE_EQ_LIT(descr, "=i4") || RCRE_SLICE_EQ_LIT(descr, "i4")) {
         *out_dtype = RCRE_DTYPE_I32;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<i8") || rcre_slice_eq_cstr(descr, "=i8") || rcre_slice_eq_cstr(descr, "i8")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<i8") || RCRE_SLICE_EQ_LIT(descr, "=i8") || RCRE_SLICE_EQ_LIT(descr, "i8")) {
         *out_dtype = RCRE_DTYPE_I64;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<f4") || rcre_slice_eq_cstr(descr, "=f4") || rcre_slice_eq_cstr(descr, "f4")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<f4") || RCRE_SLICE_EQ_LIT(descr, "=f4") || RCRE_SLICE_EQ_LIT(descr, "f4")) {
         *out_dtype = RCRE_DTYPE_F32;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<f8") || rcre_slice_eq_cstr(descr, "=f8") || rcre_slice_eq_cstr(descr, "f8")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<f8") || RCRE_SLICE_EQ_LIT(descr, "=f8") || RCRE_SLICE_EQ_LIT(descr, "f8")) {
         *out_dtype = RCRE_DTYPE_F64;
         return true;
     }
@@ -16080,50 +16280,27 @@ RCRE_NODISCARD int rcre_io_load_npy(
 
 static const char* rcre_io_dtype_to_st_str(RCRE_DType dtype) {
     switch (dtype) {
-        case RCRE_DTYPE_U8:   return "U8";
-        case RCRE_DTYPE_I8:   return "I8";
-        case RCRE_DTYPE_F16:  return "F16";
-        case RCRE_DTYPE_BF16: return "BF16";
-        case RCRE_DTYPE_I32:  return "I32";
-        case RCRE_DTYPE_I64:  return "I64";
-        case RCRE_DTYPE_F32:  return "F32";
-        case RCRE_DTYPE_F64:  return "F64";
-        default:              return nullptr;
+#define RCRE_IO_ST_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) case name: return (st);
+        RCRE_DTYPE_LIST(RCRE_IO_ST_CASE_)
+#undef RCRE_IO_ST_CASE_
+        default: return nullptr;
     }
 }
 
 static bool rcre_io_st_str_to_dtype(RCRE_Slice s, RCRE_DType* out_dtype) {
-    if (rcre_slice_eq_cstr(s, "F32")) {
-        *out_dtype = RCRE_DTYPE_F32;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "F64")) {
-        *out_dtype = RCRE_DTYPE_F64;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "F16")) {
-        *out_dtype = RCRE_DTYPE_F16;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "BF16")) {
-        *out_dtype = RCRE_DTYPE_BF16;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "I32")) {
-        *out_dtype = RCRE_DTYPE_I32;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "I64")) {
-        *out_dtype = RCRE_DTYPE_I64;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "I8")) {
-        *out_dtype = RCRE_DTYPE_I8;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "U8")) {
-        *out_dtype = RCRE_DTYPE_U8;
-        return true;
+    static const struct {
+        RCRE_DType  dtype;
+        const char* name;
+    } k_st_map[] = {
+#define RCRE_IO_ST_MAP_(name_, id, sz, st, npy, dlc, dlb, arrow) { name_, (st) },
+        RCRE_DTYPE_LIST(RCRE_IO_ST_MAP_)
+#undef RCRE_IO_ST_MAP_
+    };
+    for (size_t i = 0; i < RCRE_ARRAY_LEN(k_st_map); ++i) {
+        if (k_st_map[i].name && rcre_slice_eq_cstr(s, k_st_map[i].name)) {
+            *out_dtype = k_st_map[i].dtype;
+            return true;
+        }
     }
     return false;
 }
@@ -16342,10 +16519,16 @@ static int rcre_io_safetensors_parse_archive(RCRE_SafeTensorsArchive* arch) {
             } else if (rcre_slice_eq_cstr(field_name, "shape")) {
                 size_t dim_count = 0;
                 if (!rcre_io_json_parse_u64_array(json, &pos, entry.shape, RCRE_MAX_DIMS, &dim_count) ||
-                    dim_count == 0 || dim_count > RCRE_MAX_DIMS) {
+                    dim_count > RCRE_MAX_DIMS) {
                     return RCRE_ERR_IO;
                 }
-                entry.ndim = (uint8_t)dim_count;
+                if (dim_count == 0) {
+                    /* 0-D scalar tensor (e.g., PyTorch BatchNorm2d.num_batches_tracked) */
+                    entry.ndim = 1;
+                    entry.shape[0] = 1;
+                } else {
+                    entry.ndim = (uint8_t)dim_count;
+                }
                 has_shape = true;
             } else if (rcre_slice_eq_cstr(field_name, "data_offsets")) {
                 size_t offs[2] = {0, 0};
@@ -17732,22 +17915,19 @@ RCRE_NODISCARD int rcre_io_to_dlpack(
     uint8_t code = 0;
     uint8_t bits = 0;
     switch (src->dtype) {
-        case RCRE_DTYPE_U8:   code = (uint8_t)RCRE_DL_UINT;  bits = 8;  break;
-        case RCRE_DTYPE_I8:   code = (uint8_t)RCRE_DL_INT;   bits = 8;  break;
-        case RCRE_DTYPE_F16:  code = (uint8_t)RCRE_DL_FLOAT; bits = 16; break;
-        case RCRE_DTYPE_BF16: code = 4;                       bits = 16; break; /* kDLBfloat = 4 */
-        case RCRE_DTYPE_I32:  code = (uint8_t)RCRE_DL_INT;   bits = 32; break;
-        case RCRE_DTYPE_I64:  code = (uint8_t)RCRE_DL_INT;   bits = 64; break;
-        case RCRE_DTYPE_F32:  code = (uint8_t)RCRE_DL_FLOAT; bits = 32; break;
-        case RCRE_DTYPE_F64:  code = (uint8_t)RCRE_DL_FLOAT; bits = 64; break;
+#define RCRE_IO_DL_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) \
+        case name: code = (uint8_t)(dlc); bits = (uint8_t)(dlb); break;
+        RCRE_DTYPE_LIST(RCRE_IO_DL_CASE_)
+#undef RCRE_IO_DL_CASE_
         default: return RCRE_ERR_UNSUPPORTED_OP;
     }
-
-    int64_t* dl_shape   = (int64_t*)rcre_arena_alloc(meta_arena, src->ndim * sizeof(int64_t), alignof(int64_t));
-    int64_t* dl_strides = (int64_t*)rcre_arena_alloc(meta_arena, src->ndim * sizeof(int64_t), alignof(int64_t));
-    if (!dl_shape || !dl_strides) {
-        return RCRE_ERR_OUT_OF_MEMORY;
+    if (RCRE_UNLIKELY(code == 255U)) {
+        return RCRE_ERR_UNSUPPORTED_OP;
     }
+
+    int64_t* dl_shape   = RCRE_ARENA_PUSH_ARRAY(meta_arena, int64_t, src->ndim);
+    int64_t* dl_strides = RCRE_ARENA_PUSH_ARRAY(meta_arena, int64_t, src->ndim);
+    RCRE_CHECK_OOM(dl_shape && dl_strides);
 
     for (uint8_t i = 0; i < src->ndim; ++i) {
         dl_shape[i]   = (int64_t)src->shape[i];
@@ -17771,31 +17951,32 @@ RCRE_NODISCARD int rcre_io_from_dlpack(
     const RCRE_DLTensor* dl,
     RCRE_Tensor* out_view
 ) {
-    if (!dl || !dl->data || !dl->shape || !out_view || dl->ndim <= 0 || dl->ndim > RCRE_MAX_DIMS) {
-        return RCRE_ERR_INVALID_ARG;
-    }
-    if (dl->device_type != (int32_t)RCRE_DL_DEVICE_CPU || dl->dtype_lanes != 1) {
+    RCRE_CHECK_ARG(dl && dl->data && dl->shape && out_view && dl->ndim > 0 && dl->ndim <= RCRE_MAX_DIMS);
+    if (RCRE_UNLIKELY(dl->device_type != (int32_t)RCRE_DL_DEVICE_CPU || dl->dtype_lanes != 1)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
+    static const struct {
+        RCRE_DType dtype;
+        uint8_t    code;
+        uint8_t    bits;
+    } k_dl_from_map[] = {
+#define RCRE_IO_DL_FROM_MAP_(name, id, sz, st, npy, dlc, dlb, arrow) { name, (uint8_t)(dlc), (uint8_t)(dlb) },
+        RCRE_DTYPE_LIST(RCRE_IO_DL_FROM_MAP_)
+#undef RCRE_IO_DL_FROM_MAP_
+    };
     RCRE_DType dtype = RCRE_DTYPE_F32;
-    if (dl->dtype_code == (uint8_t)RCRE_DL_UINT && dl->dtype_bits == 8) {
-        dtype = RCRE_DTYPE_U8;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_INT && dl->dtype_bits == 8) {
-        dtype = RCRE_DTYPE_I8;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_INT && dl->dtype_bits == 32) {
-        dtype = RCRE_DTYPE_I32;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_INT && dl->dtype_bits == 64) {
-        dtype = RCRE_DTYPE_I64;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_FLOAT && dl->dtype_bits == 32) {
-        dtype = RCRE_DTYPE_F32;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_FLOAT && dl->dtype_bits == 64) {
-        dtype = RCRE_DTYPE_F64;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_FLOAT && dl->dtype_bits == 16) {
-        dtype = RCRE_DTYPE_F16;
-    } else if (dl->dtype_code == 4 && dl->dtype_bits == 16) {
-        dtype = RCRE_DTYPE_BF16;
-    } else {
+    bool matched = false;
+    for (size_t i = 0; i < RCRE_ARRAY_LEN(k_dl_from_map); ++i) {
+        if (k_dl_from_map[i].code != 255U &&
+            dl->dtype_code == k_dl_from_map[i].code &&
+            dl->dtype_bits == k_dl_from_map[i].bits) {
+            dtype = k_dl_from_map[i].dtype;
+            matched = true;
+            break;
+        }
+    }
+    if (RCRE_UNLIKELY(!matched)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
@@ -17839,30 +18020,24 @@ RCRE_NODISCARD int rcre_io_to_arrow(
     RCRE_ArrowSchema* out_schema,
     RCRE_ArrowArray* out_array
 ) {
-    if (!src || !src->data || !meta_arena || !out_schema || !out_array ||
-        src->ndim != 1 || !rcre_tensor_is_contiguous(src)) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(src && src->data && meta_arena && out_schema && out_array &&
+                   src->ndim == 1 && rcre_tensor_is_contiguous(src));
     memset(out_schema, 0, sizeof(RCRE_ArrowSchema));
     memset(out_array, 0, sizeof(RCRE_ArrowArray));
 
     const char* fmt = nullptr;
     switch (src->dtype) {
-        case RCRE_DTYPE_U8:   fmt = "C"; break;
-        case RCRE_DTYPE_I8:   fmt = "c"; break;
-        case RCRE_DTYPE_F16:  fmt = "e"; break;
-        case RCRE_DTYPE_BF16: fmt = "b"; break;
-        case RCRE_DTYPE_I32:  fmt = "i"; break;
-        case RCRE_DTYPE_I64:  fmt = "l"; break;
-        case RCRE_DTYPE_F32:  fmt = "f"; break;
-        case RCRE_DTYPE_F64:  fmt = "g"; break;
+#define RCRE_IO_ARROW_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) case name: fmt = (arrow); break;
+        RCRE_DTYPE_LIST(RCRE_IO_ARROW_CASE_)
+#undef RCRE_IO_ARROW_CASE_
         default: return RCRE_ERR_UNSUPPORTED_OP;
     }
-
-    const void** bufs = (const void**)rcre_arena_alloc(meta_arena, 2 * sizeof(void*), alignof(void*));
-    if (!bufs) {
-        return RCRE_ERR_OUT_OF_MEMORY;
+    if (RCRE_UNLIKELY(!fmt)) {
+        return RCRE_ERR_UNSUPPORTED_OP;
     }
+
+    const void** bufs = RCRE_ARENA_PUSH_ARRAY(meta_arena, const void*, 2U);
+    RCRE_CHECK_OOM(bufs);
     bufs[0] = nullptr;   /* No null validity bitmap (null_count == 0) */
     bufs[1] = src->data; /* Zero-copy data buffer pointer             */
 
@@ -17887,33 +18062,31 @@ RCRE_NODISCARD int rcre_io_from_arrow(
     const RCRE_ArrowArray* array,
     RCRE_Tensor* out_view
 ) {
-    if (!schema || !schema->format || !array || !array->buffers || !out_view ||
-        array->n_buffers < 2 || !array->buffers[1] || array->length <= 0 || array->null_count != 0) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(schema && schema->format && array && array->buffers && out_view &&
+                   array->n_buffers >= 2 && array->buffers[1] && array->length > 0 && array->null_count == 0);
 
+    static const struct {
+        RCRE_DType  dtype;
+        const char* fmt;
+    } k_arrow_from_map[] = {
+#define RCRE_IO_ARROW_FROM_MAP_(name, id, sz, st, npy, dlc, dlb, arrow) { name, (arrow) },
+        RCRE_DTYPE_LIST(RCRE_IO_ARROW_FROM_MAP_)
+#undef RCRE_IO_ARROW_FROM_MAP_
+    };
     RCRE_DType dtype = RCRE_DTYPE_F32;
-    if (strcmp(schema->format, "f") == 0) {
-        dtype = RCRE_DTYPE_F32;
-    } else if (strcmp(schema->format, "g") == 0) {
-        dtype = RCRE_DTYPE_F64;
-    } else if (strcmp(schema->format, "e") == 0) {
-        dtype = RCRE_DTYPE_F16;
-    } else if (strcmp(schema->format, "b") == 0) {
-        dtype = RCRE_DTYPE_BF16;
-    } else if (strcmp(schema->format, "i") == 0) {
-        dtype = RCRE_DTYPE_I32;
-    } else if (strcmp(schema->format, "l") == 0) {
-        dtype = RCRE_DTYPE_I64;
-    } else if (strcmp(schema->format, "c") == 0) {
-        dtype = RCRE_DTYPE_I8;
-    } else if (strcmp(schema->format, "C") == 0) {
-        dtype = RCRE_DTYPE_U8;
-    } else {
+    bool matched = false;
+    for (size_t i = 0; i < RCRE_ARRAY_LEN(k_arrow_from_map); ++i) {
+        if (k_arrow_from_map[i].fmt && strcmp(schema->format, k_arrow_from_map[i].fmt) == 0) {
+            dtype = k_arrow_from_map[i].dtype;
+            matched = true;
+            break;
+        }
+    }
+    if (RCRE_UNLIKELY(!matched)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
-    size_t elem_sz = rcre_dtype_size(dtype);
+    size_t elem_sz = RCRE_DTYPE_SIZE(dtype);
     uint8_t* ptr = (uint8_t*)(uintptr_t)array->buffers[1] + ((size_t)array->offset * elem_sz);
     size_t shape[1] = { (size_t)array->length };
     *out_view = rcre_tensor_from_buffer(ptr, shape, 1, dtype, RCRE_LAYOUT_TABULAR);
@@ -22322,6 +22495,85 @@ RCRE_NODISCARD int rcre_nn_conv2d(const RCRE_Tensor* input,
     size_t kernel_spatial = k_h * k_w;
     size_t filter_stride = in_c * kernel_spatial;
 
+    /* Fast path: 1x1 stride=1 pad=0 via direct BLIS GEMM (zero im2col buffer) */
+    if (k_h == 1 && k_w == 1 && stride_h == 1 && stride_w == 1 && pad_h == 0 && pad_w == 0) {
+        for (size_t b = 0; b < batch_size; ++b) {
+            const float* cur_in = in_ptr + b * in_batch_stride;
+            float* cur_out = out_ptr + b * out_batch_stride;
+            rcre_hal.gemm_f32(out_c, in_channel_stride, in_c, 1.0f,
+                              w_ptr, in_c, cur_in, in_channel_stride,
+                              0.0f, cur_out, in_channel_stride);
+            if (b_ptr) {
+                for (size_t oc = 0; oc < out_c; ++oc) {
+                    float bv = b_ptr[oc];
+                    float* row = cur_out + oc * out_channel_stride;
+                    for (size_t i = 0; i < out_channel_stride; ++i) row[i] += bv;
+                }
+            }
+        }
+        return RCRE_OK;
+    }
+
+    /* Strip-chunked im2col + BLIS GEMM inside RCRE_ArenaTemp (zero heap allocs) */
+    if (arena != nullptr && filter_stride > 0 && out_w > 0 && out_h > 0 &&
+        arena->capacity > arena->offset + 4096U) {
+        size_t budget = (arena->capacity - arena->offset - 4096U) / 2U;
+        size_t chunk_h = (out_h <= 64U) ? out_h : 64U;
+        while (chunk_h >= 1U) {
+            if (filter_stride * (chunk_h * out_w) * sizeof(float) + 64U <= budget) break;
+            if (chunk_h == 1U) { chunk_h = 0; break; }
+            chunk_h = (chunk_h + 1U) / 2U;
+        }
+        if (chunk_h > 0) {
+            RCRE_ArenaTemp tmp = rcre_arena_temp_begin(arena);
+            float* col = (float*)rcre_arena_alloc(arena, filter_stride * chunk_h * out_w * sizeof(float), 64);
+            if (col) {
+                for (size_t b = 0; b < batch_size; ++b) {
+                    const float* cur_in = in_ptr + b * in_batch_stride;
+                    float* cur_out = out_ptr + b * out_batch_stride;
+                    for (size_t y0 = 0; y0 < out_h; y0 += chunk_h) {
+                        size_t bh = (y0 + chunk_h <= out_h) ? chunk_h : (out_h - y0);
+                        size_t P = bh * out_w;
+                        for (size_t ic = 0; ic < in_c; ++ic) {
+                            const float* ic_in = cur_in + ic * in_channel_stride;
+                            for (size_t kh = 0; kh < k_h; ++kh) {
+                                for (size_t kw = 0; kw < k_w; ++kw) {
+                                    float* dst_row = col + ((ic * k_h + kh) * k_w + kw) * P;
+                                    for (size_t dy = 0; dy < bh; ++dy) {
+                                        int64_t ih = (int64_t)((y0 + dy) * stride_h + kh) - (int64_t)pad_h;
+                                        float* dst_line = dst_row + dy * out_w;
+                                        if (ih < 0 || ih >= (int64_t)in_h) {
+                                            memset(dst_line, 0, out_w * sizeof(float));
+                                            continue;
+                                        }
+                                        const float* src_row = ic_in + (size_t)ih * in_w;
+                                        for (size_t ow = 0; ow < out_w; ++ow) {
+                                            int64_t iw = (int64_t)(ow * stride_w + kw) - (int64_t)pad_w;
+                                            dst_line[ow] = (iw >= 0 && iw < (int64_t)in_w) ? src_row[(size_t)iw] : 0.0f;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        rcre_hal.gemm_f32(out_c, P, filter_stride, 1.0f,
+                                          w_ptr, filter_stride, col, P,
+                                          0.0f, cur_out + y0 * out_w, out_channel_stride);
+                        if (b_ptr) {
+                            for (size_t oc = 0; oc < out_c; ++oc) {
+                                float bv = b_ptr[oc];
+                                float* row = cur_out + oc * out_channel_stride + y0 * out_w;
+                                for (size_t i = 0; i < P; ++i) row[i] += bv;
+                            }
+                        }
+                    }
+                }
+                rcre_arena_temp_end(tmp);
+                return RCRE_OK;
+            }
+            rcre_arena_temp_end(tmp);
+        }
+    }
+
     for (size_t b = 0; b < batch_size; ++b) {
         const float* cur_in = in_ptr + b * in_batch_stride;
         float* cur_out = out_ptr + b * out_batch_stride;
@@ -23959,19 +24211,52 @@ RCRE_NODISCARD int rcre_codec_save_jpeg(const RCRE_Tensor* img, const char* file
 /* --- Source: onnx_subset.c --- */
 /**
  * @file onnx_subset.c
- * @brief Minimal Zero-Dependency ONNX Protobuf Parser & Graph Inference Engine (ISO C23)
+ * @brief Zero-Dependency ONNX Protobuf Parser & Graph Inference Engine (ISO C23)
+ *
+ * Supports MLP, CNN, and full U-Net / segmentation / restoration graphs:
+ *   Conv, ConvTranspose, MaxPool, AveragePool, GlobalAveragePool,
+ *   Resize (nearest/linear, half_pixel/align_corners/asymmetric), Upsample,
+ *   Concat, GroupNormalization (opset-18 [G] & opset-21/PyTorch [C]),
+ *   BatchNormalization, InstanceNormalization, Relu, LeakyRelu, Sigmoid, Silu,
+ *   Tanh, Clip, Add, Sub, Mul, Div, Softmax, Gemm, MatMul, Slice, Pad,
+ *   Constant, Identity, Cast.
  */
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <float.h>
 
 typedef struct {
     const uint8_t* p;
     size_t         len;
     size_t         pos;
 } RCRE_PBCursor;
+
+static float onnx_f16_to_f32(uint16_t h) {
+    uint32_t sign = (uint32_t)(h >> 15) & 1U;
+    uint32_t exp  = (uint32_t)(h >> 10) & 0x1FU;
+    uint32_t mant = (uint32_t)(h & 0x3FFU);
+    uint32_t f;
+    if (exp == 0) {
+        if (mant == 0) {
+            f = sign << 31;
+        } else {
+            exp = 1;
+            while ((mant & 0x400U) == 0) { mant <<= 1; exp--; }
+            mant &= 0x3FFU;
+            f = (sign << 31) | ((exp + 112U) << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        f = (sign << 31) | 0x7F800000U | (mant << 13);
+    } else {
+        f = (sign << 31) | ((exp + 112U) << 23) | (mant << 13);
+    }
+    float out;
+    memcpy(&out, &f, sizeof(out));
+    return out;
+}
 
 static bool onnx_read_varint(RCRE_PBCursor* c, uint64_t* out) {
     uint64_t v = 0;
@@ -24002,45 +24287,83 @@ static bool onnx_skip_field(RCRE_PBCursor* c, uint32_t wire_type) {
     }
 }
 
+static bool onnx_op_eq(const char* s, size_t len, const char* lit) {
+    size_t l = strlen(lit);
+    return (len == l && memcmp(s, lit, l) == 0);
+}
+
 static RCRE_ONNXOpType onnx_parse_op(const char* s, size_t len) {
-    if (len == 4 && memcmp(s, "Relu", 4) == 0) return RCRE_ONNX_OP_RELU;
-    if (len == 4 && memcmp(s, "Gemm", 4) == 0) return RCRE_ONNX_OP_GEMM;
-    if (len == 6 && memcmp(s, "MatMul", 6) == 0) return RCRE_ONNX_OP_MATMUL;
-    if (len == 3 && memcmp(s, "Add", 3) == 0) return RCRE_ONNX_OP_ADD;
-    if (len == 7 && memcmp(s, "Softmax", 7) == 0) return RCRE_ONNX_OP_SOFTMAX;
-    if (len == 4 && memcmp(s, "Conv", 4) == 0) return RCRE_ONNX_OP_CONV;
-    if (len == 7 && memcmp(s, "MaxPool", 7) == 0) return RCRE_ONNX_OP_MAXPOOL;
-    if (len == 17 && memcmp(s, "GlobalAveragePool", 17) == 0) return RCRE_ONNX_OP_GLOBAL_AVG_POOL;
+    if (onnx_op_eq(s, len, "Relu"))                   return RCRE_ONNX_OP_RELU;
+    if (onnx_op_eq(s, len, "Gemm"))                   return RCRE_ONNX_OP_GEMM;
+    if (onnx_op_eq(s, len, "MatMul"))                 return RCRE_ONNX_OP_MATMUL;
+    if (onnx_op_eq(s, len, "Add"))                    return RCRE_ONNX_OP_ADD;
+    if (onnx_op_eq(s, len, "Sub"))                    return RCRE_ONNX_OP_SUB;
+    if (onnx_op_eq(s, len, "Mul"))                    return RCRE_ONNX_OP_MUL;
+    if (onnx_op_eq(s, len, "Div"))                    return RCRE_ONNX_OP_DIV;
+    if (onnx_op_eq(s, len, "Softmax"))                return RCRE_ONNX_OP_SOFTMAX;
+    if (onnx_op_eq(s, len, "Conv"))                   return RCRE_ONNX_OP_CONV;
+    if (onnx_op_eq(s, len, "ConvTranspose"))          return RCRE_ONNX_OP_CONV_TRANSPOSE;
+    if (onnx_op_eq(s, len, "MaxPool"))                return RCRE_ONNX_OP_MAXPOOL;
+    if (onnx_op_eq(s, len, "AveragePool"))            return RCRE_ONNX_OP_AVGPOOL;
+    if (onnx_op_eq(s, len, "GlobalAveragePool"))      return RCRE_ONNX_OP_GLOBAL_AVG_POOL;
+    if (onnx_op_eq(s, len, "Resize"))                 return RCRE_ONNX_OP_RESIZE;
+    if (onnx_op_eq(s, len, "Upsample"))               return RCRE_ONNX_OP_RESIZE;
+    if (onnx_op_eq(s, len, "Concat"))                 return RCRE_ONNX_OP_CONCAT;
+    if (onnx_op_eq(s, len, "GroupNormalization"))     return RCRE_ONNX_OP_GROUP_NORM;
+    if (onnx_op_eq(s, len, "BatchNormalization"))     return RCRE_ONNX_OP_BATCH_NORM;
+    if (onnx_op_eq(s, len, "InstanceNormalization"))  return RCRE_ONNX_OP_INSTANCE_NORM;
+    if (onnx_op_eq(s, len, "Sigmoid"))                return RCRE_ONNX_OP_SIGMOID;
+    if (onnx_op_eq(s, len, "LeakyRelu"))              return RCRE_ONNX_OP_LEAKY_RELU;
+    if (onnx_op_eq(s, len, "Silu"))                   return RCRE_ONNX_OP_SILU;
+    if (onnx_op_eq(s, len, "Tanh"))                   return RCRE_ONNX_OP_TANH;
+    if (onnx_op_eq(s, len, "Clip"))                   return RCRE_ONNX_OP_CLIP;
+    if (onnx_op_eq(s, len, "Slice"))                  return RCRE_ONNX_OP_SLICE;
+    if (onnx_op_eq(s, len, "Pad"))                    return RCRE_ONNX_OP_PAD;
+    if (onnx_op_eq(s, len, "Constant"))               return RCRE_ONNX_OP_CONSTANT;
+    if (onnx_op_eq(s, len, "Identity"))               return RCRE_ONNX_OP_IDENTITY;
+    if (onnx_op_eq(s, len, "Cast"))                   return RCRE_ONNX_OP_CAST;
     return RCRE_ONNX_OP_UNKNOWN;
 }
 
 static void onnx_copy_str(char* dst, size_t cap, const uint8_t* s, size_t len) {
+    if (cap == 0) return;
     size_t n = (len < cap - 1U) ? len : (cap - 1U);
     if (n > 0) memcpy(dst, s, n);
     dst[n] = '\0';
 }
 
+static void onnx_free_tensor(RCRE_ONNXTensor* t) {
+    if (!t) return;
+    free(t->name);
+    free(t->data);
+    free(t->i64_data);
+    memset(t, 0, sizeof(*t));
+}
+
 static bool onnx_parse_tensor_proto(const uint8_t* buf, size_t len, RCRE_ONNXTensor* out) {
     memset(out, 0, sizeof(*out));
+    out->data_type = 1; /* FLOAT default if unspecified */
     RCRE_PBCursor c = { buf, len, 0 };
     const uint8_t* raw_data = nullptr;
     size_t raw_len = 0;
     size_t float_cap = 0, float_n = 0;
     float* float_arr = nullptr;
+    size_t i64_cap = 0, i64_n = 0;
+    int64_t* i64_arr = nullptr;
 
     while (c.pos < c.len) {
         uint64_t tag = 0;
-        if (!onnx_read_varint(&c, &tag)) { free(float_arr); return false; }
+        if (!onnx_read_varint(&c, &tag)) { free(float_arr); free(i64_arr); free(out->name); out->name = nullptr; return false; }
         uint32_t field = (uint32_t)(tag >> 3);
         uint32_t wire  = (uint32_t)(tag & 7U);
 
-        if (field == 1 && wire == 0) { /* dims repeated int64 */
+        if (field == 1 && wire == 0) { /* dims */
             uint64_t d = 0;
-            if (!onnx_read_varint(&c, &d)) { free(float_arr); return false; }
+            if (!onnx_read_varint(&c, &d)) { goto fail; }
             if (out->ndim < 4) out->dims[out->ndim++] = (size_t)d;
         } else if (field == 1 && wire == 2) { /* packed dims */
             uint64_t blen = 0;
-            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { free(float_arr); return false; }
+            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { goto fail; }
             RCRE_PBCursor sub = { c.p + c.pos, (size_t)blen, 0 };
             c.pos += (size_t)blen;
             while (sub.pos < sub.len) {
@@ -24048,76 +24371,164 @@ static bool onnx_parse_tensor_proto(const uint8_t* buf, size_t len, RCRE_ONNXTen
                 if (!onnx_read_varint(&sub, &d)) break;
                 if (out->ndim < 4) out->dims[out->ndim++] = (size_t)d;
             }
+        } else if (field == 2 && wire == 0) { /* data_type */
+            uint64_t dt = 0;
+            if (!onnx_read_varint(&c, &dt)) { goto fail; }
+            out->data_type = (int)dt;
         } else if (field == 4 && wire == 5) { /* float_data single */
-            if (c.len - c.pos < 4) { free(float_arr); return false; }
+            if (c.len - c.pos < 4) { goto fail; }
             float v = 0.0f;
             memcpy(&v, c.p + c.pos, 4);
             c.pos += 4;
             if (float_n >= float_cap) {
                 float_cap = float_cap ? float_cap * 2U : 16U;
                 float* nb = (float*)realloc(float_arr, float_cap * sizeof(float));
-                if (!nb) { free(float_arr); return false; }
+                if (!nb) { goto fail; }
                 float_arr = nb;
             }
             float_arr[float_n++] = v;
         } else if (field == 4 && wire == 2) { /* packed float_data */
             uint64_t blen = 0;
-            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { free(float_arr); return false; }
+            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { goto fail; }
             size_t cnt = (size_t)blen / 4U;
-            float* nb = (float*)realloc(float_arr, (float_n + cnt) * sizeof(float));
-            if (!nb) { free(float_arr); return false; }
-            float_arr = nb;
-            memcpy(float_arr + float_n, c.p + c.pos, cnt * 4U);
-            float_n += cnt;
+            if (cnt > 0) {
+                float* nb = (float*)realloc(float_arr, (float_n + cnt) * sizeof(float));
+                if (!nb) { goto fail; }
+                float_arr = nb;
+                memcpy(float_arr + float_n, c.p + c.pos, cnt * 4U);
+                float_n += cnt;
+            }
             c.pos += (size_t)blen;
+        } else if (field == 7 && wire == 0) { /* int64_data single */
+            uint64_t v = 0;
+            if (!onnx_read_varint(&c, &v)) { goto fail; }
+            if (i64_n >= i64_cap) {
+                i64_cap = i64_cap ? i64_cap * 2U : 8U;
+                int64_t* nb = (int64_t*)realloc(i64_arr, i64_cap * sizeof(int64_t));
+                if (!nb) { goto fail; }
+                i64_arr = nb;
+            }
+            i64_arr[i64_n++] = (int64_t)v;
+        } else if (field == 7 && wire == 2) { /* packed int64_data */
+            uint64_t blen = 0;
+            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { goto fail; }
+            RCRE_PBCursor sub = { c.p + c.pos, (size_t)blen, 0 };
+            c.pos += (size_t)blen;
+            while (sub.pos < sub.len) {
+                uint64_t v = 0;
+                if (!onnx_read_varint(&sub, &v)) break;
+                if (i64_n >= i64_cap) {
+                    i64_cap = i64_cap ? i64_cap * 2U : 8U;
+                    int64_t* nb = (int64_t*)realloc(i64_arr, i64_cap * sizeof(int64_t));
+                    if (!nb) { goto fail; }
+                    i64_arr = nb;
+                }
+                i64_arr[i64_n++] = (int64_t)v;
+            }
         } else if (field == 8 && wire == 2) { /* name */
             uint64_t blen = 0;
-            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { free(float_arr); return false; }
+            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { goto fail; }
             free(out->name);
             out->name = (char*)malloc((size_t)blen + 1U);
-            if (!out->name) { free(float_arr); return false; }
+            if (!out->name) { goto fail; }
             onnx_copy_str(out->name, (size_t)blen + 1U, c.p + c.pos, (size_t)blen);
             c.pos += (size_t)blen;
-        } else if (field == 9 && wire == 2) { /* raw_data float bytes */
+        } else if (field == 9 && wire == 2) { /* raw_data */
             uint64_t blen = 0;
-            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { free(float_arr); return false; }
+            if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) { goto fail; }
             raw_data = c.p + c.pos;
             raw_len  = (size_t)blen;
             c.pos   += (size_t)blen;
         } else {
-            if (!onnx_skip_field(&c, wire)) { free(float_arr); return false; }
+            if (!onnx_skip_field(&c, wire)) { goto fail; }
         }
     }
 
     size_t numel = (out->ndim > 0) ? 1 : 0;
-    for (uint8_t d = 0; d < out->ndim; ++d) numel *= out->dims[d];
+    for (uint8_t d = 0; d < out->ndim; ++d) {
+        if (out->dims[d] > 0 && numel > SIZE_MAX / out->dims[d]) { goto fail; }
+        numel *= out->dims[d];
+    }
+    /* Scalar tensor (ndim == 0) has 1 element if raw/float/i64 payload exists */
+    if (out->ndim == 0) {
+        if ((out->data_type == 1 && (raw_len >= 4 || float_n == 1)) ||
+            (out->data_type == 7 && (raw_len >= 8 || i64_n == 1)) ||
+            (out->data_type == 10 && raw_len >= 2)) {
+            numel = 1;
+        }
+    }
     out->numel = numel;
 
-    if (raw_data && raw_len >= numel * 4U && numel > 0) {
+    if (out->data_type == 7) { /* INT64 */
         free(float_arr);
-        out->data = (float*)malloc(numel * sizeof(float));
-        if (!out->data) return false;
-        memcpy(out->data, raw_data, numel * 4U);
-    } else if (float_arr && float_n > 0) {
-        out->data = float_arr;
-        if (out->numel == 0) {
-            out->numel = float_n;
-            out->ndim = 1;
-            out->dims[0] = float_n;
+        if (raw_data && raw_len >= numel * 8U && numel > 0) {
+            free(i64_arr);
+            out->i64_data = (int64_t*)malloc(numel * sizeof(int64_t));
+            if (!out->i64_data) { free(out->name); out->name = nullptr; return false; }
+            memcpy(out->i64_data, raw_data, numel * 8U);
+        } else if (i64_arr && i64_n > 0) {
+            out->i64_data = i64_arr;
+            if (out->numel == 0) {
+                out->numel = i64_n;
+                out->ndim = 1;
+                out->dims[0] = i64_n;
+            }
+        } else {
+            free(i64_arr);
         }
-    } else {
+    } else if (out->data_type == 10) { /* FLOAT16 -> F32 */
         free(float_arr);
+        free(i64_arr);
+        if (raw_data && raw_len >= numel * 2U && numel > 0) {
+            out->data = (float*)malloc(numel * sizeof(float));
+            if (!out->data) { free(out->name); out->name = nullptr; return false; }
+            for (size_t i = 0; i < numel; ++i) {
+                uint16_t h;
+                memcpy(&h, raw_data + i * 2U, 2U);
+                out->data[i] = onnx_f16_to_f32(h);
+            }
+        }
+    } else { /* FLOAT (1) or fallback */
+        free(i64_arr);
+        if (raw_data && raw_len >= numel * 4U && numel > 0) {
+            free(float_arr);
+            out->data = (float*)malloc(numel * sizeof(float));
+            if (!out->data) { free(out->name); out->name = nullptr; return false; }
+            memcpy(out->data, raw_data, numel * 4U);
+        } else if (float_arr && float_n > 0) {
+            out->data = float_arr;
+            if (out->numel == 0) {
+                out->numel = float_n;
+                out->ndim = 1;
+                out->dims[0] = float_n;
+            }
+        } else {
+            free(float_arr);
+        }
     }
     return true;
+
+fail:
+    free(float_arr);
+    free(i64_arr);
+    free(out->name);
+    out->name = nullptr;
+    return false;
 }
 
 static bool onnx_parse_node_proto(const uint8_t* buf, size_t len, RCRE_ONNXNode* out) {
     memset(out, 0, sizeof(*out));
-    out->stride = 1;
-    out->kernel = 1;
-    out->trans_b = 1; /* common ONNX Gemm default when set */
-    RCRE_PBCursor c = { buf, len, 0 };
+    out->stride = 1; out->stride_h = 1; out->stride_w = 1;
+    out->kernel = 1; out->kernel_h = 1; out->kernel_w = 1;
+    out->trans_b = 0;
+    out->axis = 1;
+    out->num_groups = 1;
+    out->eps = 1e-5f;
+    out->alpha = 0.01f;
+    snprintf(out->mode, sizeof(out->mode), "nearest");
+    snprintf(out->coord_mode, sizeof(out->coord_mode), "half_pixel");
 
+    RCRE_PBCursor c = { buf, len, 0 };
     while (c.pos < c.len) {
         uint64_t tag = 0;
         if (!onnx_read_varint(&c, &tag)) return false;
@@ -24127,12 +24538,16 @@ static bool onnx_parse_node_proto(const uint8_t* buf, size_t len, RCRE_ONNXNode*
         if (field == 1 && wire == 2) { /* input repeated string */
             uint64_t blen = 0;
             if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) return false;
-            if (out->n_inputs < 4) onnx_copy_str(out->inputs[out->n_inputs++], 64, c.p + c.pos, (size_t)blen);
+            if (out->n_inputs < RCRE_ONNX_MAX_INPUTS) {
+                onnx_copy_str(out->inputs[out->n_inputs++], RCRE_ONNX_MAX_NAME, c.p + c.pos, (size_t)blen);
+            }
             c.pos += (size_t)blen;
         } else if (field == 2 && wire == 2) { /* output repeated string */
             uint64_t blen = 0;
             if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) return false;
-            if (out->output[0] == '\0') onnx_copy_str(out->output, 64, c.p + c.pos, (size_t)blen);
+            if (out->output[0] == '\0') {
+                onnx_copy_str(out->output, RCRE_ONNX_MAX_NAME, c.p + c.pos, (size_t)blen);
+            }
             c.pos += (size_t)blen;
         } else if (field == 4 && wire == 2) { /* op_type */
             uint64_t blen = 0;
@@ -24144,35 +24559,137 @@ static bool onnx_parse_node_proto(const uint8_t* buf, size_t len, RCRE_ONNXNode*
             if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) return false;
             RCRE_PBCursor ac = { c.p + c.pos, (size_t)blen, 0 };
             c.pos += (size_t)blen;
-            char aname[32] = {0};
+            char aname[64] = {0};
+            char sval[64] = {0};
             int64_t ival = 0;
-            int64_t first_int = 0;
+            float fval = 0.0f;
+            bool has_f = false;
+            int64_t ints[8] = {0};
+            size_t n_ints = 0;
             while (ac.pos < ac.len) {
                 uint64_t atag = 0;
                 if (!onnx_read_varint(&ac, &atag)) break;
                 uint32_t af = (uint32_t)(atag >> 3), aw = (uint32_t)(atag & 7U);
-                if (af == 1 && aw == 2) {
+                if (af == 1 && aw == 2) { /* name */
                     uint64_t sl = 0;
                     if (onnx_read_varint(&ac, &sl) && sl <= ac.len - ac.pos) {
                         onnx_copy_str(aname, sizeof(aname), ac.p + ac.pos, (size_t)sl);
                         ac.pos += (size_t)sl;
                     }
-                } else if (af == 3 && aw == 0) {
-                    uint64_t u = 0; (void)onnx_read_varint(&ac, &u); ival = (int64_t)u;
-                } else if (af == 7 && aw == 0) {
-                    uint64_t u = 0; (void)onnx_read_varint(&ac, &u); if (first_int == 0) first_int = (int64_t)u;
+                } else if (af == 2 && aw == 5) { /* f */
+                    if (ac.len - ac.pos >= 4) {
+                        memcpy(&fval, ac.p + ac.pos, 4);
+                        has_f = true;
+                        ac.pos += 4;
+                    }
+                } else if (af == 3 && aw == 0) { /* i */
+                    uint64_t u = 0;
+                    (void)onnx_read_varint(&ac, &u);
+                    ival = (int64_t)u;
+                } else if (af == 4 && aw == 2) { /* s */
+                    uint64_t sl = 0;
+                    if (onnx_read_varint(&ac, &sl) && sl <= ac.len - ac.pos) {
+                        onnx_copy_str(sval, sizeof(sval), ac.p + ac.pos, (size_t)sl);
+                        ac.pos += (size_t)sl;
+                    }
+                } else if (af == 5 && aw == 2) { /* t (TensorProto for Constant) */
+                    uint64_t tl = 0;
+                    if (onnx_read_varint(&ac, &tl) && tl <= ac.len - ac.pos) {
+                        if (onnx_parse_tensor_proto(ac.p + ac.pos, (size_t)tl, &out->const_val)) {
+                            out->has_const_val = true;
+                        }
+                        ac.pos += (size_t)tl;
+                    }
+                } else if (af == 8 && aw == 0) { /* ints single (AttributeProto.ints = field 8) */
+                    uint64_t u = 0;
+                    (void)onnx_read_varint(&ac, &u);
+                    if (n_ints < 8) ints[n_ints++] = (int64_t)u;
+                } else if (af == 8 && aw == 2) { /* ints packed */
+                    uint64_t tl = 0;
+                    if (onnx_read_varint(&ac, &tl) && tl <= ac.len - ac.pos) {
+                        RCRE_PBCursor sub = { ac.p + ac.pos, (size_t)tl, 0 };
+                        ac.pos += (size_t)tl;
+                        while (sub.pos < sub.len && n_ints < 8) {
+                            uint64_t u = 0;
+                            if (!onnx_read_varint(&sub, &u)) break;
+                            ints[n_ints++] = (int64_t)u;
+                        }
+                    }
                 } else {
                     if (!onnx_skip_field(&ac, aw)) break;
                 }
             }
-            if (strcmp(aname, "transB") == 0) out->trans_b = (int)ival;
-            else if (strcmp(aname, "strides") == 0 && first_int > 0) out->stride = (int)first_int;
-            else if (strcmp(aname, "pads") == 0) out->pad = (int)first_int;
-            else if (strcmp(aname, "kernel_shape") == 0 && first_int > 0) out->kernel = (int)first_int;
+            if (strcmp(aname, "transB") == 0) {
+                out->trans_b = (int)ival;
+            } else if (strcmp(aname, "axis") == 0) {
+                out->axis = (int)ival;
+            } else if (strcmp(aname, "num_groups") == 0) {
+                out->num_groups = (int)ival;
+            } else if (strcmp(aname, "epsilon") == 0 && has_f) {
+                out->eps = fval;
+            } else if (strcmp(aname, "alpha") == 0 && has_f) {
+                out->alpha = fval;
+            } else if (strcmp(aname, "mode") == 0 && sval[0]) {
+                snprintf(out->mode, sizeof(out->mode), "%s", sval);
+            } else if (strcmp(aname, "coordinate_transformation_mode") == 0 && sval[0]) {
+                snprintf(out->coord_mode, sizeof(out->coord_mode), "%s", sval);
+            } else if (strcmp(aname, "strides") == 0 && n_ints >= 1) {
+                out->stride_h = (int)ints[0];
+                out->stride_w = (n_ints >= 2) ? (int)ints[1] : (int)ints[0];
+                out->stride = out->stride_h;
+            } else if (strcmp(aname, "kernel_shape") == 0 && n_ints >= 1) {
+                out->kernel_h = (int)ints[0];
+                out->kernel_w = (n_ints >= 2) ? (int)ints[1] : (int)ints[0];
+                out->kernel = out->kernel_h;
+            } else if (strcmp(aname, "pads") == 0 && n_ints >= 1) {
+                if (n_ints >= 4) {
+                    out->pad_top    = (int)ints[0];
+                    out->pad_left   = (int)ints[1];
+                    out->pad_bottom = (int)ints[2];
+                    out->pad_right  = (int)ints[3];
+                } else if (n_ints == 2) {
+                    out->pad_top = out->pad_bottom = (int)ints[0];
+                    out->pad_left = out->pad_right = (int)ints[1];
+                } else {
+                    out->pad_top = out->pad_bottom = out->pad_left = out->pad_right = (int)ints[0];
+                }
+                out->pad = out->pad_top;
+            } else if (strcmp(aname, "output_padding") == 0 && n_ints >= 1) {
+                out->out_pad_h = (int)ints[0];
+                out->out_pad_w = (n_ints >= 2) ? (int)ints[1] : (int)ints[0];
+            }
         } else {
             if (!onnx_skip_field(&c, wire)) return false;
         }
     }
+    return true;
+}
+
+static bool onnx_push_node(RCRE_ONNXModel* m, const RCRE_ONNXNode* nd) {
+    if (m->n_nodes >= RCRE_ONNX_MAX_NODES) return true;
+    if (m->n_nodes >= m->node_cap) {
+        size_t ncap = m->node_cap ? m->node_cap * 2U : 32U;
+        if (ncap > RCRE_ONNX_MAX_NODES) ncap = RCRE_ONNX_MAX_NODES;
+        RCRE_ONNXNode* nb = (RCRE_ONNXNode*)realloc(m->nodes, ncap * sizeof(RCRE_ONNXNode));
+        if (!nb) return false;
+        m->nodes = nb;
+        m->node_cap = ncap;
+    }
+    m->nodes[m->n_nodes++] = *nd;
+    return true;
+}
+
+static bool onnx_push_init(RCRE_ONNXModel* m, const RCRE_ONNXTensor* t) {
+    if (m->n_init >= RCRE_ONNX_MAX_TENSORS) return true;
+    if (m->n_init >= m->init_cap) {
+        size_t ncap = m->init_cap ? m->init_cap * 2U : 32U;
+        if (ncap > RCRE_ONNX_MAX_TENSORS) ncap = RCRE_ONNX_MAX_TENSORS;
+        RCRE_ONNXTensor* nb = (RCRE_ONNXTensor*)realloc(m->initializers, ncap * sizeof(RCRE_ONNXTensor));
+        if (!nb) return false;
+        m->initializers = nb;
+        m->init_cap = ncap;
+    }
+    m->initializers[m->n_init++] = *t;
     return true;
 }
 
@@ -24185,15 +24702,24 @@ static bool onnx_parse_graph_proto(const uint8_t* buf, size_t len, RCRE_ONNXMode
         if (field == 1 && wire == 2) { /* node */
             uint64_t blen = 0;
             if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) return false;
-            if (m->n_nodes < RCRE_ONNX_MAX_NODES) {
-                if (!onnx_parse_node_proto(c.p + c.pos, (size_t)blen, &m->nodes[m->n_nodes++])) return false;
+            RCRE_ONNXNode nd;
+            if (!onnx_parse_node_proto(c.p + c.pos, (size_t)blen, &nd)) {
+                onnx_free_tensor(&nd.const_val);
+                return false;
+            }
+            if (!onnx_push_node(m, &nd)) {
+                onnx_free_tensor(&nd.const_val);
+                return false;
             }
             c.pos += (size_t)blen;
-        } else if (field == 5 && wire == 2) { /* initializer TensorProto */
+        } else if (field == 5 && wire == 2) { /* initializer */
             uint64_t blen = 0;
             if (!onnx_read_varint(&c, &blen) || blen > c.len - c.pos) return false;
-            if (m->n_init < RCRE_ONNX_MAX_TENSORS) {
-                if (!onnx_parse_tensor_proto(c.p + c.pos, (size_t)blen, &m->initializers[m->n_init++])) return false;
+            RCRE_ONNXTensor t;
+            if (!onnx_parse_tensor_proto(c.p + c.pos, (size_t)blen, &t)) return false;
+            if (!onnx_push_init(m, &t)) {
+                onnx_free_tensor(&t);
+                return false;
             }
             c.pos += (size_t)blen;
         } else if (field == 11 && wire == 2) { /* input ValueInfoProto */
@@ -24203,8 +24729,9 @@ static bool onnx_parse_graph_proto(const uint8_t* buf, size_t len, RCRE_ONNXMode
             uint64_t vtag = 0;
             if (onnx_read_varint(&vc, &vtag) && (vtag >> 3) == 1 && (vtag & 7U) == 2) {
                 uint64_t sl = 0;
-                if (onnx_read_varint(&vc, &sl) && sl <= vc.len - vc.pos && m->input_name[0] == '\0') {
-                    onnx_copy_str(m->input_name, sizeof(m->input_name), vc.p + vc.pos, (size_t)sl);
+                if (onnx_read_varint(&vc, &sl) && sl <= vc.len - vc.pos && m->n_graph_inputs < 8) {
+                    onnx_copy_str(m->graph_inputs[m->n_graph_inputs++], RCRE_ONNX_MAX_NAME,
+                                  vc.p + vc.pos, (size_t)sl);
                 }
             }
             c.pos += (size_t)blen;
@@ -24216,7 +24743,7 @@ static bool onnx_parse_graph_proto(const uint8_t* buf, size_t len, RCRE_ONNXMode
             if (onnx_read_varint(&vc, &vtag) && (vtag >> 3) == 1 && (vtag & 7U) == 2) {
                 uint64_t sl = 0;
                 if (onnx_read_varint(&vc, &sl) && sl <= vc.len - vc.pos && m->output_name[0] == '\0') {
-                    onnx_copy_str(m->output_name, sizeof(m->output_name), vc.p + vc.pos, (size_t)sl);
+                    onnx_copy_str(m->output_name, RCRE_ONNX_MAX_NAME, vc.p + vc.pos, (size_t)sl);
                 }
             }
             c.pos += (size_t)blen;
@@ -24225,6 +24752,13 @@ static bool onnx_parse_graph_proto(const uint8_t* buf, size_t len, RCRE_ONNXMode
         }
     }
     return true;
+}
+
+static bool onnx_is_initializer(const RCRE_ONNXModel* m, const char* name) {
+    for (size_t i = 0; i < m->n_init; ++i) {
+        if (m->initializers[i].name && strcmp(m->initializers[i].name, name) == 0) return true;
+    }
+    return false;
 }
 
 RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNXModel* out_model) {
@@ -24254,31 +24788,113 @@ RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNX
         rcre_onnx_free(out_model);
         return RCRE_ERR_IO;
     }
+    /* Pick first graph.input that is NOT an initializer (handles opset <= 17 PyTorch exports) */
+    for (size_t i = 0; i < out_model->n_graph_inputs; ++i) {
+        if (!onnx_is_initializer(out_model, out_model->graph_inputs[i])) {
+            snprintf(out_model->input_name, RCRE_ONNX_MAX_NAME, "%s", out_model->graph_inputs[i]);
+            break;
+        }
+    }
+    if (out_model->input_name[0] == '\0' && out_model->n_graph_inputs > 0) {
+        snprintf(out_model->input_name, RCRE_ONNX_MAX_NAME, "%s", out_model->graph_inputs[0]);
+    }
     if (out_model->output_name[0] == '\0') {
-        snprintf(out_model->output_name, 64, "%s", out_model->nodes[out_model->n_nodes - 1U].output);
+        snprintf(out_model->output_name, RCRE_ONNX_MAX_NAME, "%s", out_model->nodes[out_model->n_nodes - 1U].output);
     }
     return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_onnx_load_file(const char* filepath, RCRE_ONNXModel* out_model) {
+    if (!filepath || !out_model) return RCRE_ERR_INVALID_ARG;
+    RCRE_MappedFile mf;
+    int rc = rcre_io_mmap_open(filepath, RCRE_IO_HINT_SEQUENTIAL, &mf);
+    if (rc != RCRE_OK) return rc;
+    rc = rcre_onnx_load_buffer(mf.data, mf.size, out_model);
+    rcre_io_mmap_close(&mf);
+    return rc;
 }
 
 void rcre_onnx_free(RCRE_ONNXModel* model) {
     if (!model) return;
     for (size_t i = 0; i < model->n_init; ++i) {
-        free(model->initializers[i].name);
-        free(model->initializers[i].data);
+        onnx_free_tensor(&model->initializers[i]);
     }
+    for (size_t i = 0; i < model->n_nodes; ++i) {
+        if (model->nodes[i].has_const_val) {
+            onnx_free_tensor(&model->nodes[i].const_val);
+        }
+    }
+    free(model->initializers);
+    free(model->nodes);
     memset(model, 0, sizeof(*model));
 }
+
+/* ========================================================================= */
+/* Runtime Execution Helpers                                                 */
+/* ========================================================================= */
 
 typedef struct {
     const char* name;
     RCRE_Tensor tensor;
+    const int64_t* i64_data;
+    size_t i64_len;
 } RCRE_ONNXSlot;
 
-static const RCRE_Tensor* onnx_find_slot(const RCRE_ONNXSlot* slots, size_t n, const char* name) {
-    for (size_t i = 0; i < n; ++i) {
-        if (slots[i].name && strcmp(slots[i].name, name) == 0) return &slots[i].tensor;
+static const RCRE_ONNXSlot* onnx_find_slot(const RCRE_ONNXSlot* slots, size_t n, const char* name) {
+    if (!name || !name[0]) return nullptr;
+    for (size_t i = n; i > 0; --i) {
+        if (slots[i - 1].name && strcmp(slots[i - 1].name, name) == 0) return &slots[i - 1];
     }
     return nullptr;
+}
+
+static int onnx_binop_broadcast(const RCRE_Tensor* A, const RCRE_Tensor* B, int op_kind,
+                                RCRE_Arena* arena, RCRE_Tensor* out) {
+    if (!A || !B || !A->data || !B->data) return RCRE_ERR_INVALID_ARG;
+    size_t out_shape[RCRE_MAX_DIMS];
+    uint8_t out_ndim = 0;
+    if (rcre_tensor_broadcast_shape(A->shape, A->ndim, B->shape, B->ndim, out_shape, &out_ndim) != RCRE_OK) {
+        return RCRE_ERR_SHAPE_MISMATCH;
+    }
+    if (op_kind == 0) return rcre_tensor_add_broadcast(A, B, arena, out);
+    if (op_kind == 2) return rcre_tensor_mul_broadcast(A, B, arena, out);
+
+    *out = rcre_tensor_create(out_shape, out_ndim, RCRE_DTYPE_F32, A->layout, arena);
+    if (!out->data) return RCRE_ERR_OUT_OF_MEMORY;
+
+    RCRE_Tensor bv_a = rcre_tensor_broadcast_to(A, out_shape, out_ndim);
+    RCRE_Tensor bv_b = rcre_tensor_broadcast_to(B, out_shape, out_ndim);
+    const float* ad = (const float*)bv_a.data;
+    const float* bd = (const float*)bv_b.data;
+    float* od = (float*)out->data;
+
+    size_t numel = out->numel;
+    size_t coords[RCRE_MAX_DIMS] = {0};
+    for (size_t idx = 0; idx < numel; ++idx) {
+        ptrdiff_t oa = 0, ob = 0;
+        for (uint8_t d = 0; d < out_ndim; ++d) {
+            oa += (ptrdiff_t)coords[d] * bv_a.strides[d];
+            ob += (ptrdiff_t)coords[d] * bv_b.strides[d];
+        }
+        float va = ad[oa], vb = bd[ob];
+        od[idx] = (op_kind == 1) ? (va - vb) : (va / vb);
+        for (int d = (int)out_ndim - 1; d >= 0; --d) {
+            if (++coords[d] < out_shape[d]) break;
+            coords[d] = 0;
+        }
+    }
+    return RCRE_OK;
+}
+
+static float onnx_resize_coord(size_t out_i, size_t in_sz, size_t out_sz, const char* coord_mode) {
+    if (strcmp(coord_mode, "align_corners") == 0) {
+        return (out_sz > 1) ? ((float)out_i * (float)(in_sz - 1U) / (float)(out_sz - 1U)) : 0.0f;
+    }
+    if (strcmp(coord_mode, "asymmetric") == 0) {
+        return (float)out_i * ((float)in_sz / (float)out_sz);
+    }
+    /* half_pixel default */
+    return ((float)out_i + 0.5f) * ((float)in_sz / (float)out_sz) - 0.5f;
 }
 
 RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor* input,
@@ -24287,7 +24903,10 @@ RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor*
         return RCRE_ERR_INVALID_ARG;
     }
 
-    RCRE_ONNXSlot slots[RCRE_ONNX_MAX_TENSORS + RCRE_ONNX_MAX_NODES + 2];
+    size_t max_slots = model->n_init + model->n_nodes + 8U;
+    RCRE_ONNXSlot* slots = (RCRE_ONNXSlot*)rcre_arena_alloc(arena, max_slots * sizeof(RCRE_ONNXSlot), alignof(RCRE_ONNXSlot));
+    if (!slots) return RCRE_ERR_OUT_OF_MEMORY;
+    memset(slots, 0, max_slots * sizeof(RCRE_ONNXSlot));
     size_t n_slots = 0;
 
     const char* in_name = model->input_name[0] ? model->input_name : model->nodes[0].inputs[0];
@@ -24295,31 +24914,117 @@ RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor*
 
     for (size_t i = 0; i < model->n_init; ++i) {
         const RCRE_ONNXTensor* it = &model->initializers[i];
-        if (!it->name || !it->data || it->ndim == 0) continue;
-        slots[n_slots++] = (RCRE_ONNXSlot){
-            .name   = it->name,
-            .tensor = rcre_tensor_from_buffer(it->data, it->dims, it->ndim, RCRE_DTYPE_F32, RCRE_LAYOUT_TABULAR)
-        };
+        if (!it->name) continue;
+        RCRE_ONNXSlot sl = { .name = it->name, .i64_data = it->i64_data, .i64_len = it->numel };
+        if (it->data && (it->ndim > 0 || it->numel == 1)) {
+            size_t fallback_dim[1] = { it->numel };
+            const size_t* dims = (it->ndim > 0) ? it->dims : fallback_dim;
+            uint8_t ndim = (it->ndim > 0) ? it->ndim : 1;
+            sl.tensor = rcre_tensor_from_buffer(it->data, dims, ndim, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW);
+        }
+        slots[n_slots++] = sl;
     }
 
     for (size_t n = 0; n < model->n_nodes; ++n) {
         const RCRE_ONNXNode* nd = &model->nodes[n];
-        const RCRE_Tensor* A = onnx_find_slot(slots, n_slots, nd->inputs[0]);
-        if (!A) return RCRE_ERR_IO;
+        RCRE_ONNXSlot out_sl = { .name = nd->output };
+
+        if (nd->op == RCRE_ONNX_OP_CONSTANT) {
+            if (nd->has_const_val) {
+                const RCRE_ONNXTensor* cv = &nd->const_val;
+                out_sl.i64_data = cv->i64_data;
+                out_sl.i64_len = cv->numel;
+                if (cv->data && (cv->ndim > 0 || cv->numel == 1)) {
+                    size_t fallback_dim[1] = { cv->numel };
+                    out_sl.tensor = rcre_tensor_from_buffer(
+                        cv->data, cv->ndim ? cv->dims : fallback_dim,
+                        cv->ndim ? cv->ndim : 1, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW);
+                }
+            }
+            slots[n_slots++] = out_sl;
+            continue;
+        }
+
+        const RCRE_ONNXSlot* sA = onnx_find_slot(slots, n_slots, nd->inputs[0]);
+        if (!sA || !sA->tensor.data) {
+            if ((nd->op == RCRE_ONNX_OP_IDENTITY || nd->op == RCRE_ONNX_OP_CAST) && sA) {
+                out_sl = *sA;
+                out_sl.name = nd->output;
+                slots[n_slots++] = out_sl;
+                continue;
+            }
+            return RCRE_ERR_IO;
+        }
+        const RCRE_Tensor* A = &sA->tensor;
         RCRE_Tensor res = {0};
 
-        if (nd->op == RCRE_ONNX_OP_RELU) {
+        if (nd->op == RCRE_ONNX_OP_IDENTITY || nd->op == RCRE_ONNX_OP_CAST) {
+            out_sl = *sA;
+            out_sl.name = nd->output;
+            slots[n_slots++] = out_sl;
+            continue;
+        } else if (nd->op == RCRE_ONNX_OP_RELU) {
             res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
             if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
             const float* src = (const float*)A->data;
             float* dst = (float*)res.data;
-            size_t num = rcre_tensor_numel(A);
+            size_t num = A->numel;
             for (size_t i = 0; i < num; ++i) dst[i] = (src[i] > 0.0f) ? src[i] : 0.0f;
+        } else if (nd->op == RCRE_ONNX_OP_LEAKY_RELU) {
+            res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* src = (const float*)A->data;
+            float* dst = (float*)res.data;
+            float a = nd->alpha;
+            for (size_t i = 0; i < A->numel; ++i) dst[i] = (src[i] > 0.0f) ? src[i] : (a * src[i]);
+        } else if (nd->op == RCRE_ONNX_OP_SIGMOID) {
+            res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* src = (const float*)A->data;
+            float* dst = (float*)res.data;
+            for (size_t i = 0; i < A->numel; ++i) {
+                float v = src[i];
+                dst[i] = (v >= 0.0f) ? (1.0f / (1.0f + expf(-v))) : (expf(v) / (1.0f + expf(v)));
+            }
+        } else if (nd->op == RCRE_ONNX_OP_SILU) {
+            res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* src = (const float*)A->data;
+            float* dst = (float*)res.data;
+            for (size_t i = 0; i < A->numel; ++i) {
+                float v = src[i];
+                float sig = (v >= 0.0f) ? (1.0f / (1.0f + expf(-v))) : (expf(v) / (1.0f + expf(v)));
+                dst[i] = v * sig;
+            }
+        } else if (nd->op == RCRE_ONNX_OP_TANH) {
+            res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* src = (const float*)A->data;
+            float* dst = (float*)res.data;
+            for (size_t i = 0; i < A->numel; ++i) dst[i] = tanhf(src[i]);
+        } else if (nd->op == RCRE_ONNX_OP_CLIP) {
+            float lo = -FLT_MAX, hi = FLT_MAX;
+            if (nd->n_inputs >= 2 && nd->inputs[1][0]) {
+                const RCRE_ONNXSlot* smin = onnx_find_slot(slots, n_slots, nd->inputs[1]);
+                if (smin && smin->tensor.data) lo = ((const float*)smin->tensor.data)[0];
+            }
+            if (nd->n_inputs >= 3 && nd->inputs[2][0]) {
+                const RCRE_ONNXSlot* smax = onnx_find_slot(slots, n_slots, nd->inputs[2]);
+                if (smax && smax->tensor.data) hi = ((const float*)smax->tensor.data)[0];
+            }
+            res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* src = (const float*)A->data;
+            float* dst = (float*)res.data;
+            for (size_t i = 0; i < A->numel; ++i) {
+                float v = src[i];
+                dst[i] = (v < lo) ? lo : ((v > hi) ? hi : v);
+            }
         } else if (nd->op == RCRE_ONNX_OP_SOFTMAX) {
             res = rcre_tensor_create(A->shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
             if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
             size_t cols = A->shape[A->ndim - 1U];
-            size_t rows = rcre_tensor_numel(A) / cols;
+            size_t rows = A->numel / cols;
             const float* src = (const float*)A->data;
             float* dst = (float*)res.data;
             for (size_t r = 0; r < rows; ++r) {
@@ -24332,16 +25037,24 @@ RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor*
                 }
                 for (size_t c = 0; c < cols; ++c) dst[r * cols + c] /= s;
             }
-        } else if (nd->op == RCRE_ONNX_OP_ADD) {
-            const RCRE_Tensor* B = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
-            if (!B) return RCRE_ERR_IO;
-            if (rcre_tensor_add_broadcast(A, B, arena, &res) != RCRE_OK) return RCRE_ERR_SHAPE_MISMATCH;
+        } else if (nd->op == RCRE_ONNX_OP_ADD || nd->op == RCRE_ONNX_OP_SUB ||
+                   nd->op == RCRE_ONNX_OP_MUL || nd->op == RCRE_ONNX_OP_DIV) {
+            const RCRE_ONNXSlot* sB = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
+            if (!sB || !sB->tensor.data) return RCRE_ERR_IO;
+            int kind = (nd->op == RCRE_ONNX_OP_ADD) ? 0 :
+                       (nd->op == RCRE_ONNX_OP_SUB) ? 1 :
+                       (nd->op == RCRE_ONNX_OP_MUL) ? 2 : 3;
+            if (onnx_binop_broadcast(A, &sB->tensor, kind, arena, &res) != RCRE_OK) {
+                return RCRE_ERR_SHAPE_MISMATCH;
+            }
         } else if (nd->op == RCRE_ONNX_OP_MATMUL || nd->op == RCRE_ONNX_OP_GEMM) {
-            const RCRE_Tensor* B = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
-            const RCRE_Tensor* C = (nd->op == RCRE_ONNX_OP_GEMM && nd->n_inputs >= 3)
-                                       ? onnx_find_slot(slots, n_slots, nd->inputs[2])
-                                       : nullptr;
-            if (!B || A->ndim != 2 || B->ndim != 2) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_ONNXSlot* sB = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
+            const RCRE_ONNXSlot* sC = (nd->op == RCRE_ONNX_OP_GEMM && nd->n_inputs >= 3)
+                                          ? onnx_find_slot(slots, n_slots, nd->inputs[2])
+                                          : nullptr;
+            if (!sB || !sB->tensor.data || A->ndim != 2 || sB->tensor.ndim != 2) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_Tensor* B = &sB->tensor;
+            const RCRE_Tensor* C = (sC && sC->tensor.data) ? &sC->tensor : nullptr;
             size_t M = A->shape[0], K = A->shape[1];
             size_t N = (nd->op == RCRE_ONNX_OP_GEMM && nd->trans_b) ? B->shape[0] : B->shape[1];
             size_t B_k = (nd->op == RCRE_ONNX_OP_GEMM && nd->trans_b) ? B->shape[1] : B->shape[0];
@@ -24363,7 +25076,7 @@ RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor*
             }
             if (C && C->data) {
                 const float* cd = (const float*)C->data;
-                size_t c_num = rcre_tensor_numel(C);
+                size_t c_num = C->numel;
                 for (size_t i = 0; i < M; ++i) {
                     for (size_t j = 0; j < N; ++j) {
                         od[i * N + j] += cd[(c_num == N) ? j : ((i * N + j) % c_num)];
@@ -24371,11 +25084,138 @@ RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor*
                 }
             }
         } else if (nd->op == RCRE_ONNX_OP_CONV) {
-            const RCRE_Tensor* W = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
-            const RCRE_Tensor* Bias = (nd->n_inputs >= 3) ? onnx_find_slot(slots, n_slots, nd->inputs[2]) : nullptr;
-            if (!W || A->ndim != 3 || W->ndim != 4) return RCRE_ERR_SHAPE_MISMATCH;
-            RCRE_Conv2DParams p = { (size_t)nd->stride, (size_t)nd->stride, (size_t)nd->pad, (size_t)nd->pad };
-            if (rcre_nn_conv2d(A, W, Bias, &p, &res, arena) != RCRE_OK) return RCRE_ERR_IO;
+            const RCRE_ONNXSlot* sW = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
+            const RCRE_ONNXSlot* sBias = (nd->n_inputs >= 3 && nd->inputs[2][0]) ? onnx_find_slot(slots, n_slots, nd->inputs[2]) : nullptr;
+            if (!sW || !sW->tensor.data || (A->ndim != 3 && A->ndim != 4) || sW->tensor.ndim != 4) {
+                return RCRE_ERR_SHAPE_MISMATCH;
+            }
+            const RCRE_Tensor* W_t = &sW->tensor;
+            const RCRE_Tensor* Bias = (sBias && sBias->tensor.data) ? &sBias->tensor : nullptr;
+            if (nd->pad_top == nd->pad_bottom && nd->pad_left == nd->pad_right) {
+                RCRE_Conv2DParams p = { (size_t)nd->stride_h, (size_t)nd->stride_w, (size_t)nd->pad_top, (size_t)nd->pad_left };
+                if (rcre_nn_conv2d(A, W_t, Bias, &p, &res, arena) != RCRE_OK) return RCRE_ERR_IO;
+            } else {
+                /* Asymmetric pad fallback: pad input first, then pad=0 conv */
+                bool is4 = (A->ndim == 4);
+                size_t N = is4 ? A->shape[0] : 1;
+                size_t C = is4 ? A->shape[1] : A->shape[0];
+                size_t H = is4 ? A->shape[2] : A->shape[1];
+                size_t W = is4 ? A->shape[3] : A->shape[2];
+                size_t Hp = H + (size_t)nd->pad_top + (size_t)nd->pad_bottom;
+                size_t Wp = W + (size_t)nd->pad_left + (size_t)nd->pad_right;
+                size_t psh[4] = { N, C, Hp, Wp };
+                RCRE_Tensor padded = rcre_tensor_create(is4 ? psh : psh + 1, A->ndim, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+                if (!padded.data) return RCRE_ERR_OUT_OF_MEMORY;
+                const float* ad = (const float*)A->data;
+                float* pd = (float*)padded.data;
+                memset(pd, 0, padded.numel * sizeof(float));
+                for (size_t nc = 0; nc < N * C; ++nc) {
+                    for (size_t y = 0; y < H; ++y) {
+                        memcpy(pd + nc * Hp * Wp + (y + (size_t)nd->pad_top) * Wp + (size_t)nd->pad_left,
+                               ad + nc * H * W + y * W, W * sizeof(float));
+                    }
+                }
+                RCRE_Conv2DParams p = { (size_t)nd->stride_h, (size_t)nd->stride_w, 0, 0 };
+                if (rcre_nn_conv2d(&padded, W_t, Bias, &p, &res, arena) != RCRE_OK) return RCRE_ERR_IO;
+            }
+        } else if (nd->op == RCRE_ONNX_OP_CONV_TRANSPOSE) {
+            const RCRE_ONNXSlot* sW = (nd->n_inputs >= 2) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
+            const RCRE_ONNXSlot* sBias = (nd->n_inputs >= 3 && nd->inputs[2][0]) ? onnx_find_slot(slots, n_slots, nd->inputs[2]) : nullptr;
+            if (!sW || !sW->tensor.data || A->ndim != 4 || sW->tensor.ndim != 4) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t N = A->shape[0], Ci = A->shape[1], H = A->shape[2], W = A->shape[3];
+            size_t Co = sW->tensor.shape[1], kH = sW->tensor.shape[2], kW = sW->tensor.shape[3];
+            if (sW->tensor.shape[0] != Ci) return RCRE_ERR_SHAPE_MISMATCH;
+            ptrdiff_t ho_s = (ptrdiff_t)((H - 1U) * (size_t)nd->stride_h + kH + (size_t)nd->out_pad_h) -
+                             (ptrdiff_t)(nd->pad_top + nd->pad_bottom);
+            ptrdiff_t wo_s = (ptrdiff_t)((W - 1U) * (size_t)nd->stride_w + kW + (size_t)nd->out_pad_w) -
+                             (ptrdiff_t)(nd->pad_left + nd->pad_right);
+            if (ho_s <= 0 || wo_s <= 0) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t Ho = (size_t)ho_s, Wo = (size_t)wo_s;
+            size_t sh[4] = { N, Co, Ho, Wo };
+            res = rcre_tensor_create(sh, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* xd = (const float*)A->data;
+            const float* wd = (const float*)sW->tensor.data;
+            const float* bd = (sBias && sBias->tensor.data) ? (const float*)sBias->tensor.data : nullptr;
+            float* od = (float*)res.data;
+            memset(od, 0, res.numel * sizeof(float));
+            for (size_t bi = 0; bi < N; ++bi) {
+                for (size_t ci = 0; ci < Ci; ++ci) {
+                    for (size_t hi = 0; hi < H; ++hi) {
+                        for (size_t wi = 0; wi < W; ++wi) {
+                            float xv = xd[((bi * Ci + ci) * H + hi) * W + wi];
+                            if (xv == 0.0f) continue;
+                            for (size_t co = 0; co < Co; ++co) {
+                                for (size_t kh = 0; kh < kH; ++kh) {
+                                    ptrdiff_t ho = (ptrdiff_t)(hi * (size_t)nd->stride_h + kh) - (ptrdiff_t)nd->pad_top;
+                                    if (ho < 0 || ho >= (ptrdiff_t)Ho) continue;
+                                    for (size_t kw = 0; kw < kW; ++kw) {
+                                        ptrdiff_t wo = (ptrdiff_t)(wi * (size_t)nd->stride_w + kw) - (ptrdiff_t)nd->pad_left;
+                                        if (wo < 0 || wo >= (ptrdiff_t)Wo) continue;
+                                        od[((bi * Co + co) * Ho + (size_t)ho) * Wo + (size_t)wo] +=
+                                            xv * wd[((ci * Co + co) * kH + kh) * kW + kw];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bd) {
+                    for (size_t co = 0; co < Co; ++co) {
+                        float bv = bd[co];
+                        float* row = od + (bi * Co + co) * Ho * Wo;
+                        for (size_t i = 0; i < Ho * Wo; ++i) row[i] += bv;
+                    }
+                }
+            }
+        } else if (nd->op == RCRE_ONNX_OP_MAXPOOL || nd->op == RCRE_ONNX_OP_AVGPOOL) {
+            if (A->ndim != 4) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t N = A->shape[0], C = A->shape[1], H = A->shape[2], W = A->shape[3];
+            size_t kH = (size_t)nd->kernel_h, kW = (size_t)nd->kernel_w;
+            size_t sH = (size_t)nd->stride_h, sW = (size_t)nd->stride_w;
+            size_t Ho = (H + (size_t)nd->pad_top + (size_t)nd->pad_bottom - kH) / sH + 1U;
+            size_t Wo = (W + (size_t)nd->pad_left + (size_t)nd->pad_right - kW) / sW + 1U;
+            size_t sh[4] = { N, C, Ho, Wo };
+            res = rcre_tensor_create(sh, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* xd = (const float*)A->data;
+            float* od = (float*)res.data;
+            for (size_t nc = 0; nc < N * C; ++nc) {
+                const float* xch = xd + nc * H * W;
+                float* och = od + nc * Ho * Wo;
+                for (size_t ho = 0; ho < Ho; ++ho) {
+                    for (size_t wo = 0; wo < Wo; ++wo) {
+                        if (nd->op == RCRE_ONNX_OP_MAXPOOL) {
+                            float best = -FLT_MAX;
+                            for (size_t kh = 0; kh < kH; ++kh) {
+                                ptrdiff_t hi = (ptrdiff_t)(ho * sH + kh) - (ptrdiff_t)nd->pad_top;
+                                if (hi < 0 || hi >= (ptrdiff_t)H) continue;
+                                for (size_t kw = 0; kw < kW; ++kw) {
+                                    ptrdiff_t wi = (ptrdiff_t)(wo * sW + kw) - (ptrdiff_t)nd->pad_left;
+                                    if (wi < 0 || wi >= (ptrdiff_t)W) continue;
+                                    float v = xch[(size_t)hi * W + (size_t)wi];
+                                    if (v > best) best = v;
+                                }
+                            }
+                            och[ho * Wo + wo] = best;
+                        } else {
+                            float sum = 0.0f;
+                            size_t cnt = 0;
+                            for (size_t kh = 0; kh < kH; ++kh) {
+                                ptrdiff_t hi = (ptrdiff_t)(ho * sH + kh) - (ptrdiff_t)nd->pad_top;
+                                if (hi < 0 || hi >= (ptrdiff_t)H) continue;
+                                for (size_t kw = 0; kw < kW; ++kw) {
+                                    ptrdiff_t wi = (ptrdiff_t)(wo * sW + kw) - (ptrdiff_t)nd->pad_left;
+                                    if (wi < 0 || wi >= (ptrdiff_t)W) continue;
+                                    sum += xch[(size_t)hi * W + (size_t)wi];
+                                    cnt++;
+                                }
+                            }
+                            och[ho * Wo + wo] = cnt ? (sum / (float)cnt) : 0.0f;
+                        }
+                    }
+                }
+            }
         } else if (nd->op == RCRE_ONNX_OP_GLOBAL_AVG_POOL) {
             if (A->ndim != 3 && A->ndim != 4) return RCRE_ERR_SHAPE_MISMATCH;
             size_t C_ch = (A->ndim == 4) ? A->shape[1] : A->shape[0];
@@ -24391,16 +25231,272 @@ RCRE_NODISCARD int rcre_onnx_run(const RCRE_ONNXModel* model, const RCRE_Tensor*
                 for (size_t i = 0; i < H * W; ++i) s += src[c * (H * W) + i];
                 dst[c] = s / (float)(H * W);
             }
+        } else if (nd->op == RCRE_ONNX_OP_RESIZE) {
+            if (A->ndim != 4) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t N = A->shape[0], C = A->shape[1], H = A->shape[2], W = A->shape[3];
+            size_t Ho = H, Wo = W;
+            const RCRE_ONNXSlot* sSizes = (nd->n_inputs >= 4 && nd->inputs[3][0]) ? onnx_find_slot(slots, n_slots, nd->inputs[3]) : nullptr;
+            const RCRE_ONNXSlot* sScales = (nd->n_inputs >= 3 && nd->inputs[2][0]) ? onnx_find_slot(slots, n_slots, nd->inputs[2]) :
+                                           (nd->n_inputs == 2 && nd->inputs[1][0]) ? onnx_find_slot(slots, n_slots, nd->inputs[1]) : nullptr;
+            if (sSizes && sSizes->i64_data && sSizes->i64_len >= 4) {
+                Ho = (size_t)sSizes->i64_data[2];
+                Wo = (size_t)sSizes->i64_data[3];
+            } else if (sScales && sScales->tensor.data && sScales->tensor.numel >= 4) {
+                const float* sc = (const float*)sScales->tensor.data;
+                Ho = (size_t)floorf((float)H * sc[2] + 1e-4f);
+                Wo = (size_t)floorf((float)W * sc[3] + 1e-4f);
+            }
+            if (Ho == 0 || Wo == 0) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t sh[4] = { N, C, Ho, Wo };
+            res = rcre_tensor_create(sh, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* xd = (const float*)A->data;
+            float* od = (float*)res.data;
+            bool is_linear = (strcmp(nd->mode, "linear") == 0);
+            for (size_t ho = 0; ho < Ho; ++ho) {
+                for (size_t wo = 0; wo < Wo; ++wo) {
+                    if (is_linear) {
+                        float sy = onnx_resize_coord(ho, H, Ho, nd->coord_mode);
+                        float sx = onnx_resize_coord(wo, W, Wo, nd->coord_mode);
+                        if (sy < 0.0f) sy = 0.0f;
+                        if (sx < 0.0f) sx = 0.0f;
+                        if (sy > (float)(H - 1U)) sy = (float)(H - 1U);
+                        if (sx > (float)(W - 1U)) sx = (float)(W - 1U);
+                        size_t y0 = (size_t)floorf(sy), x0 = (size_t)floorf(sx);
+                        size_t y1 = (y0 + 1U < H) ? (y0 + 1U) : y0;
+                        size_t x1 = (x0 + 1U < W) ? (x0 + 1U) : x0;
+                        float wy = sy - (float)y0, wx = sx - (float)x0;
+                        float w00 = (1.0f - wy) * (1.0f - wx), w01 = (1.0f - wy) * wx;
+                        float w10 = wy * (1.0f - wx), w11 = wy * wx;
+                        for (size_t nc = 0; nc < N * C; ++nc) {
+                            const float* xch = xd + nc * H * W;
+                            od[nc * Ho * Wo + ho * Wo + wo] =
+                                xch[y0 * W + x0] * w00 + xch[y0 * W + x1] * w01 +
+                                xch[y1 * W + x0] * w10 + xch[y1 * W + x1] * w11;
+                        }
+                    } else {
+                        size_t iy = (size_t)floorf((float)ho * (float)H / (float)Ho);
+                        size_t ix = (size_t)floorf((float)wo * (float)W / (float)Wo);
+                        if (iy >= H) iy = H - 1U;
+                        if (ix >= W) ix = W - 1U;
+                        for (size_t nc = 0; nc < N * C; ++nc) {
+                            od[nc * Ho * Wo + ho * Wo + wo] = xd[nc * H * W + iy * W + ix];
+                        }
+                    }
+                }
+            }
+        } else if (nd->op == RCRE_ONNX_OP_CONCAT) {
+            int ax = nd->axis;
+            if (ax < 0) ax += (int)A->ndim;
+            if (ax < 0 || ax >= (int)A->ndim) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t out_shape[4] = {0};
+            for (uint8_t d = 0; d < A->ndim; ++d) out_shape[d] = A->shape[d];
+            size_t total_ax = A->shape[ax];
+            for (size_t k = 1; k < nd->n_inputs; ++k) {
+                const RCRE_ONNXSlot* sK = onnx_find_slot(slots, n_slots, nd->inputs[k]);
+                if (!sK || !sK->tensor.data || sK->tensor.ndim != A->ndim) return RCRE_ERR_SHAPE_MISMATCH;
+                total_ax += sK->tensor.shape[ax];
+            }
+            out_shape[ax] = total_ax;
+            res = rcre_tensor_create(out_shape, A->ndim, RCRE_DTYPE_F32, A->layout, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            size_t outer = 1, inner = 1;
+            for (int d = 0; d < ax; ++d) outer *= out_shape[d];
+            for (int d = ax + 1; d < (int)A->ndim; ++d) inner *= out_shape[d];
+            float* od = (float*)res.data;
+            size_t ax_off = 0;
+            for (size_t k = 0; k < nd->n_inputs; ++k) {
+                const RCRE_ONNXSlot* sT = onnx_find_slot(slots, n_slots, nd->inputs[k]);
+                if (!sT || !sT->tensor.data) return RCRE_ERR_IO;
+                const RCRE_Tensor* T = &sT->tensor;
+                size_t len_k = T->shape[ax] * inner;
+                const float* td = (const float*)T->data;
+                for (size_t o = 0; o < outer; ++o) {
+                    memcpy(od + (o * total_ax + ax_off) * inner, td + o * len_k, len_k * sizeof(float));
+                }
+                ax_off += T->shape[ax];
+            }
+        } else if (nd->op == RCRE_ONNX_OP_GROUP_NORM) {
+            if (A->ndim != 4 || nd->n_inputs < 3) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_ONNXSlot* sG = onnx_find_slot(slots, n_slots, nd->inputs[1]);
+            const RCRE_ONNXSlot* sB = onnx_find_slot(slots, n_slots, nd->inputs[2]);
+            if (!sG || !sG->tensor.data || !sB || !sB->tensor.data) return RCRE_ERR_IO;
+            const RCRE_Tensor* gamma = &sG->tensor;
+            const RCRE_Tensor* beta  = &sB->tensor;
+            size_t N = A->shape[0], C = A->shape[1], H = A->shape[2], W = A->shape[3];
+            size_t G = (size_t)(nd->num_groups > 0 ? nd->num_groups : 1);
+            if (G == 0 || (C % G) != 0) return RCRE_ERR_SHAPE_MISMATCH;
+            size_t cpg = C / G, HW = H * W, gsize = cpg * HW;
+            bool per_group_scale = (gamma->numel == G);
+            res = rcre_tensor_create(A->shape, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* xd = (const float*)A->data;
+            const float* gd = (const float*)gamma->data;
+            const float* bd = (const float*)beta->data;
+            float* od = (float*)res.data;
+            float eps = nd->eps;
+            for (size_t bi = 0; bi < N; ++bi) {
+                for (size_t gr = 0; gr < G; ++gr) {
+                    const float* x_g = xd + (bi * G + gr) * gsize;
+                    float* o_g = od + (bi * G + gr) * gsize;
+                    double mean = 0.0;
+                    for (size_t i = 0; i < gsize; ++i) mean += (double)x_g[i];
+                    mean /= (double)gsize;
+                    double var = 0.0;
+                    for (size_t i = 0; i < gsize; ++i) {
+                        double d = (double)x_g[i] - mean;
+                        var += d * d;
+                    }
+                    var /= (double)gsize;
+                    float inv_std = 1.0f / sqrtf((float)var + eps);
+                    for (size_t c = 0; c < cpg; ++c) {
+                        size_t abs_c = gr * cpg + c;
+                        float gv = per_group_scale ? gd[gr] : gd[abs_c];
+                        float bv = per_group_scale ? bd[gr] : bd[abs_c];
+                        for (size_t i = 0; i < HW; ++i) {
+                            float norm = (x_g[c * HW + i] - (float)mean) * inv_std;
+                            o_g[c * HW + i] = norm * gv + bv;
+                        }
+                    }
+                }
+            }
+        } else if (nd->op == RCRE_ONNX_OP_BATCH_NORM) {
+            if (A->ndim != 4 || nd->n_inputs < 5) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_ONNXSlot* sSc = onnx_find_slot(slots, n_slots, nd->inputs[1]);
+            const RCRE_ONNXSlot* sBi = onnx_find_slot(slots, n_slots, nd->inputs[2]);
+            const RCRE_ONNXSlot* sMe = onnx_find_slot(slots, n_slots, nd->inputs[3]);
+            const RCRE_ONNXSlot* sVa = onnx_find_slot(slots, n_slots, nd->inputs[4]);
+            if (!sSc || !sBi || !sMe || !sVa ||
+                !sSc->tensor.data || !sBi->tensor.data || !sMe->tensor.data || !sVa->tensor.data) {
+                return RCRE_ERR_IO;
+            }
+            const float* scale = (const float*)sSc->tensor.data;
+            const float* bias  = (const float*)sBi->tensor.data;
+            const float* mean  = (const float*)sMe->tensor.data;
+            const float* var   = (const float*)sVa->tensor.data;
+            size_t N = A->shape[0], C = A->shape[1], HW = A->shape[2] * A->shape[3];
+            res = rcre_tensor_create(A->shape, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* xd = (const float*)A->data;
+            float* od = (float*)res.data;
+            memset(od, 0, res.numel * sizeof(float));
+            for (size_t bi = 0; bi < N; ++bi) {
+                for (size_t c = 0; c < C; ++c) {
+                    float inv_std = 1.0f / sqrtf(var[c] + nd->eps);
+                    float a = scale[c] * inv_std;
+                    float b = bias[c] - mean[c] * a;
+                    const float* xch = xd + (bi * C + c) * HW;
+                    float* och = od + (bi * C + c) * HW;
+                    for (size_t i = 0; i < HW; ++i) och[i] = xch[i] * a + b;
+                }
+            }
+        } else if (nd->op == RCRE_ONNX_OP_INSTANCE_NORM) {
+            if (A->ndim != 4 || nd->n_inputs < 3) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_ONNXSlot* sSc = onnx_find_slot(slots, n_slots, nd->inputs[1]);
+            const RCRE_ONNXSlot* sBi = onnx_find_slot(slots, n_slots, nd->inputs[2]);
+            if (!sSc || !sBi || !sSc->tensor.data || !sBi->tensor.data) return RCRE_ERR_IO;
+            const float* scale = (const float*)sSc->tensor.data;
+            const float* bias  = (const float*)sBi->tensor.data;
+            size_t N = A->shape[0], C = A->shape[1], HW = A->shape[2] * A->shape[3];
+            res = rcre_tensor_create(A->shape, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            const float* xd = (const float*)A->data;
+            float* od = (float*)res.data;
+            memset(od, 0, res.numel * sizeof(float));
+            for (size_t bi = 0; bi < N; ++bi) {
+                for (size_t c = 0; c < C; ++c) {
+                    const float* xch = xd + (bi * C + c) * HW;
+                    float* och = od + (bi * C + c) * HW;
+                    double m = 0.0;
+                    for (size_t i = 0; i < HW; ++i) m += (double)xch[i];
+                    m /= (double)HW;
+                    double v = 0.0;
+                    for (size_t i = 0; i < HW; ++i) { double d = (double)xch[i] - m; v += d * d; }
+                    v /= (double)HW;
+                    float inv_s = 1.0f / sqrtf((float)v + nd->eps);
+                    for (size_t i = 0; i < HW; ++i) och[i] = ((xch[i] - (float)m) * inv_s) * scale[c] + bias[c];
+                }
+            }
+        } else if (nd->op == RCRE_ONNX_OP_SLICE) {
+            if (nd->n_inputs < 3) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_ONNXSlot* sSt = onnx_find_slot(slots, n_slots, nd->inputs[1]);
+            const RCRE_ONNXSlot* sEn = onnx_find_slot(slots, n_slots, nd->inputs[2]);
+            const RCRE_ONNXSlot* sAx = (nd->n_inputs >= 4 && nd->inputs[3][0]) ? onnx_find_slot(slots, n_slots, nd->inputs[3]) : nullptr;
+            if (!sSt || !sSt->i64_data || !sEn || !sEn->i64_data) return RCRE_ERR_IO;
+            size_t starts[4] = {0}, ends[4] = {0};
+            for (uint8_t d = 0; d < A->ndim; ++d) { starts[d] = 0; ends[d] = A->shape[d]; }
+            for (size_t k = 0; k < sSt->i64_len && k < sEn->i64_len; ++k) {
+                int ax = (sAx && sAx->i64_data && k < sAx->i64_len) ? (int)sAx->i64_data[k] : (int)k;
+                if (ax < 0) ax += (int)A->ndim;
+                if (ax < 0 || ax >= (int)A->ndim) continue;
+                int64_t dim = (int64_t)A->shape[ax];
+                int64_t st = sSt->i64_data[k], en = sEn->i64_data[k];
+                if (st < 0) st += dim;
+                if (en < 0) en += dim;
+                if (st < 0) st = 0;
+                if (st > dim) st = dim;
+                if (en < st) en = st;
+                if (en > dim) en = dim;
+                starts[ax] = (size_t)st;
+                ends[ax] = (size_t)en;
+            }
+            if (A->ndim != 4) {
+                res = rcre_tensor_slice(A, starts, ends);
+            } else {
+                size_t sh[4] = { ends[0] - starts[0], ends[1] - starts[1], ends[2] - starts[2], ends[3] - starts[3] };
+                res = rcre_tensor_create(sh, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+                if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+                const float* xd = (const float*)A->data;
+                float* od = (float*)res.data;
+                for (size_t bi = 0; bi < sh[0]; ++bi) {
+                    for (size_t c = 0; c < sh[1]; ++c) {
+                        for (size_t y = 0; y < sh[2]; ++y) {
+                            memcpy(od + ((bi * sh[1] + c) * sh[2] + y) * sh[3],
+                                   xd + (((bi + starts[0]) * A->shape[1] + (c + starts[1])) * A->shape[2] + (y + starts[2])) * A->shape[3] + starts[3],
+                                   sh[3] * sizeof(float));
+                        }
+                    }
+                }
+            }
+        } else if (nd->op == RCRE_ONNX_OP_PAD) {
+            if (A->ndim != 4 || nd->n_inputs < 2) return RCRE_ERR_SHAPE_MISMATCH;
+            const RCRE_ONNXSlot* sPads = onnx_find_slot(slots, n_slots, nd->inputs[1]);
+            if (!sPads || !sPads->i64_data || sPads->i64_len < 8) return RCRE_ERR_IO;
+            float pval = 0.0f;
+            if (nd->n_inputs >= 3 && nd->inputs[2][0]) {
+                const RCRE_ONNXSlot* sv = onnx_find_slot(slots, n_slots, nd->inputs[2]);
+                if (sv && sv->tensor.data) pval = ((const float*)sv->tensor.data)[0];
+            }
+            size_t pt = (size_t)sPads->i64_data[2], pl = (size_t)sPads->i64_data[3];
+            size_t pb = (size_t)sPads->i64_data[6], pr = (size_t)sPads->i64_data[7];
+            size_t N = A->shape[0], C = A->shape[1], H = A->shape[2], W = A->shape[3];
+            size_t Ho = H + pt + pb, Wo = W + pl + pr;
+            size_t sh[4] = { N, C, Ho, Wo };
+            res = rcre_tensor_create(sh, 4, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
+            if (!res.data) return RCRE_ERR_OUT_OF_MEMORY;
+            float* od = (float*)res.data;
+            if (pval != 0.0f) {
+                for (size_t i = 0; i < res.numel; ++i) od[i] = pval;
+            } else {
+                memset(od, 0, res.numel * sizeof(float));
+            }
+            const float* xd = (const float*)A->data;
+            for (size_t nc = 0; nc < N * C; ++nc) {
+                for (size_t y = 0; y < H; ++y) {
+                    memcpy(od + nc * Ho * Wo + (y + pt) * Wo + pl, xd + nc * H * W + y * W, W * sizeof(float));
+                }
+            }
         } else {
             return RCRE_ERR_UNSUPPORTED_OP;
         }
 
-        slots[n_slots++] = (RCRE_ONNXSlot){ .name = nd->output, .tensor = res };
+        out_sl.tensor = res;
+        slots[n_slots++] = out_sl;
     }
 
-    const RCRE_Tensor* out_slot = onnx_find_slot(slots, n_slots, model->output_name);
-    if (!out_slot) return RCRE_ERR_IO;
-    *output = *out_slot;
+    const RCRE_ONNXSlot* out_slot = onnx_find_slot(slots, n_slots, model->output_name);
+    if (!out_slot || !out_slot->tensor.data) return RCRE_ERR_IO;
+    *output = out_slot->tensor;
     return RCRE_OK;
 }
 

@@ -955,49 +955,44 @@ static const uint8_t rcre_io_npy_magic[6] = { 0x93, 'N', 'U', 'M', 'P', 'Y' };
 
 static const char* rcre_io_dtype_to_npy_descr(RCRE_DType dtype) {
     switch (dtype) {
-        case RCRE_DTYPE_U8:   return "|u1";
-        case RCRE_DTYPE_I8:   return "|i1";
-        case RCRE_DTYPE_F16:  return "<f2";
-        case RCRE_DTYPE_BF16: return "<b2";
-        case RCRE_DTYPE_I32:  return "<i4";
-        case RCRE_DTYPE_I64:  return "<i8";
-        case RCRE_DTYPE_F32:  return "<f4";
-        case RCRE_DTYPE_F64:  return "<f8";
-        default:              return nullptr;
+#define RCRE_IO_NPY_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) case name: return (npy);
+        RCRE_DTYPE_LIST(RCRE_IO_NPY_CASE_)
+#undef RCRE_IO_NPY_CASE_
+        default: return nullptr;
     }
 }
 
 static bool rcre_io_npy_descr_to_dtype(RCRE_Slice descr, RCRE_DType* out_dtype) {
-    if (rcre_slice_eq_cstr(descr, "|u1") || rcre_slice_eq_cstr(descr, "<u1") || rcre_slice_eq_cstr(descr, "u1")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "|u1") || RCRE_SLICE_EQ_LIT(descr, "<u1") || RCRE_SLICE_EQ_LIT(descr, "u1")) {
         *out_dtype = RCRE_DTYPE_U8;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "|i1") || rcre_slice_eq_cstr(descr, "<i1") || rcre_slice_eq_cstr(descr, "i1")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "|i1") || RCRE_SLICE_EQ_LIT(descr, "<i1") || RCRE_SLICE_EQ_LIT(descr, "i1")) {
         *out_dtype = RCRE_DTYPE_I8;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<f2") || rcre_slice_eq_cstr(descr, "=f2") || rcre_slice_eq_cstr(descr, "f2") || rcre_slice_eq_cstr(descr, "|f2")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<f2") || RCRE_SLICE_EQ_LIT(descr, "=f2") || RCRE_SLICE_EQ_LIT(descr, "f2") || RCRE_SLICE_EQ_LIT(descr, "|f2")) {
         *out_dtype = RCRE_DTYPE_F16;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<b2") || rcre_slice_eq_cstr(descr, "=b2") || rcre_slice_eq_cstr(descr, "b2") || rcre_slice_eq_cstr(descr, "|b2") ||
-        rcre_slice_eq_cstr(descr, "<V2") || rcre_slice_eq_cstr(descr, "|V2")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<b2") || RCRE_SLICE_EQ_LIT(descr, "=b2") || RCRE_SLICE_EQ_LIT(descr, "b2") || RCRE_SLICE_EQ_LIT(descr, "|b2") ||
+        RCRE_SLICE_EQ_LIT(descr, "<V2") || RCRE_SLICE_EQ_LIT(descr, "|V2")) {
         *out_dtype = RCRE_DTYPE_BF16;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<i4") || rcre_slice_eq_cstr(descr, "=i4") || rcre_slice_eq_cstr(descr, "i4")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<i4") || RCRE_SLICE_EQ_LIT(descr, "=i4") || RCRE_SLICE_EQ_LIT(descr, "i4")) {
         *out_dtype = RCRE_DTYPE_I32;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<i8") || rcre_slice_eq_cstr(descr, "=i8") || rcre_slice_eq_cstr(descr, "i8")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<i8") || RCRE_SLICE_EQ_LIT(descr, "=i8") || RCRE_SLICE_EQ_LIT(descr, "i8")) {
         *out_dtype = RCRE_DTYPE_I64;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<f4") || rcre_slice_eq_cstr(descr, "=f4") || rcre_slice_eq_cstr(descr, "f4")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<f4") || RCRE_SLICE_EQ_LIT(descr, "=f4") || RCRE_SLICE_EQ_LIT(descr, "f4")) {
         *out_dtype = RCRE_DTYPE_F32;
         return true;
     }
-    if (rcre_slice_eq_cstr(descr, "<f8") || rcre_slice_eq_cstr(descr, "=f8") || rcre_slice_eq_cstr(descr, "f8")) {
+    if (RCRE_SLICE_EQ_LIT(descr, "<f8") || RCRE_SLICE_EQ_LIT(descr, "=f8") || RCRE_SLICE_EQ_LIT(descr, "f8")) {
         *out_dtype = RCRE_DTYPE_F64;
         return true;
     }
@@ -1329,50 +1324,27 @@ RCRE_NODISCARD int rcre_io_load_npy(
 
 static const char* rcre_io_dtype_to_st_str(RCRE_DType dtype) {
     switch (dtype) {
-        case RCRE_DTYPE_U8:   return "U8";
-        case RCRE_DTYPE_I8:   return "I8";
-        case RCRE_DTYPE_F16:  return "F16";
-        case RCRE_DTYPE_BF16: return "BF16";
-        case RCRE_DTYPE_I32:  return "I32";
-        case RCRE_DTYPE_I64:  return "I64";
-        case RCRE_DTYPE_F32:  return "F32";
-        case RCRE_DTYPE_F64:  return "F64";
-        default:              return nullptr;
+#define RCRE_IO_ST_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) case name: return (st);
+        RCRE_DTYPE_LIST(RCRE_IO_ST_CASE_)
+#undef RCRE_IO_ST_CASE_
+        default: return nullptr;
     }
 }
 
 static bool rcre_io_st_str_to_dtype(RCRE_Slice s, RCRE_DType* out_dtype) {
-    if (rcre_slice_eq_cstr(s, "F32")) {
-        *out_dtype = RCRE_DTYPE_F32;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "F64")) {
-        *out_dtype = RCRE_DTYPE_F64;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "F16")) {
-        *out_dtype = RCRE_DTYPE_F16;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "BF16")) {
-        *out_dtype = RCRE_DTYPE_BF16;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "I32")) {
-        *out_dtype = RCRE_DTYPE_I32;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "I64")) {
-        *out_dtype = RCRE_DTYPE_I64;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "I8")) {
-        *out_dtype = RCRE_DTYPE_I8;
-        return true;
-    }
-    if (rcre_slice_eq_cstr(s, "U8")) {
-        *out_dtype = RCRE_DTYPE_U8;
-        return true;
+    static const struct {
+        RCRE_DType  dtype;
+        const char* name;
+    } k_st_map[] = {
+#define RCRE_IO_ST_MAP_(name_, id, sz, st, npy, dlc, dlb, arrow) { name_, (st) },
+        RCRE_DTYPE_LIST(RCRE_IO_ST_MAP_)
+#undef RCRE_IO_ST_MAP_
+    };
+    for (size_t i = 0; i < RCRE_ARRAY_LEN(k_st_map); ++i) {
+        if (k_st_map[i].name && rcre_slice_eq_cstr(s, k_st_map[i].name)) {
+            *out_dtype = k_st_map[i].dtype;
+            return true;
+        }
     }
     return false;
 }
@@ -2987,22 +2959,19 @@ RCRE_NODISCARD int rcre_io_to_dlpack(
     uint8_t code = 0;
     uint8_t bits = 0;
     switch (src->dtype) {
-        case RCRE_DTYPE_U8:   code = (uint8_t)RCRE_DL_UINT;  bits = 8;  break;
-        case RCRE_DTYPE_I8:   code = (uint8_t)RCRE_DL_INT;   bits = 8;  break;
-        case RCRE_DTYPE_F16:  code = (uint8_t)RCRE_DL_FLOAT; bits = 16; break;
-        case RCRE_DTYPE_BF16: code = 4;                       bits = 16; break; /* kDLBfloat = 4 */
-        case RCRE_DTYPE_I32:  code = (uint8_t)RCRE_DL_INT;   bits = 32; break;
-        case RCRE_DTYPE_I64:  code = (uint8_t)RCRE_DL_INT;   bits = 64; break;
-        case RCRE_DTYPE_F32:  code = (uint8_t)RCRE_DL_FLOAT; bits = 32; break;
-        case RCRE_DTYPE_F64:  code = (uint8_t)RCRE_DL_FLOAT; bits = 64; break;
+#define RCRE_IO_DL_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) \
+        case name: code = (uint8_t)(dlc); bits = (uint8_t)(dlb); break;
+        RCRE_DTYPE_LIST(RCRE_IO_DL_CASE_)
+#undef RCRE_IO_DL_CASE_
         default: return RCRE_ERR_UNSUPPORTED_OP;
     }
-
-    int64_t* dl_shape   = (int64_t*)rcre_arena_alloc(meta_arena, src->ndim * sizeof(int64_t), alignof(int64_t));
-    int64_t* dl_strides = (int64_t*)rcre_arena_alloc(meta_arena, src->ndim * sizeof(int64_t), alignof(int64_t));
-    if (!dl_shape || !dl_strides) {
-        return RCRE_ERR_OUT_OF_MEMORY;
+    if (RCRE_UNLIKELY(code == 255U)) {
+        return RCRE_ERR_UNSUPPORTED_OP;
     }
+
+    int64_t* dl_shape   = RCRE_ARENA_PUSH_ARRAY(meta_arena, int64_t, src->ndim);
+    int64_t* dl_strides = RCRE_ARENA_PUSH_ARRAY(meta_arena, int64_t, src->ndim);
+    RCRE_CHECK_OOM(dl_shape && dl_strides);
 
     for (uint8_t i = 0; i < src->ndim; ++i) {
         dl_shape[i]   = (int64_t)src->shape[i];
@@ -3026,31 +2995,32 @@ RCRE_NODISCARD int rcre_io_from_dlpack(
     const RCRE_DLTensor* dl,
     RCRE_Tensor* out_view
 ) {
-    if (!dl || !dl->data || !dl->shape || !out_view || dl->ndim <= 0 || dl->ndim > RCRE_MAX_DIMS) {
-        return RCRE_ERR_INVALID_ARG;
-    }
-    if (dl->device_type != (int32_t)RCRE_DL_DEVICE_CPU || dl->dtype_lanes != 1) {
+    RCRE_CHECK_ARG(dl && dl->data && dl->shape && out_view && dl->ndim > 0 && dl->ndim <= RCRE_MAX_DIMS);
+    if (RCRE_UNLIKELY(dl->device_type != (int32_t)RCRE_DL_DEVICE_CPU || dl->dtype_lanes != 1)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
+    static const struct {
+        RCRE_DType dtype;
+        uint8_t    code;
+        uint8_t    bits;
+    } k_dl_from_map[] = {
+#define RCRE_IO_DL_FROM_MAP_(name, id, sz, st, npy, dlc, dlb, arrow) { name, (uint8_t)(dlc), (uint8_t)(dlb) },
+        RCRE_DTYPE_LIST(RCRE_IO_DL_FROM_MAP_)
+#undef RCRE_IO_DL_FROM_MAP_
+    };
     RCRE_DType dtype = RCRE_DTYPE_F32;
-    if (dl->dtype_code == (uint8_t)RCRE_DL_UINT && dl->dtype_bits == 8) {
-        dtype = RCRE_DTYPE_U8;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_INT && dl->dtype_bits == 8) {
-        dtype = RCRE_DTYPE_I8;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_INT && dl->dtype_bits == 32) {
-        dtype = RCRE_DTYPE_I32;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_INT && dl->dtype_bits == 64) {
-        dtype = RCRE_DTYPE_I64;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_FLOAT && dl->dtype_bits == 32) {
-        dtype = RCRE_DTYPE_F32;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_FLOAT && dl->dtype_bits == 64) {
-        dtype = RCRE_DTYPE_F64;
-    } else if (dl->dtype_code == (uint8_t)RCRE_DL_FLOAT && dl->dtype_bits == 16) {
-        dtype = RCRE_DTYPE_F16;
-    } else if (dl->dtype_code == 4 && dl->dtype_bits == 16) {
-        dtype = RCRE_DTYPE_BF16;
-    } else {
+    bool matched = false;
+    for (size_t i = 0; i < RCRE_ARRAY_LEN(k_dl_from_map); ++i) {
+        if (k_dl_from_map[i].code != 255U &&
+            dl->dtype_code == k_dl_from_map[i].code &&
+            dl->dtype_bits == k_dl_from_map[i].bits) {
+            dtype = k_dl_from_map[i].dtype;
+            matched = true;
+            break;
+        }
+    }
+    if (RCRE_UNLIKELY(!matched)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
@@ -3094,30 +3064,24 @@ RCRE_NODISCARD int rcre_io_to_arrow(
     RCRE_ArrowSchema* out_schema,
     RCRE_ArrowArray* out_array
 ) {
-    if (!src || !src->data || !meta_arena || !out_schema || !out_array ||
-        src->ndim != 1 || !rcre_tensor_is_contiguous(src)) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(src && src->data && meta_arena && out_schema && out_array &&
+                   src->ndim == 1 && rcre_tensor_is_contiguous(src));
     memset(out_schema, 0, sizeof(RCRE_ArrowSchema));
     memset(out_array, 0, sizeof(RCRE_ArrowArray));
 
     const char* fmt = nullptr;
     switch (src->dtype) {
-        case RCRE_DTYPE_U8:   fmt = "C"; break;
-        case RCRE_DTYPE_I8:   fmt = "c"; break;
-        case RCRE_DTYPE_F16:  fmt = "e"; break;
-        case RCRE_DTYPE_BF16: fmt = "b"; break;
-        case RCRE_DTYPE_I32:  fmt = "i"; break;
-        case RCRE_DTYPE_I64:  fmt = "l"; break;
-        case RCRE_DTYPE_F32:  fmt = "f"; break;
-        case RCRE_DTYPE_F64:  fmt = "g"; break;
+#define RCRE_IO_ARROW_CASE_(name, id, sz, st, npy, dlc, dlb, arrow) case name: fmt = (arrow); break;
+        RCRE_DTYPE_LIST(RCRE_IO_ARROW_CASE_)
+#undef RCRE_IO_ARROW_CASE_
         default: return RCRE_ERR_UNSUPPORTED_OP;
     }
-
-    const void** bufs = (const void**)rcre_arena_alloc(meta_arena, 2 * sizeof(void*), alignof(void*));
-    if (!bufs) {
-        return RCRE_ERR_OUT_OF_MEMORY;
+    if (RCRE_UNLIKELY(!fmt)) {
+        return RCRE_ERR_UNSUPPORTED_OP;
     }
+
+    const void** bufs = RCRE_ARENA_PUSH_ARRAY(meta_arena, const void*, 2U);
+    RCRE_CHECK_OOM(bufs);
     bufs[0] = nullptr;   /* No null validity bitmap (null_count == 0) */
     bufs[1] = src->data; /* Zero-copy data buffer pointer             */
 
@@ -3142,33 +3106,31 @@ RCRE_NODISCARD int rcre_io_from_arrow(
     const RCRE_ArrowArray* array,
     RCRE_Tensor* out_view
 ) {
-    if (!schema || !schema->format || !array || !array->buffers || !out_view ||
-        array->n_buffers < 2 || !array->buffers[1] || array->length <= 0 || array->null_count != 0) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(schema && schema->format && array && array->buffers && out_view &&
+                   array->n_buffers >= 2 && array->buffers[1] && array->length > 0 && array->null_count == 0);
 
+    static const struct {
+        RCRE_DType  dtype;
+        const char* fmt;
+    } k_arrow_from_map[] = {
+#define RCRE_IO_ARROW_FROM_MAP_(name, id, sz, st, npy, dlc, dlb, arrow) { name, (arrow) },
+        RCRE_DTYPE_LIST(RCRE_IO_ARROW_FROM_MAP_)
+#undef RCRE_IO_ARROW_FROM_MAP_
+    };
     RCRE_DType dtype = RCRE_DTYPE_F32;
-    if (strcmp(schema->format, "f") == 0) {
-        dtype = RCRE_DTYPE_F32;
-    } else if (strcmp(schema->format, "g") == 0) {
-        dtype = RCRE_DTYPE_F64;
-    } else if (strcmp(schema->format, "e") == 0) {
-        dtype = RCRE_DTYPE_F16;
-    } else if (strcmp(schema->format, "b") == 0) {
-        dtype = RCRE_DTYPE_BF16;
-    } else if (strcmp(schema->format, "i") == 0) {
-        dtype = RCRE_DTYPE_I32;
-    } else if (strcmp(schema->format, "l") == 0) {
-        dtype = RCRE_DTYPE_I64;
-    } else if (strcmp(schema->format, "c") == 0) {
-        dtype = RCRE_DTYPE_I8;
-    } else if (strcmp(schema->format, "C") == 0) {
-        dtype = RCRE_DTYPE_U8;
-    } else {
+    bool matched = false;
+    for (size_t i = 0; i < RCRE_ARRAY_LEN(k_arrow_from_map); ++i) {
+        if (k_arrow_from_map[i].fmt && strcmp(schema->format, k_arrow_from_map[i].fmt) == 0) {
+            dtype = k_arrow_from_map[i].dtype;
+            matched = true;
+            break;
+        }
+    }
+    if (RCRE_UNLIKELY(!matched)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 
-    size_t elem_sz = rcre_dtype_size(dtype);
+    size_t elem_sz = RCRE_DTYPE_SIZE(dtype);
     uint8_t* ptr = (uint8_t*)(uintptr_t)array->buffers[1] + ((size_t)array->offset * elem_sz);
     size_t shape[1] = { (size_t)array->length };
     *out_view = rcre_tensor_from_buffer(ptr, shape, 1, dtype, RCRE_LAYOUT_TABULAR);

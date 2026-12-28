@@ -21,64 +21,45 @@
 
 #include "rcre.h"
 
-#include <stdlib.h>
+RCRE_ENFORCE_NO_HEAP_ALLOC()
 
-double rcre_sum_neumaier_f64(const double* x, size_t n) {
-    double sum = 0.0, c = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const double t = sum + x[i];
-        /* Neumaier's fix over Kahan: track the lost low part of BOTH the
-         * running sum and the incoming term, so it works when |x[i]| >>
-         * |sum| (plain Kahan silently loses the term entirely then). */
-        if (sum >= x[i])
-            c += ((sum - t) + x[i]);
-        else
-            c += ((x[i] - t) + sum);
-        sum = t;
+/* Precision-templated Kahan-Neumaier compensated reductions (zero duplication) */
+#define RCRE_DEFINE_SUM_NEUMAIER(SUFFIX, TYPE) \
+    TYPE rcre_sum_neumaier_##SUFFIX(const TYPE* x, size_t n) { \
+        TYPE sum = (TYPE)0, c = (TYPE)0; \
+        for (size_t i = 0; i < n; ++i) { \
+            const TYPE t = sum + x[i]; \
+            if (sum >= x[i]) \
+                c += ((sum - t) + x[i]); \
+            else \
+                c += ((x[i] - t) + sum); \
+            sum = t; \
+        } \
+        return sum + c; \
     }
-    return sum + c;
-}
 
-float rcre_sum_neumaier_f32(const float* x, size_t n) {
-    float sum = 0.0f, c = 0.0f;
-    for (size_t i = 0; i < n; ++i) {
-        const float t = sum + x[i];
-        if (sum >= x[i])
-            c += ((sum - t) + x[i]);
-        else
-            c += ((x[i] - t) + sum);
-        sum = t;
+#define RCRE_DEFINE_DOT_NEUMAIER(SUFFIX, TYPE) \
+    TYPE rcre_dot_neumaier_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
+        TYPE sum = (TYPE)0, c = (TYPE)0; \
+        for (size_t i = 0; i < n; ++i) { \
+            const TYPE p = x[i] * y[i]; \
+            const TYPE t = sum + p; \
+            if (sum >= p) \
+                c += ((sum - t) + p); \
+            else \
+                c += ((p - t) + sum); \
+            sum = t; \
+        } \
+        return sum + c; \
     }
-    return sum + c;
-}
 
-double rcre_dot_neumaier_f64(const double* x, const double* y, size_t n) {
-    double sum = 0.0, c = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const double p = x[i] * y[i];
-        const double t = sum + p;
-        if (sum >= p)
-            c += ((sum - t) + p);
-        else
-            c += ((p - t) + sum);
-        sum = t;
-    }
-    return sum + c;
-}
-
-float rcre_dot_neumaier_f32(const float* x, const float* y, size_t n) {
-    float sum = 0.0f, c = 0.0f;
-    for (size_t i = 0; i < n; ++i) {
-        const float p = x[i] * y[i];
-        const float t = sum + p;
-        if (sum >= p)
-            c += ((sum - t) + p);
-        else
-            c += ((p - t) + sum);
-        sum = t;
-    }
-    return sum + c;
-}
+/* Neumaier's fix over Kahan: track the lost low part of BOTH the running sum
+ * and the incoming term, so it works when |x[i]| >> |sum| (plain Kahan
+ * silently loses the term entirely then). */
+RCRE_DEFINE_SUM_NEUMAIER(f64, double)
+RCRE_DEFINE_SUM_NEUMAIER(f32, float)
+RCRE_DEFINE_DOT_NEUMAIER(f64, double)
+RCRE_DEFINE_DOT_NEUMAIER(f32, float)
 
 /* Recursive two-way split: depth ~log2(n), each FP add combines two
  * equal-magnitude partials. This is both the "best realistic" reference

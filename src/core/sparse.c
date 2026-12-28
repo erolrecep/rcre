@@ -59,9 +59,9 @@ RCRE_CSRMatrix rcre_sparse_csr_from_dense(
     }
 
     /* Allocate CSR storage in arena */
-    uint32_t* row_ptrs = (uint32_t*)rcre_arena_alloc(arena, (rows + 1) * sizeof(uint32_t), 64);
-    uint32_t* col_idxs = (uint32_t*)rcre_arena_alloc(arena, (nnz > 0 ? nnz : 1) * sizeof(uint32_t), 64);
-    float* values = (float*)rcre_arena_alloc(arena, (nnz > 0 ? nnz : 1) * sizeof(float), 64);
+    uint32_t* row_ptrs = RCRE_ARENA_PUSH_ALIGNED(arena, uint32_t, rows + 1, 64);
+    uint32_t* col_idxs = RCRE_ARENA_PUSH_ALIGNED(arena, uint32_t, nnz > 0 ? nnz : 1, 64);
+    float* values = RCRE_ARENA_PUSH_ALIGNED(arena, float, nnz > 0 ? nnz : 1, 64);
 
     if (!row_ptrs || !col_idxs || !values) {
         return mat;

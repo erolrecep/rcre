@@ -54,7 +54,7 @@ static atomic_int s_hal_state = 0;
 static void rcre_hal_select_backend(void) {
     uint32_t feats = rcre_cpu_get_features();
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if RCRE_BUILD_ARM_NEON
     if (feats & RCRE_CPU_FEAT_NEON) {
         rcre_hal.backend_name   = "ARM NEON 128-bit";
         rcre_hal.cpu_features   = feats;
@@ -62,12 +62,12 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.gemv_f32       = rcre_neon_gemv_f32;
         rcre_hal.dot_f32        = rcre_neon_dot_f32;
         rcre_hal.dot_i8         = rcre_neon_dot_i8;
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if RCRE_BUILD_ARM_I8MM
         if (feats & RCRE_CPU_FEAT_ARM_I8MM) {
             rcre_hal.gemm_i8    = rcre_neon_gemm_i8_i8mm;
         } else
 #endif
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+#if RCRE_BUILD_ARM_DOTPROD
         if (feats & RCRE_CPU_FEAT_ARM_DOTPROD) {
             rcre_hal.gemm_i8    = rcre_neon_gemm_i8_sdot;
         } else
@@ -78,7 +78,7 @@ static void rcre_hal_select_backend(void) {
 /* On Apple Silicon (M-series), NEON vbfmmlaq_f32 tops out at ~63 GF/s
  * while NEON BF16->F32 widening into the 8x12 FMLA micro-kernel sustains
  * >104 GF/s. Non-Apple ARMv8.6+ servers (e.g. Graviton 3/4) use BFMMLA. */
-#if !defined(__APPLE__) && defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if !defined(__APPLE__) && RCRE_BUILD_ARM_BF16
         if (feats & RCRE_CPU_FEAT_ARM_BF16) {
             rcre_hal.gemm_bf16  = rcre_neon_gemm_bf16_bfmmla;
         } else
@@ -110,7 +110,7 @@ static void rcre_hal_select_backend(void) {
 
 /* H0: AVX-512 is checked BEFORE AVX2 — an AVX-512 host gets 8-wide f64,
  * keeping the 512-bit F32 cells. */
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX512F__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX512
     if (feats & RCRE_CPU_FEAT_AVX512F) {
         rcre_hal.backend_name   = "x86 AVX-512 512-bit";
         rcre_hal.cpu_features   = feats;
@@ -144,7 +144,7 @@ static void rcre_hal_select_backend(void) {
     }
 #endif
 
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX2
     if (feats & RCRE_CPU_FEAT_AVX2) {
         rcre_hal.backend_name   = "x86 AVX2 256-bit";
         rcre_hal.cpu_features   = feats;
@@ -176,7 +176,7 @@ static void rcre_hal_select_backend(void) {
     }
 #endif
 
-#if defined(__wasm_simd128__)
+#if RCRE_BUILD_WASM_SIMD
     if (feats & RCRE_CPU_FEAT_WASM_SIMD) {
         rcre_hal.backend_name   = "WebAssembly SIMD 128-bit";
         rcre_hal.cpu_features   = feats;
@@ -293,7 +293,7 @@ void rcre_hal_gemm_f32_mt(RCRE_ThreadPool* pool,
     }
 
     bool split_m = (M >= N);
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if RCRE_BUILD_ARM_NEON
     const size_t nr_align = 12U;
 #else
     const size_t nr_align = 16U;

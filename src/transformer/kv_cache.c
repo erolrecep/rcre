@@ -6,9 +6,7 @@
 
 #include "transformer_internal.h"
 #include "rcre_io.h"
-#ifdef RCRE_ENABLE_PROFILING
 #include "rcre_prof.h"
-#endif
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -323,9 +321,7 @@ bool rcre_gpt_forward_token(
     float *out_logits
 ) {
     if (!model || !cache || !out_logits) return false;
-#ifdef RCRE_ENABLE_PROFILING
-    RCRE_ProfScope prof_z = rcre_prof_scope_begin(rcre_prof_global(), "gpt_forward_token");
-#endif
+    RCRE_PROF_GLOBAL_BEGIN("gpt_forward_token", prof_z);
     if (!rcre_hal.dot_f32) rcre_hal_init();
 
     const RCRE_GPTConfig *cfg = &model->config;
@@ -341,9 +337,7 @@ bool rcre_gpt_forward_token(
     if (pos < 0 || pos >= max_T || token < 0 || token >= V ||
         cache->num_layers != L || cache->num_heads != H || cache->head_dim != d_k ||
         pos >= cache->max_seq_len) {
-#ifdef RCRE_ENABLE_PROFILING
-        rcre_prof_scope_end(&prof_z);
-#endif
+        RCRE_PROF_GLOBAL_END(prof_z);
         return false;
     }
 
@@ -363,9 +357,7 @@ bool rcre_gpt_forward_token(
     if (!x || !x_norm || !q || !k || !v || !att_out || !proj_out ||
         !fc1_out || !gelu_out || !fc2_out || !scores) {
         gpt_scratch_end(&scratch);
-#ifdef RCRE_ENABLE_PROFILING
-        rcre_prof_scope_end(&prof_z);
-#endif
+        RCRE_PROF_GLOBAL_END(prof_z);
         return false;
     }
     float mean = 0.0f, rstd = 0.0f;
@@ -439,9 +431,7 @@ bool rcre_gpt_forward_token(
 
     gpt_scratch_end(&scratch);
     cache->current_pos = pos + 1;
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
+    RCRE_PROF_GLOBAL_END(prof_z);
     return true;
 }
 
@@ -458,9 +448,7 @@ bool rcre_gpt_forward_tokens(
         return rcre_gpt_forward_token(model, cache, tokens[0], start_pos, out_last_logits);
     }
 
-#ifdef RCRE_ENABLE_PROFILING
-    RCRE_ProfScope prof_z = rcre_prof_scope_begin(rcre_prof_global(), "gpt_forward_tokens");
-#endif
+    RCRE_PROF_GLOBAL_BEGIN("gpt_forward_tokens", prof_z);
     if (!rcre_hal.dot_f32) rcre_hal_init();
 
     const RCRE_GPTConfig *cfg = &model->config;
@@ -477,16 +465,12 @@ bool rcre_gpt_forward_tokens(
 
     if (total_T > max_T || total_T > cache->max_seq_len ||
         cache->num_layers != L || cache->num_heads != H || cache->head_dim != d_k) {
-#ifdef RCRE_ENABLE_PROFILING
-        rcre_prof_scope_end(&prof_z);
-#endif
+        RCRE_PROF_GLOBAL_END(prof_z);
         return false;
     }
     for (int t = 0; t < N; t++) {
         if (tokens[t] < 0 || tokens[t] >= V) {
-#ifdef RCRE_ENABLE_PROFILING
-            rcre_prof_scope_end(&prof_z);
-#endif
+            RCRE_PROF_GLOBAL_END(prof_z);
             return false;
         }
     }
@@ -520,9 +504,7 @@ bool rcre_gpt_forward_tokens(
         !fc1_out || !gelu_out || !fc2_out || !scores || !mean || !rstd ||
         (cache->dtype != RCRE_KV_F32 && (!k_panel || !v_panel))) {
         gpt_scratch_end(&scratch);
-#ifdef RCRE_ENABLE_PROFILING
-        rcre_prof_scope_end(&prof_z);
-#endif
+        RCRE_PROF_GLOBAL_END(prof_z);
         return false;
     }
 
@@ -636,8 +618,6 @@ bool rcre_gpt_forward_tokens(
 
     gpt_scratch_end(&scratch);
     cache->current_pos = total_T;
-#ifdef RCRE_ENABLE_PROFILING
-    rcre_prof_scope_end(&prof_z);
-#endif
+    RCRE_PROF_GLOBAL_END(prof_z);
     return true;
 }

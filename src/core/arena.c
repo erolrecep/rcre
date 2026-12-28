@@ -7,20 +7,24 @@
 
 #include "rcre.h"
 #ifndef RCRE_FREESTANDING
+#include <stdio.h>
 #include <stdlib.h>
 #endif
 #include <string.h>
 
-#define RCRE_DEFAULT_ALIGNMENT 64
+#if defined(RCRE_DEBUG) && !defined(RCRE_FREESTANDING)
+void rcre_debug_assert_fail(const char* expr, const char* file, int line, const char* func) {
+    fprintf(stderr, "[RCRE ASSERT FAILED] %s:%d (%s): %s\n", file, line, func, expr);
+    abort();
+}
+#endif
 
 uint32_t rcre_abi_version(void) {
     return RCRE_ABI_VERSION;
 }
 
 RCRE_NODISCARD int rcre_arena_from_buffer(RCRE_Arena* arena, void* backing_buffer, size_t capacity) {
-    if (!arena || !backing_buffer || capacity == 0) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(arena && backing_buffer && capacity > 0);
     arena->buffer         = (uint8_t*)backing_buffer;
     arena->capacity       = capacity;
     arena->offset         = 0;
@@ -76,33 +80,7 @@ RCRE_NODISCARD RCRE_Arena* rcre_arena_create(size_t capacity) {
 #endif /* !RCRE_FREESTANDING */
 
 RCRE_NODISCARD void* rcre_arena_alloc(RCRE_Arena* arena, size_t size, size_t align) {
-    if (!arena || !arena->buffer || size == 0) {
-        return NULL;
-    }
-
-    if (align == 0) {
-        align = RCRE_DEFAULT_ALIGNMENT;
-    }
-
-    /* Verify alignment is a power of two */
-    if ((align & (align - 1)) != 0) {
-        return NULL;
-    }
-
-    uintptr_t current_ptr = (uintptr_t)(arena->buffer + arena->offset);
-    uintptr_t aligned_ptr = (current_ptr + (align - 1)) & ~((uintptr_t)(align - 1));
-    size_t padding = (size_t)(aligned_ptr - current_ptr);
-
-    if (arena->offset + padding + size > arena->capacity) {
-        return NULL; /* Out of arena capacity */
-    }
-
-    arena->offset += padding + size;
-    if (arena->offset > arena->high_watermark) {
-        arena->high_watermark = arena->offset;
-    }
-    arena->alloc_count++;
-    return (void*)aligned_ptr;
+    return rcre_arena_alloc_fast(arena, 1U, size, align);
 }
 
 void rcre_arena_reset(RCRE_Arena* arena) {

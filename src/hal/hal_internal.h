@@ -8,6 +8,49 @@
 
 #include "rcre.h"
 
+/* Centralized compile-time ISA build predicates */
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  #define RCRE_BUILD_ARM_NEON 1
+#else
+  #define RCRE_BUILD_ARM_NEON 0
+#endif
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+  #define RCRE_BUILD_ARM_I8MM 1
+#else
+  #define RCRE_BUILD_ARM_I8MM 0
+#endif
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+  #define RCRE_BUILD_ARM_DOTPROD 1
+#else
+  #define RCRE_BUILD_ARM_DOTPROD 0
+#endif
+
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+  #define RCRE_BUILD_ARM_BF16 1
+#else
+  #define RCRE_BUILD_ARM_BF16 0
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX512F__) || defined(__clang__) || defined(__GNUC__))
+  #define RCRE_BUILD_X86_AVX512 1
+#else
+  #define RCRE_BUILD_X86_AVX512 0
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
+  #define RCRE_BUILD_X86_AVX2 1
+#else
+  #define RCRE_BUILD_X86_AVX2 0
+#endif
+
+#if defined(__wasm_simd128__)
+  #define RCRE_BUILD_WASM_SIMD 1
+#else
+  #define RCRE_BUILD_WASM_SIMD 0
+#endif
+
 /* Scalar Reference Micro-Kernels */
 void rcre_scalar_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
                           const float* A, size_t lda, 
@@ -76,7 +119,7 @@ float  rcre_scalar_sum_f32(const float* x, size_t n);
 double rcre_scalar_sum_f64(const double* x, size_t n);
 
 /* ARM NEON 128-bit Micro-Kernels */
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if RCRE_BUILD_ARM_NEON
 void rcre_neon_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
                         const float* A, size_t lda, 
                         const float* B, size_t ldb, 
@@ -129,19 +172,19 @@ void rcre_neon_gemm_bf16(size_t M, size_t N, size_t K, float alpha,
                          const uint16_t* A, size_t lda,
                          const uint16_t* B, size_t ldb,
                          float beta, float* C, size_t ldc);
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_BF16) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if RCRE_BUILD_ARM_BF16
 void rcre_neon_gemm_bf16_bfmmla(size_t M, size_t N, size_t K, float alpha,
                                 const uint16_t* A, size_t lda,
                                 const uint16_t* B, size_t ldb,
                                 float beta, float* C, size_t ldc);
 #endif
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_DOTPROD) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9))
+#if RCRE_BUILD_ARM_DOTPROD
 void rcre_neon_gemm_i8_sdot(size_t M, size_t N, size_t K,
                             const int8_t* A, size_t lda,
                             const int8_t* B, size_t ldb,
                             int32_t* C, size_t ldc);
 #endif
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_MATMUL_INT8) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 10))
+#if RCRE_BUILD_ARM_I8MM
 void rcre_neon_gemm_i8_i8mm(size_t M, size_t N, size_t K,
                             const int8_t* A, size_t lda,
                             const int8_t* B, size_t ldb,
@@ -156,7 +199,7 @@ double rcre_neon_sum_f64(const double* x, size_t n);
 #endif
 
 /* x86 AVX2 256-bit Micro-Kernels (runtime-dispatched on Clang/GCC even without global -mavx2) */
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX2__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX2
 
 /* H0 (2.1.0): F64 cells — AVX2 256-bit / 4-wide doubles */
 void rcre_avx2_gemm_f64(size_t M, size_t N, size_t K, double alpha,
@@ -251,7 +294,7 @@ void rcre_avx2_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
 #endif
 
 /* x86 AVX-512 512-bit Micro-Kernels */
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__AVX512F__) || defined(__clang__) || defined(__GNUC__))
+#if RCRE_BUILD_X86_AVX512
 void rcre_avx512_gemm_f32(size_t M, size_t N, size_t K, float alpha,
                           const float* A, size_t lda,
                           const float* B, size_t ldb,
@@ -267,7 +310,7 @@ void rcre_avx512_axpy_f32(size_t n, float alpha, const float* x, float* y);
 #endif
 
 /* WebAssembly 128-bit SIMD Micro-Kernels */
-#if defined(__wasm_simd128__)
+#if RCRE_BUILD_WASM_SIMD
 void rcre_wasm_gemm_f32(size_t M, size_t N, size_t K, float alpha, 
                         const float* A, size_t lda, 
                         const float* B, size_t ldb, 

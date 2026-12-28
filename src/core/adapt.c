@@ -38,11 +38,9 @@ RCRE_NODISCARD int rcre_tensor_adapt(const RCRE_Tensor* src,
                                      const RCRE_PreprocessSpec* spec, 
                                      RCRE_Arena* arena, 
                                      RCRE_Tensor* dst) {
-    if (!src || !src->data || !spec || !dst) {
-        return RCRE_ERR_INVALID_ARG;
-    }
+    RCRE_CHECK_ARG(src && src->data && spec && dst);
 
-    if (src->dtype != RCRE_DTYPE_U8 && src->dtype != RCRE_DTYPE_F32) {
+    if (RCRE_UNLIKELY(src->dtype != RCRE_DTYPE_U8 && src->dtype != RCRE_DTYPE_F32)) {
         return RCRE_ERR_UNSUPPORTED_OP;
     }
 

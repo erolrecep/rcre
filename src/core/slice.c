@@ -11,6 +11,8 @@
 #include <string.h>
 #include <limits.h>
 
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
 static inline bool slice_is_ascii_space(uint8_t c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }

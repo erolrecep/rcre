@@ -48,11 +48,7 @@ typedef RCRE_Slice RCRE_StrView;
  * @brief Constructs a zero-cost RCRE_Slice from a C string literal at compile time.
  *        Zero strlen() overhead; empty literal "" yields rcre_slice_empty().
  */
-#define RCRE_STR(lit)                                                        \
-    ((RCRE_Slice){                                                           \
-        .data = (sizeof(lit) > 1U) ? (const uint8_t*)(lit) : nullptr,        \
-        .len  = sizeof(lit) - 1U                                             \
-    })
+#define RCRE_STR(lit) RCRE_SLICE_LIT(lit)
 
 /**
  * @brief printf-family format specifier & argument pair for non-NUL slices.

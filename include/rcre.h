@@ -54,6 +54,60 @@ RCRE_NODISCARD uint32_t rcre_abi_version(void);
 #endif
 
 /* ========================================================================= */
+/* Compiler Hints, Utility, Error-Flow & Zero-Malloc Guard Macros            */
+/* ========================================================================= */
+
+#if defined(__GNUC__) || defined(__clang__)
+  #define RCRE_LIKELY(x)   __builtin_expect(!!(x), 1)
+  #define RCRE_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+  #define RCRE_LIKELY(x)   (!!(x))
+  #define RCRE_UNLIKELY(x) (!!(x))
+#endif
+
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+  #define RCRE_ALIGNOF(T) alignof(T)
+#else
+  #define RCRE_ALIGNOF(T) _Alignof(T)
+#endif
+
+#define RCRE_ARRAY_LEN(arr) (sizeof(arr) / sizeof((arr)[0]))
+
+#define RCRE_STRINGIFY_(x) #x
+#define RCRE_STRINGIFY(x)  RCRE_STRINGIFY_(x)
+#define RCRE_CONCAT_(a, b) a ## b
+#define RCRE_CONCAT(a, b)  RCRE_CONCAT_(a, b)
+
+#ifndef RCRE_DEFAULT_ALIGNMENT
+  #define RCRE_DEFAULT_ALIGNMENT 64U
+#endif
+
+#if !defined(RCRE_IMPLEMENTATION) && (defined(__GNUC__) || defined(__clang__))
+  #define RCRE_ENFORCE_NO_HEAP_ALLOC() \
+      _Pragma("GCC poison malloc calloc realloc free")
+#else
+  #define RCRE_ENFORCE_NO_HEAP_ALLOC()
+#endif
+
+#define RCRE_TRY(expr) do { \
+    int rcre_try_rc_ = (expr); \
+    if (RCRE_UNLIKELY(rcre_try_rc_ != RCRE_OK)) return rcre_try_rc_; \
+} while (0)
+
+#define RCRE_TRY_GOTO(expr, rc_var, label) do { \
+    (rc_var) = (expr); \
+    if (RCRE_UNLIKELY((rc_var) != RCRE_OK)) goto label; \
+} while (0)
+
+#define RCRE_CHECK_ARG(cond) do { \
+    if (RCRE_UNLIKELY(!(cond))) return RCRE_ERR_INVALID_ARG; \
+} while (0)
+
+#define RCRE_CHECK_OOM(ptr) do { \
+    if (RCRE_UNLIKELY(!(ptr))) return RCRE_ERR_OUT_OF_MEMORY; \
+} while (0)
+
+/* ========================================================================= */
 /* Debug Hooks                                                               */
 /* ========================================================================= */
 
@@ -66,35 +120,82 @@ RCRE_NODISCARD uint32_t rcre_abi_version(void);
   #endif
 #endif
 
+#if defined(RCRE_DEBUG) && !defined(RCRE_FREESTANDING)
+void rcre_debug_assert_fail(const char* expr, const char* file, int line, const char* func);
+#define RCRE_DEBUG_ASSERT(cond) do { \
+    if (RCRE_UNLIKELY(!(cond))) { \
+        rcre_debug_assert_fail(#cond, __FILE__, __LINE__, __func__); \
+    } \
+} while (0)
+#else
+#define RCRE_DEBUG_ASSERT(cond) ((void)0)
+#endif
+
 /* ========================================================================= */
-/* Status & Error Codes                                                      */
+/* Status & Error Codes (X-Macro Single Source of Truth)                     */
 /* ========================================================================= */
 
+#define RCRE_STATUS_LIST(X) \
+    X(RCRE_OK,                  0, "OK") \
+    X(RCRE_ERR_INVALID_ARG,    -1, "Invalid argument") \
+    X(RCRE_ERR_OUT_OF_MEMORY,  -2, "Out of memory") \
+    X(RCRE_ERR_SHAPE_MISMATCH, -3, "Shape mismatch") \
+    X(RCRE_ERR_UNSUPPORTED_OP, -4, "Unsupported operation") \
+    X(RCRE_ERR_TIMEOUT,        -5, "Timeout") \
+    X(RCRE_ERR_IO,             -6, "I/O error")
+
 typedef enum {
-    RCRE_OK                  =  0,
-    RCRE_ERR_INVALID_ARG     = -1,
-    RCRE_ERR_OUT_OF_MEMORY   = -2,
-    RCRE_ERR_SHAPE_MISMATCH  = -3,
-    RCRE_ERR_UNSUPPORTED_OP  = -4,
-    RCRE_ERR_TIMEOUT         = -5,
-    RCRE_ERR_IO              = -6
+#define RCRE_STATUS_ENUM_(name, val, msg) name = (val),
+    RCRE_STATUS_LIST(RCRE_STATUS_ENUM_)
+#undef RCRE_STATUS_ENUM_
 } RCRE_Status;
 
+RCRE_NODISCARD static inline const char* rcre_status_str(RCRE_Status status) {
+    switch (status) {
+#define RCRE_STATUS_CASE_(name, val, msg) case name: return (msg);
+        RCRE_STATUS_LIST(RCRE_STATUS_CASE_)
+#undef RCRE_STATUS_CASE_
+        default: return "Unknown error";
+    }
+}
+
 /* ========================================================================= */
-/* Data Types & Layouts                                                      */
+/* Data Types & Layouts (X-Macro Single Source of Truth)                     */
 /* ========================================================================= */
 
+/* X(enum_name, id, byte_size, st_name, npy_descr, dl_code, dl_bits, arrow_fmt)
+ * dl_code: 0=INT, 1=UINT, 2=FLOAT, 4=BFLOAT, 255=UNSUPPORTED */
+#define RCRE_DTYPE_LIST(X) \
+    X(RCRE_DTYPE_U8,     0, 1, "U8",   "|u1",   1,  8, "C") \
+    X(RCRE_DTYPE_I32,    1, 4, "I32",  "<i4",   0, 32, "i") \
+    X(RCRE_DTYPE_I64,    2, 8, "I64",  "<i8",   0, 64, "l") \
+    X(RCRE_DTYPE_F32,    3, 4, "F32",  "<f4",   2, 32, "f") \
+    X(RCRE_DTYPE_F16,    4, 2, "F16",  "<f2",   2, 16, "e") \
+    X(RCRE_DTYPE_BF16,   5, 2, "BF16", "<b2",   4, 16, "b") \
+    X(RCRE_DTYPE_I8,     6, 1, "I8",   "|i1",   0,  8, "c") \
+    X(RCRE_DTYPE_F64,    7, 8, "F64",  "<f8",   2, 64, "g") \
+    X(RCRE_DTYPE_STR_ID, 8, 4, nullptr, nullptr, 255, 0, nullptr)
+
 typedef enum {
-    RCRE_DTYPE_U8   = 0, /* 8-bit unsigned integer (image pixels, quantized bins) */
-    RCRE_DTYPE_I32  = 1, /* 32-bit signed integer (class labels, indices)          */
-    RCRE_DTYPE_I64  = 2, /* 64-bit signed integer (token IDs, Arrow/NumPy int64)   */
-    RCRE_DTYPE_F32  = 3, /* 32-bit single precision float                         */
-    RCRE_DTYPE_F16  = 4, /* 16-bit IEEE 754-2008 half precision float             */
-    RCRE_DTYPE_BF16 = 5, /* 16-bit Google Brain bfloat16 format                   */
-    RCRE_DTYPE_I8     = 6, /* 8-bit signed quantized integer                        */
-    RCRE_DTYPE_F64    = 7, /* 64-bit IEEE-754 double precision (HPC scientific, H0) */
-    RCRE_DTYPE_STR_ID = 8  /* 32-bit dictionary-encoded string ID (RCRE_StrPool)    */
+#define RCRE_DTYPE_ENUM_(name, id, sz, st, npy, dlc, dlb, arrow) name = (id),
+    RCRE_DTYPE_LIST(RCRE_DTYPE_ENUM_)
+#undef RCRE_DTYPE_ENUM_
+    RCRE_DTYPE_COUNT
 } RCRE_DType;
+
+RCRE_NODISCARD static inline size_t rcre_dtype_size_inline(RCRE_DType dtype) {
+    static const uint8_t s_dtype_sizes[RCRE_DTYPE_COUNT] = {
+#define RCRE_DTYPE_SIZE_ENTRY_(name, id, sz, st, npy, dlc, dlb, arrow) [name] = (uint8_t)(sz),
+        RCRE_DTYPE_LIST(RCRE_DTYPE_SIZE_ENTRY_)
+#undef RCRE_DTYPE_SIZE_ENTRY_
+    };
+    if (RCRE_UNLIKELY((unsigned)dtype >= (unsigned)RCRE_DTYPE_COUNT)) {
+        return 0U;
+    }
+    return (size_t)s_dtype_sizes[(unsigned)dtype];
+}
+
+#define RCRE_DTYPE_SIZE(dt) rcre_dtype_size_inline((dt))
 
 typedef enum {
     RCRE_LAYOUT_UNKNOWN = 0,
@@ -156,6 +257,45 @@ RCRE_NODISCARD int rcre_arena_from_buffer(RCRE_Arena* arena, void* backing_buffe
  * remainder can therefore fail even though `size <= free_capacity`.
  */
 RCRE_NODISCARD void* rcre_arena_alloc(RCRE_Arena* arena, size_t size, size_t align);
+
+/**
+ * @brief Inline overflow-checked bump-pointer allocator powering typed arena macros.
+ */
+RCRE_NODISCARD static inline void* rcre_arena_alloc_fast(RCRE_Arena* arena, size_t count, size_t elem_size, size_t align) {
+    if (RCRE_UNLIKELY(!arena || !arena->buffer || count == 0 || elem_size == 0)) {
+        return nullptr;
+    }
+    if (RCRE_UNLIKELY(count > SIZE_MAX / elem_size)) {
+        return nullptr;
+    }
+    size_t size = count * elem_size;
+    if (align == 0) {
+        align = RCRE_DEFAULT_ALIGNMENT;
+    }
+    if (RCRE_UNLIKELY((align & (align - 1U)) != 0U)) {
+        return nullptr;
+    }
+    uintptr_t current_ptr = (uintptr_t)(arena->buffer + arena->offset);
+    uintptr_t aligned_ptr = (current_ptr + (align - 1U)) & ~((uintptr_t)(align - 1U));
+    size_t padding = (size_t)(aligned_ptr - current_ptr);
+    if (RCRE_UNLIKELY(padding > arena->capacity - arena->offset ||
+                      size > (arena->capacity - arena->offset) - padding)) {
+        return nullptr;
+    }
+    arena->offset += padding + size;
+    if (arena->offset > arena->high_watermark) {
+        arena->high_watermark = arena->offset;
+    }
+    arena->alloc_count++;
+    return (void*)aligned_ptr;
+}
+
+#define RCRE_ARENA_PUSH(arena, T) \
+    ((T*)rcre_arena_alloc_fast((arena), 1U, sizeof(T), RCRE_ALIGNOF(T)))
+#define RCRE_ARENA_PUSH_ARRAY(arena, T, count) \
+    ((T*)rcre_arena_alloc_fast((arena), (count), sizeof(T), RCRE_ALIGNOF(T)))
+#define RCRE_ARENA_PUSH_ALIGNED(arena, T, count, align) \
+    ((T*)rcre_arena_alloc_fast((arena), (count), sizeof(T), (align)))
 
 /**
  * @brief Resets the arena offset back to zero in O(1) time without freeing OS memory.
@@ -223,6 +363,15 @@ RCRE_NODISCARD RCRE_Slice rcre_slice_from_cstr(const char* cstr);
 RCRE_NODISCARD RCRE_Slice rcre_slice_sub(RCRE_Slice s, size_t start, size_t end);
 RCRE_NODISCARD bool rcre_slice_eq(RCRE_Slice a, RCRE_Slice b);
 RCRE_NODISCARD bool rcre_slice_eq_cstr(RCRE_Slice a, const char* cstr);
+
+#define RCRE_SLICE_LIT(lit) \
+    ((RCRE_Slice){ \
+        .data = (sizeof(lit) > 1U) ? (const uint8_t*)(lit) : nullptr, \
+        .len  = sizeof(lit) - 1U \
+    })
+
+#define RCRE_SLICE_EQ_LIT(s, lit) \
+    rcre_slice_eq((s), RCRE_SLICE_LIT(lit))
 RCRE_NODISCARD bool rcre_slice_starts_with(RCRE_Slice s, RCRE_Slice prefix);
 RCRE_NODISCARD bool rcre_slice_ends_with(RCRE_Slice s, RCRE_Slice suffix);
 RCRE_NODISCARD RCRE_Slice rcre_slice_trim_ascii(RCRE_Slice s);
@@ -278,6 +427,12 @@ RCRE_NODISCARD static inline float* rcre_tensor_f32_data(const RCRE_Tensor* t) {
 RCRE_NODISCARD RCRE_Tensor rcre_tensor_create(const size_t* shape, uint8_t ndim, 
                                              RCRE_DType dtype, RCRE_Layout layout, 
                                              RCRE_Arena* arena);
+
+#define RCRE_TENSOR_CREATE_SHAPE(dtype, layout, arena, ...) \
+    rcre_tensor_create( \
+        (const size_t[]){ __VA_ARGS__ }, \
+        (uint8_t)(sizeof((const size_t[]){ __VA_ARGS__ }) / sizeof(size_t)), \
+        (dtype), (layout), (arena))
 
 /**
  * @brief Wraps an existing external memory buffer into an RCRE_Tensor view.

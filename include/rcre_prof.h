@@ -182,6 +182,20 @@ bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath);
 #define RCRE_PROFILE_END(var_) \
     rcre_prof_scope_end(&(var_))
 
+/* Compile-out global engine profiling macros (0 instructions when disabled) */
+#ifdef RCRE_ENABLE_PROFILING
+  #define RCRE_PROF_GLOBAL_BEGIN(name_, var_) \
+      RCRE_ProfScope var_ = rcre_prof_scope_begin(rcre_prof_global(), (name_))
+  #define RCRE_PROF_GLOBAL_END(var_) \
+      rcre_prof_scope_end(&(var_))
+  #define RCRE_PROF_GLOBAL_IO(is_write_, bytes_) \
+      rcre_prof_io_record(rcre_prof_global(), (is_write_), (bytes_))
+#else
+  #define RCRE_PROF_GLOBAL_BEGIN(name_, var_)    ((void)0)
+  #define RCRE_PROF_GLOBAL_END(var_)             ((void)0)
+  #define RCRE_PROF_GLOBAL_IO(is_write_, bytes_) ((void)0)
+#endif
+
 #ifdef __cplusplus
 }
 #endif
