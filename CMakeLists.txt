@@ -23,6 +23,13 @@ set(RCRE_CORE_SRCS
     src/core/slice.c
     src/core/str.c
     src/core/tensor.c
+    src/ir/shapetracker.c
+    src/ir/uop.c
+    src/ir/autograd_ir.c
+    src/ir/schedule.c
+    src/ir/exec_cpu.c
+    src/ir/renderer.c
+    src/ir/device.c
     src/core/adapt.c
     src/core/threadpool.c
     src/core/prof.c

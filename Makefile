@@ -115,10 +115,36 @@ else
     MPI_CFLAGS =
 endif
 
+IR_SRCS = src/ir/shapetracker.c \
+          src/ir/uop.c \
+          src/ir/autograd_ir.c \
+          src/ir/schedule.c \
+          src/ir/exec_cpu.c \
+          src/ir/renderer.c \
+          src/ir/device.c
+
+CORE_SRCS = src/core/arena.c \
+            src/core/tensor.c \
+            src/core/linalg.c \
+            src/core/reduce.c \
+            src/core/threadpool.c \
+            src/hal/cpu_probe.c \
+            src/hal/hal_dispatch.c \
+            src/hal/kernels_scalar.c \
+            src/hal/kernels_neon.c \
+            src/hal/kernels_avx2.c \
+            src/hal/kernels_avx512.c \
+            src/hal/kernels_wasm.c \
+            $(IR_SRCS)
+CORE_OBJS = $(CORE_SRCS:.c=.o)
+CORE_LIB = lib/librcre_core.a
+CORE_HEADER = dist/rcre_core.h
+
 SRCS = src/core/arena.c \
        src/core/slice.c \
        src/core/str.c \
        src/core/tensor.c \
+       $(IR_SRCS) \
        src/core/adapt.c \
        src/core/threadpool.c \
        src/core/prof.c \
@@ -277,7 +303,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean test test-sanitizers test-conformance lint-hygiene test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_gbdt_test project_gbdt_demo project_gbdt_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean core lint-core-budget test-core bench_ir_fusion test test-sanitizers test-conformance lint-hygiene test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_gbdt_test project_gbdt_demo project_gbdt_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
 
 default: help
 
@@ -303,7 +329,7 @@ $(DYLIB): $(ALL_OBJS)
 	$(CC) -shared $(CFLAGS) $^ $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
 	@echo "✅ Built $@"
 
-$(OBJS): include/rcre.h include/rcre_str.h include/rcre_nlp.h
+$(OBJS): include/rcre.h include/rcre_str.h include/rcre_nlp.h include/rcre_ir.h
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -876,6 +902,32 @@ audit-tests:
 	if [ $$missing -ne 0 ]; then exit 1; fi
 	@echo "✅ Test-wiring audit: $(words $(TESTS)) generic + $(words $(TESTS_SPECIAL)) special tests, all wired"
 
+$(CORE_LIB): $(CORE_OBJS)
+	@mkdir -p lib
+	$(AR) rcs $@ $(CORE_OBJS)
+
+$(CORE_HEADER): scripts/amalgamate.py include/rcre.h include/rcre_ir.h $(CORE_SRCS)
+	@mkdir -p dist
+	python3 scripts/amalgamate.py --profile=core
+
+core: $(CORE_LIB) $(CORE_HEADER)
+
+lint-core-budget: $(CORE_HEADER)
+	@echo "📏 Checking Tiny Core LOC budget (<= 15,000 lines) & standalone compile..."
+	python3 scripts/lint_core_budget.py
+
+test-core: bin/test_ir_shapetracker bin/test_ir_uop_autograd bin/test_ir_schedule_device
+	./bin/test_ir_shapetracker
+	./bin/test_ir_uop_autograd
+	./bin/test_ir_schedule_device
+
+bin/bench_ir_fusion: benchmarks/bench_ir_fusion.c $(CORE_LIB)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< $(CORE_LIB) -lm -lpthread -o $@
+
+bench_ir_fusion: bin/bench_ir_fusion
+	./bin/bench_ir_fusion
+
 lint-hygiene:
 	@echo "🧹 Running Tier A brand & naming hygiene linter..."
 	python3 scripts/lint_hygiene.py
@@ -891,7 +943,7 @@ test-all: lint-hygiene audit-tests test test-sanitizers test-conformance
 	@echo "=================================================================="
 
 clean:
-	rm -rf lib bin dist build src/core/*.o src/cv/*.o src/ml/*.o src/hal/*.o src/extras/*.o src/autograd/*.o src/nn/*.o src/transformer/*.o src/gen/*.o src/recon/*.o
+	rm -rf lib bin dist build src/core/*.o src/ir/*.o src/cv/*.o src/ml/*.o src/hal/*.o src/extras/*.o src/autograd/*.o src/nn/*.o src/transformer/*.o src/gen/*.o src/recon/*.o
 	@echo "🧹 Cleaned all build artifacts"
 
 docs:

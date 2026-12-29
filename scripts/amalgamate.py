@@ -23,6 +23,16 @@ INCLUDE_DIR = ROOT / "include"
 SRC_DIR = ROOT / "src"
 DIST_DIR = ROOT / "dist"
 
+IR_FILES = [
+    SRC_DIR / "ir" / "shapetracker.c",
+    SRC_DIR / "ir" / "uop.c",
+    SRC_DIR / "ir" / "autograd_ir.c",
+    SRC_DIR / "ir" / "schedule.c",
+    SRC_DIR / "ir" / "exec_cpu.c",
+    SRC_DIR / "ir" / "renderer.c",
+    SRC_DIR / "ir" / "device.c",
+]
+
 CORE_FILES = [
     SRC_DIR / "hal" / "kernels_scalar.c",
     SRC_DIR / "hal" / "kernels_neon.c",
@@ -32,19 +42,22 @@ CORE_FILES = [
     SRC_DIR / "hal" / "cpu_probe.c",
     SRC_DIR / "hal" / "hal_dispatch.c",
     SRC_DIR / "core" / "arena.c",
-    SRC_DIR / "core" / "slice.c",
-    SRC_DIR / "core" / "str.c",
     SRC_DIR / "core" / "tensor.c",
     SRC_DIR / "core" / "linalg.c",
     SRC_DIR / "core" / "reduce.c",
+    SRC_DIR / "core" / "threadpool.c",
+] + IR_FILES
+
+CORE_SHARED_EXTRAS = [
+    SRC_DIR / "core" / "slice.c",
+    SRC_DIR / "core" / "str.c",
     SRC_DIR / "core" / "sf.c",
     SRC_DIR / "core" / "rng.c",
     SRC_DIR / "core" / "adapt.c",
-    SRC_DIR / "core" / "threadpool.c",
     SRC_DIR / "core" / "prof.c",
 ]
 
-CV_EXTRA_FILES = [
+CV_EXTRA_FILES = CORE_SHARED_EXTRAS + [
     SRC_DIR / "core" / "io.c",
     SRC_DIR / "cv" / "color.c",
     SRC_DIR / "cv" / "geom.c",
@@ -60,7 +73,7 @@ CV_EXTRA_FILES = [
     SRC_DIR / "cv" / "onnx_subset.c",
 ]
 
-DS_EXTRA_FILES = [
+DS_EXTRA_FILES = CORE_SHARED_EXTRAS + [
     SRC_DIR / "core" / "io.c",
     SRC_DIR / "core" / "df.c",
     SRC_DIR / "core" / "sparse.c",
@@ -98,6 +111,7 @@ C_FILES = [
     SRC_DIR / "core" / "sf.c",
     SRC_DIR / "core" / "rng.c",
     SRC_DIR / "core" / "fft.c",
+] + IR_FILES + [
     SRC_DIR / "core" / "direct.c",
     SRC_DIR / "core" / "krylov.c",
     SRC_DIR / "core" / "multigrid.c",
@@ -176,17 +190,18 @@ C_FILES = [
 PROFILES = {
     "core": {
         "default_out": DIST_DIR / "rcre_core.h",
-        "inline_headers": ["rcre_str.h"],
+        "inline_headers": [],
         "append_headers": [
-            ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
+            ("Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device (rcre_ir)", INCLUDE_DIR / "rcre_ir.h"),
         ],
-        "internals": ["hal", "rng"],
+        "internals": ["hal"],
         "c_files": CORE_FILES,
     },
     "cv": {
         "default_out": DIST_DIR / "rcre_cv.h",
         "inline_headers": ["rcre_str.h", "rcre_io.h", "rcre_codec.h"],
         "append_headers": [
+            ("Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device (rcre_ir)", INCLUDE_DIR / "rcre_ir.h"),
             ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
         ],
         "internals": ["hal", "rng"],
@@ -199,6 +214,7 @@ PROFILES = {
             "rcre_stat.h", "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h",
         ],
         "append_headers": [
+            ("Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device (rcre_ir)", INCLUDE_DIR / "rcre_ir.h"),
             ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
             ("Sparse Matrix & Pruning Engine (rcre_sparse)", INCLUDE_DIR / "rcre_sparse.h"),
         ],
@@ -214,6 +230,7 @@ PROFILES = {
             "rcre_recon.h", "rcre_unet.h",
         ],
         "append_headers": [
+            ("Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device (rcre_ir)", INCLUDE_DIR / "rcre_ir.h"),
             ("Profiling & Telemetry Subsystem (rcre_prof)", INCLUDE_DIR / "rcre_prof.h"),
             ("H6 GPU Bridge (rcre_gpu; cpu backend bundled, cuda is an opt-in TU)", INCLUDE_DIR / "extras" / "rcre_gpu.h"),
             ("H9 MPI shim (rcre_mpi; loopback bundled, real MPI is an opt-in TU)", INCLUDE_DIR / "extras" / "rcre_mpi.h"),
@@ -226,7 +243,7 @@ PROFILES = {
 }
 
 ALL_INLINE_HEADERS = [
-    "rcre_str.h", "rcre_autograd.h", "rcre_transformer.h", "rcre_io.h",
+    "rcre_ir.h", "rcre_str.h", "rcre_autograd.h", "rcre_transformer.h", "rcre_io.h",
     "rcre_llm.h", "rcre_codec.h", "rcre_df.h", "rcre_stat.h",
     "rcre_prep.h", "rcre_metric.h", "rcre_vis_ds.h", "rcre_gen.h",
     "rcre_recon.h", "rcre_unet.h",
@@ -238,7 +255,7 @@ def clean_file_content(content: str) -> str:
     for line in content.splitlines():
         # P4: also strip PATH-QUALIFIED local includes (e.g. "../core/rcre_rng.h")
         # that previously leaked into dist/rcre.h and broke out-of-tree builds.
-        if re.match(r'^\s*#include\s*["<]((?:\.\./)?(?:core|hal|ml|transformer|extras)/)?(rcre\.h|rcre_str\.h|rcre_nlp\.h|rcre_prof\.h|rcre_autograd\.h|rcre_transformer\.h|rcre_sparse\.h|rcre_io\.h|rcre_llm\.h|rcre_codec\.h|rcre_df\.h|rcre_stat\.h|rcre_prep\.h|rcre_metric\.h|rcre_vis_ds\.h|rcre_gen\.h|rcre_recon\.h|rcre_unet\.h|transformer_internal\.h|gen_diff_sample_int\.h|rcre_rng\.h|hal_internal\.h|gemm_presets\.h|gemm_blis\.h|ml_internal\.h|e_means_internal\.h|rcre_gpu\.h|rcre_mpi\.h|rng_pcg_table\.h|rng_sobol_table\.h)[">]', line):
+        if re.match(r'^\s*#include\s*["<]((?:\.\./)?(?:core|hal|ml|ir|transformer|extras)/)?(rcre\.h|rcre_ir\.h|rcre_str\.h|rcre_nlp\.h|rcre_prof\.h|rcre_autograd\.h|rcre_transformer\.h|rcre_sparse\.h|rcre_io\.h|rcre_llm\.h|rcre_codec\.h|rcre_df\.h|rcre_stat\.h|rcre_prep\.h|rcre_metric\.h|rcre_vis_ds\.h|rcre_gen\.h|rcre_recon\.h|rcre_unet\.h|transformer_internal\.h|gen_diff_sample_int\.h|rcre_rng\.h|hal_internal\.h|gemm_presets\.h|gemm_blis\.h|ml_internal\.h|e_means_internal\.h|rcre_gpu\.h|rcre_mpi\.h|rng_pcg_table\.h|rng_sobol_table\.h)[">]', line):
             continue
         lines.append(line)
     return "\n".join(lines)

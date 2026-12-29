@@ -75,6 +75,10 @@ jobs:
         run: |
           make -C "${{ steps.locate.outputs.rcre_dir }}" test-portable
 
+      - name: Build & Verify Tiny Core Budget (<= 15,000 LOC)
+        run: |
+          make -C "${{ steps.locate.outputs.rcre_dir }}" core lint-core-budget test-core
+
       - name: Lint Brand & Naming Hygiene
         run: |
           make -C "${{ steps.locate.outputs.rcre_dir }}" lint-hygiene

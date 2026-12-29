@@ -4103,6 +4103,346 @@ RCRE_NODISCARD size_t rcre_onnx_build_mlp_protobuf(
 
 #endif /* RCRE_H */
 
+/* --- Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device (rcre_ir) --- */
+/**
+ * @file rcre_ir.h
+ * @brief RCRE Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device
+ *
+ * Strict ISO C23 compliant, zero external dependencies, zero malloc in hot paths.
+ *
+ * Composes 4 cohesive subsystems:
+ *   1. Multi-view RCRE_ShapeTracker (up to RCRE_MAX_VIEWS chained views with masks)
+ *   2. Minimal 26-primitive RCRE_UOp IR & declarative pattern rewriter
+ *   3. Primitive reverse-mode autograd & composite NN ops built purely on the 26 UOps
+ *   4. Lazy kernel scheduler, arena liveness planner, 4-target renderer & RCRE_Device
+ */
+
+#ifndef RCRE_IR_H
+#define RCRE_IR_H
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ========================================================================= */
+/* 1. Multi-View ShapeTracker                                                */
+/* ========================================================================= */
+
+#define RCRE_MAX_VIEWS 4U
+#define RCRE_IR_MAX_FUSED 128U
+#define RCRE_IR_MAX_INPUTS 16U
+
+typedef struct RCRE_View {
+    size_t    shape[RCRE_MAX_DIMS];
+    ptrdiff_t strides[RCRE_MAX_DIMS];
+    ptrdiff_t offset;
+    size_t    mask_start[RCRE_MAX_DIMS];
+    size_t    mask_end[RCRE_MAX_DIMS];
+    uint8_t   ndim;
+    bool      has_mask;
+    bool      contiguous;
+} RCRE_View;
+
+typedef struct RCRE_ShapeTracker {
+    RCRE_View views[RCRE_MAX_VIEWS];
+    uint8_t   num_views;
+} RCRE_ShapeTracker;
+
+RCRE_NODISCARD int    rcre_st_from_shape(RCRE_ShapeTracker* st, const size_t* shape, uint8_t ndim);
+RCRE_NODISCARD int    rcre_st_from_tensor(RCRE_ShapeTracker* st, const RCRE_Tensor* t);
+RCRE_NODISCARD uint8_t rcre_st_ndim(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD size_t rcre_st_numel(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD const size_t* rcre_st_shape(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD bool   rcre_st_is_contiguous(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD bool   rcre_st_has_mask(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD bool   rcre_st_equal(const RCRE_ShapeTracker* a, const RCRE_ShapeTracker* b);
+
+RCRE_NODISCARD int rcre_st_reshape(const RCRE_ShapeTracker* src, const size_t* new_shape,
+                                   uint8_t new_ndim, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_permute(const RCRE_ShapeTracker* src, const uint8_t* order,
+                                   RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_expand(const RCRE_ShapeTracker* src, const size_t* target_shape,
+                                  uint8_t target_ndim, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_shrink(const RCRE_ShapeTracker* src, const size_t* starts,
+                                  const size_t* ends, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_pad(const RCRE_ShapeTracker* src, const size_t* pad_before,
+                               const size_t* pad_after, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_flip(const RCRE_ShapeTracker* src, const bool* axes,
+                                RCRE_ShapeTracker* dst);
+void rcre_st_simplify(RCRE_ShapeTracker* st);
+
+/** Maps logical coordinates to flat buffer index; returns false if masked out (value 0). */
+RCRE_NODISCARD bool rcre_st_eval_coords(const RCRE_ShapeTracker* st,
+                                        const size_t coords[RCRE_MAX_DIMS],
+                                        ptrdiff_t* out_idx);
+/** Maps linear logical index [0, numel) to flat buffer index; returns false if masked out. */
+RCRE_NODISCARD bool rcre_st_eval_index(const RCRE_ShapeTracker* st, size_t linear_idx,
+                                       ptrdiff_t* out_idx);
+
+/* ========================================================================= */
+/* 2. Minimal 26-Primitive RCRE_UOp IR & Declarative Pattern Rewriter        */
+/* ========================================================================= */
+
+typedef enum : uint8_t {
+    /* Leaf / Boundary (3) */
+    RCRE_UOP_CONST = 0,
+    RCRE_UOP_BUFFER,
+    RCRE_UOP_CONTIGUOUS,
+    /* Unary (7) */
+    RCRE_UOP_NEG,
+    RCRE_UOP_EXP2,
+    RCRE_UOP_LOG2,
+    RCRE_UOP_SIN,
+    RCRE_UOP_SQRT,
+    RCRE_UOP_RECIP,
+    RCRE_UOP_CAST,
+    /* Binary / Ternary (8) */
+    RCRE_UOP_ADD,
+    RCRE_UOP_MUL,
+    RCRE_UOP_IDIV,
+    RCRE_UOP_MOD,
+    RCRE_UOP_MAX,
+    RCRE_UOP_CMPLT,
+    RCRE_UOP_CMPEQ,
+    RCRE_UOP_WHERE,
+    /* Reduce (2) */
+    RCRE_UOP_REDUCE_SUM,
+    RCRE_UOP_REDUCE_MAX,
+    /* Movement (6) */
+    RCRE_UOP_RESHAPE,
+    RCRE_UOP_PERMUTE,
+    RCRE_UOP_EXPAND,
+    RCRE_UOP_PAD,
+    RCRE_UOP_SHRINK,
+    RCRE_UOP_FLIP,
+    RCRE_UOP_COUNT
+} RCRE_UOpKind;
+
+typedef struct RCRE_UOp {
+    int32_t           id;
+    RCRE_UOpKind      op;
+    RCRE_DType        dtype;
+    uint8_t           num_src;
+    uint8_t           reduce_axis;
+    int32_t           src[3];
+    size_t            pad_before[RCRE_MAX_DIMS];
+    size_t            shrink_start[RCRE_MAX_DIMS];
+    uint8_t           perm_order[RCRE_MAX_DIMS];
+    bool              flip_axes[RCRE_MAX_DIMS];
+    double            const_val;
+    RCRE_ShapeTracker st;
+    void*             buf_data;
+    float*            grad_data;
+    bool              requires_grad;
+    bool              realized;
+    bool              eliminated;
+    int32_t           alias_of; /* >= 0 if rewritten/folded to another node */
+    const char*       name;
+} RCRE_UOp;
+
+typedef struct RCRE_IROptStats {
+    size_t rewrites_applied;
+    size_t nodes_eliminated;
+    size_t cse_hits;
+    size_t views_collapsed;
+} RCRE_IROptStats;
+
+typedef struct RCRE_IRGraph {
+    RCRE_UOp*       nodes;
+    size_t          count;
+    size_t          capacity;
+    RCRE_Arena*     arena;
+    RCRE_IROptStats stats;
+} RCRE_IRGraph;
+
+/** Declarative rewrite hook: return replacement node id >= 0 if matched, else -1. */
+typedef int32_t (*RCRE_RewriteFn)(RCRE_IRGraph* g, int32_t node_id, void* user);
+
+typedef struct RCRE_PatternRule {
+    const char*    name;
+    RCRE_UOpKind   match_op;
+    RCRE_RewriteFn rewrite;
+    void*          user;
+} RCRE_PatternRule;
+
+RCRE_NODISCARD RCRE_IRGraph* rcre_ir_graph_create(RCRE_Arena* arena, size_t capacity);
+RCRE_NODISCARD int32_t       rcre_ir_resolve(const RCRE_IRGraph* g, int32_t id);
+RCRE_NODISCARD const RCRE_UOp* rcre_ir_node(const RCRE_IRGraph* g, int32_t id);
+RCRE_NODISCARD float*        rcre_ir_data_f32(const RCRE_IRGraph* g, int32_t id);
+RCRE_NODISCARD const char*   rcre_uop_name(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_unary(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_binary(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_elementwise(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_reduce(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_movement(RCRE_UOpKind op);
+
+/* Primitive Constructors (return node id >= 0, or -1 on error) */
+RCRE_NODISCARD int32_t rcre_ir_const(RCRE_IRGraph* g, double val, RCRE_DType dtype,
+                                     const size_t* shape, uint8_t ndim);
+RCRE_NODISCARD int32_t rcre_ir_const_scalar(RCRE_IRGraph* g, float val);
+RCRE_NODISCARD int32_t rcre_ir_buffer(RCRE_IRGraph* g, void* data, const size_t* shape,
+                                      uint8_t ndim, RCRE_DType dtype, bool requires_grad,
+                                      const char* name);
+RCRE_NODISCARD int32_t rcre_ir_buffer_from_tensor(RCRE_IRGraph* g, const RCRE_Tensor* t,
+                                                  bool requires_grad);
+RCRE_NODISCARD int32_t rcre_ir_contiguous(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_unary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_cast(RCRE_IRGraph* g, int32_t x, RCRE_DType dst_dtype);
+RCRE_NODISCARD int32_t rcre_ir_broadcast_pair(RCRE_IRGraph* g, int32_t a, int32_t b,
+                                              int32_t* out_a, int32_t* out_b);
+RCRE_NODISCARD int32_t rcre_ir_binary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_where(RCRE_IRGraph* g, int32_t cond, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_reduce(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x,
+                                      uint8_t axis, bool keepdim);
+RCRE_NODISCARD int32_t rcre_ir_reshape(RCRE_IRGraph* g, int32_t x, const size_t* new_shape,
+                                       uint8_t new_ndim);
+RCRE_NODISCARD int32_t rcre_ir_permute(RCRE_IRGraph* g, int32_t x, const uint8_t* order);
+RCRE_NODISCARD int32_t rcre_ir_expand(RCRE_IRGraph* g, int32_t x, const size_t* target_shape,
+                                      uint8_t target_ndim);
+RCRE_NODISCARD int32_t rcre_ir_shrink(RCRE_IRGraph* g, int32_t x, const size_t* starts,
+                                      const size_t* ends);
+RCRE_NODISCARD int32_t rcre_ir_pad(RCRE_IRGraph* g, int32_t x, const size_t* pad_before,
+                                   const size_t* pad_after);
+RCRE_NODISCARD int32_t rcre_ir_flip(RCRE_IRGraph* g, int32_t x, const bool* axes);
+
+/* Pattern Rewriter & Optimizer */
+size_t rcre_ir_apply_patterns(RCRE_IRGraph* g, const RCRE_PatternRule* rules, size_t n_rules);
+size_t rcre_ir_optimize(RCRE_IRGraph* g);
+
+/* ========================================================================= */
+/* 3. Primitive Reverse-Mode Autograd & Composite NN Ops                     */
+/* ========================================================================= */
+
+/** Appends backward pass for `loss_node` purely as lazy RCRE_UOp nodes.
+ *  out_grad_nodes[i] receives the gradient node id for graph node i (or -1). */
+RCRE_NODISCARD int rcre_ir_backward(RCRE_IRGraph* g, int32_t loss_node,
+                                    int32_t* out_grad_nodes, size_t max_nodes);
+
+/* Composite Math & NN Ops (all lowered directly to the 26 primitive UOps) */
+RCRE_NODISCARD int32_t rcre_ir_sub(RCRE_IRGraph* g, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_div(RCRE_IRGraph* g, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_exp(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_log(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_relu(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_sigmoid(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_tanh(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_silu(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_gelu(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_mean(RCRE_IRGraph* g, int32_t x, uint8_t axis, bool keepdim);
+RCRE_NODISCARD int32_t rcre_ir_softmax(RCRE_IRGraph* g, int32_t x, uint8_t axis);
+RCRE_NODISCARD int32_t rcre_ir_layernorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, float eps);
+RCRE_NODISCARD int32_t rcre_ir_groupnorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, size_t num_groups, float eps);
+RCRE_NODISCARD int32_t rcre_ir_film_4d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift);
+RCRE_NODISCARD int32_t rcre_ir_adaln_3d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift);
+RCRE_NODISCARD int32_t rcre_ir_matmul(RCRE_IRGraph* g, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_conv2d(RCRE_IRGraph* g, int32_t x, int32_t w,
+                                      size_t stride, size_t pad);
+RCRE_NODISCARD int32_t rcre_ir_attention(RCRE_IRGraph* g, int32_t q, int32_t k, int32_t v);
+RCRE_NODISCARD int32_t rcre_ir_mse_loss(RCRE_IRGraph* g, int32_t pred, int32_t target);
+RCRE_NODISCARD int32_t rcre_ir_cross_entropy_loss(RCRE_IRGraph* g, int32_t logits,
+                                                  int32_t onehot_targets);
+
+/* ========================================================================= */
+/* 4. Lazy Scheduler, Source Renderer & Unified RCRE_Device                  */
+/* ========================================================================= */
+
+typedef enum : uint8_t {
+    RCRE_KERN_ELEMENTWISE = 0,
+    RCRE_KERN_REDUCE,
+    RCRE_KERN_GEMM_FASTPATH
+} RCRE_KernelKind;
+
+typedef struct RCRE_Kernel {
+    RCRE_KernelKind kind;
+    int32_t         root_id;
+    int32_t         fused_ids[RCRE_IR_MAX_FUSED];
+    uint8_t         num_fused;
+    int32_t         input_ids[RCRE_IR_MAX_INPUTS];
+    uint8_t         num_inputs;
+    size_t          out_shape[RCRE_MAX_DIMS];
+    uint8_t         out_ndim;
+    size_t          out_numel;
+    uint8_t         reduce_axis;
+    size_t          reduce_len;
+    RCRE_UOpKind    reduce_op;
+    int32_t         slot_id;
+    /* GEMM fast-path metadata: C[M,N] = A[M,K] * B[K,N] */
+    size_t          gemm_m;
+    size_t          gemm_n;
+    size_t          gemm_k;
+    int32_t         gemm_a_id;
+    int32_t         gemm_b_id;
+} RCRE_Kernel;
+
+typedef struct RCRE_MemPlan {
+    size_t num_slots;
+    size_t slot_bytes[64];
+    size_t peak_bytes;
+    size_t eager_bytes;
+} RCRE_MemPlan;
+
+typedef struct RCRE_Schedule {
+    RCRE_Kernel* kernels;
+    size_t       num_kernels;
+    size_t       fused_ops;
+    RCRE_MemPlan mem;
+} RCRE_Schedule;
+
+RCRE_NODISCARD int rcre_ir_schedule(RCRE_IRGraph* g, const int32_t* roots, size_t n_roots,
+                                    RCRE_Arena* sched_arena, RCRE_Schedule* out_sched);
+
+typedef enum : uint8_t {
+    RCRE_TARGET_C = 0,
+    RCRE_TARGET_MSL,
+    RCRE_TARGET_CUDA,
+    RCRE_TARGET_WGSL
+} RCRE_RenderTarget;
+
+RCRE_NODISCARD int rcre_ir_render_kernel(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                         RCRE_RenderTarget target,
+                                         char* out_buf, size_t cap, size_t* out_len);
+
+typedef enum : uint8_t {
+    RCRE_DEV_CPU_SIMD = 0,
+    RCRE_DEV_CPU_C_JIT,
+    RCRE_DEV_METAL,
+    RCRE_DEV_CUDA,
+    RCRE_DEV_WGSL
+} RCRE_DeviceKind;
+
+typedef struct RCRE_Device {
+    RCRE_DeviceKind  kind;
+    const char*      name;
+    RCRE_ThreadPool* pool;
+    void*            jit_cache;
+} RCRE_Device;
+
+typedef struct RCRE_RealizeStats {
+    size_t num_kernels;
+    size_t fused_ops;
+    size_t peak_arena_bytes;
+    size_t eager_equiv_bytes;
+    double elapsed_ms;
+} RCRE_RealizeStats;
+
+RCRE_NODISCARD int         rcre_device_open(RCRE_Device* dev, RCRE_DeviceKind kind,
+                                            RCRE_ThreadPool* pool);
+void                       rcre_device_close(RCRE_Device* dev);
+RCRE_NODISCARD const char* rcre_device_name(const RCRE_Device* dev);
+
+RCRE_NODISCARD int rcre_ir_realize(RCRE_Device* dev, RCRE_IRGraph* g,
+                                   const int32_t* roots, size_t n_roots,
+                                   RCRE_Arena* exec_arena, RCRE_RealizeStats* out_stats);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RCRE_IR_H */
+
 /* --- Profiling & Telemetry Subsystem (rcre_prof) --- */
 /**
  * @file rcre_prof.h
@@ -9829,7 +10169,7 @@ static void probe_cpu(void) {
 #if defined(__APPLE__)
     size_t len = sizeof(s_brand);
     if (sysctlbyname("machdep.cpu.brand_string", s_brand, &len, NULL, 0) != 0) {
-        (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("Apple Silicon"));
+        (void)snprintf(s_brand, sizeof(s_brand), "%s", "Apple Silicon");
     }
 #elif (defined(__x86_64__) || defined(_M_X64) || defined(__i386__)) && !defined(_MSC_VER)
     /* x86 CPUID feature detection */
@@ -9863,12 +10203,12 @@ static void probe_cpu(void) {
         memcpy(s_brand, brand_regs, sizeof(brand_regs));
         s_brand[sizeof(s_brand) - 1] = '\0';
     } else {
-        (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("Generic x86 CPU"));
+        (void)snprintf(s_brand, sizeof(s_brand), "%s", "Generic x86 CPU");
     }
 #elif defined(__EMSCRIPTEN__)
-    (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("WebAssembly Runtime"));
+    (void)snprintf(s_brand, sizeof(s_brand), "%s", "WebAssembly Runtime");
 #else
-    (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("Generic Host CPU"));
+    (void)snprintf(s_brand, sizeof(s_brand), "%s", "Generic Host CPU");
 #endif
 
     probe_topology();
@@ -10425,6 +10765,3655 @@ void rcre_graph_ctx_destroy(RCRE_GraphCtx* ctx) {
     }
 }
 #endif /* !RCRE_FREESTANDING */
+
+/* --- Source: tensor.c --- */
+/**
+ * @file tensor.c
+ * @brief Strided N-Dimensional Tensor Engine & ShapeTracker
+ * 
+ * Satisfies TNS-REQ-01 through TNS-REQ-05.
+ */
+
+#include <string.h>
+
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
+RCRE_NODISCARD size_t rcre_dtype_size(RCRE_DType dtype) {
+    return RCRE_DTYPE_SIZE(dtype);
+}
+
+RCRE_NODISCARD size_t rcre_tensor_numel(const RCRE_Tensor* t) {
+    if (!t || t->ndim == 0) return 0;
+    size_t count = 1;
+    for (uint8_t i = 0; i < t->ndim; ++i) {
+        count *= t->shape[i];
+    }
+    return count;
+}
+
+RCRE_NODISCARD size_t rcre_tensor_nbytes(const RCRE_Tensor* t) {
+    return rcre_tensor_numel(t) * RCRE_DTYPE_SIZE(t->dtype);
+}
+
+RCRE_NODISCARD bool rcre_tensor_is_contiguous(const RCRE_Tensor* t) {
+    if (!t || t->ndim == 0) return false;
+    
+    ptrdiff_t expected_stride = 1;
+    for (int i = (int)t->ndim - 1; i >= 0; --i) {
+        if (t->shape[i] == 0) return true;
+        if (t->shape[i] > 1) {
+            if (t->strides[i] != expected_stride) {
+                return false;
+            }
+            expected_stride *= (ptrdiff_t)t->shape[i];
+        }
+    }
+    return true;
+}
+
+static void compute_contiguous_strides(const size_t* shape, uint8_t ndim, ptrdiff_t* strides) {
+    if (ndim == 0) return;
+    strides[ndim - 1] = 1;
+    for (int i = (int)ndim - 2; i >= 0; --i) {
+        strides[i] = strides[i + 1] * (ptrdiff_t)shape[i + 1];
+    }
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_create(const size_t* shape, uint8_t ndim, 
+                                             RCRE_DType dtype, RCRE_Layout layout, 
+                                             RCRE_Arena* arena) {
+    RCRE_Tensor t = {0};
+    if (ndim == 0 || ndim > RCRE_MAX_DIMS || !arena) {
+        return t;
+    }
+
+    t.ndim = ndim;
+    t.dtype = dtype;
+    t.layout = layout;
+    memcpy(t.shape, shape, ndim * sizeof(size_t));
+    compute_contiguous_strides(shape, ndim, t.strides);
+    t.numel = rcre_tensor_numel(&t);
+    t.is_view = false; /* owns its arena allocation */
+
+    size_t total_bytes = rcre_tensor_nbytes(&t);
+    t.data = rcre_arena_alloc(arena, total_bytes, 64);
+    if (!t.data) {
+        memset(&t, 0, sizeof(RCRE_Tensor));
+        return t;
+    }
+
+    return t;
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_from_buffer(void* data, const size_t* shape, 
+                                                 uint8_t ndim, RCRE_DType dtype, 
+                                                 RCRE_Layout layout) {
+    RCRE_Tensor t = {0};
+    if (!data || ndim == 0 || ndim > RCRE_MAX_DIMS) {
+        return t;
+    }
+
+    t.data = data;
+    t.ndim = ndim;
+    t.dtype = dtype;
+    t.layout = layout;
+    memcpy(t.shape, shape, ndim * sizeof(size_t));
+    compute_contiguous_strides(shape, ndim, t.strides);
+    t.numel = rcre_tensor_numel(&t);
+    t.is_view = true;  /* borrows caller-owned memory */
+
+    return t;
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_slice(const RCRE_Tensor* src, 
+                                            const size_t* starts, 
+                                            const size_t* ends) {
+    RCRE_Tensor dst = {0};
+    if (!src || !src->data || !starts || !ends) {
+        return dst;
+    }
+
+    dst = *src;
+    size_t offset_elements = 0;
+    size_t elem_size = RCRE_DTYPE_SIZE(src->dtype);
+
+    for (uint8_t i = 0; i < src->ndim; ++i) {
+        if (starts[i] > ends[i] || ends[i] > src->shape[i]) {
+            memset(&dst, 0, sizeof(RCRE_Tensor));
+            return dst; /* Invalid slice bounds */
+        }
+        dst.shape[i] = ends[i] - starts[i];
+        offset_elements += starts[i] * (size_t)src->strides[i];
+    }
+
+    dst.data = (uint8_t*)src->data + (offset_elements * elem_size);
+    dst.numel = rcre_tensor_numel(&dst);
+    dst.grad = nullptr; /* parent grad buffer is indexed in parent coordinates */
+    dst.is_view = true;
+    return dst;
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_reshape(const RCRE_Tensor* src, 
+                                              const size_t* new_shape, 
+                                              uint8_t new_ndim) {
+    RCRE_Tensor dst = {0};
+    if (!src || !src->data || !new_shape || new_ndim == 0 || new_ndim > RCRE_MAX_DIMS) {
+        return dst;
+    }
+
+    /* Reshape requires memory to be contiguous */
+    if (!rcre_tensor_is_contiguous(src)) {
+        return dst;
+    }
+
+    /* Verify element counts match */
+    size_t new_numel = 1;
+    for (uint8_t i = 0; i < new_ndim; ++i) {
+        new_numel *= new_shape[i];
+    }
+
+    if (new_numel != rcre_tensor_numel(src)) {
+        return dst; /* Incompatible volume */
+    }
+
+    dst = *src;
+    dst.ndim = new_ndim;
+    memcpy(dst.shape, new_shape, new_ndim * sizeof(size_t));
+    compute_contiguous_strides(new_shape, new_ndim, dst.strides);
+    dst.grad = nullptr; /* layout changed: parent grad is not addressable */
+    dst.is_view = true;
+
+    return dst;
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_permute(const RCRE_Tensor* src, 
+                                              const uint8_t* order) {
+    RCRE_Tensor dst = {0};
+    if (!src || !src->data || !order) {
+        return dst;
+    }
+
+    /* Verify order is a valid permutation */
+    bool seen[RCRE_MAX_DIMS] = {false};
+    for (uint8_t i = 0; i < src->ndim; ++i) {
+        if (order[i] >= src->ndim || seen[order[i]]) {
+            return dst;
+        }
+        seen[order[i]] = true;
+    }
+
+    dst = *src;
+    for (uint8_t i = 0; i < src->ndim; ++i) {
+        dst.shape[i] = src->shape[order[i]];
+        dst.strides[i] = src->strides[order[i]];
+    }
+    dst.grad = nullptr; /* strides changed: parent grad is not addressable */
+    dst.is_view = true;
+
+    return dst;
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_transpose(const RCRE_Tensor* src, 
+                                                uint8_t dim0, uint8_t dim1) {
+    RCRE_Tensor dst = {0};
+    if (!src || !src->data || dim0 >= src->ndim || dim1 >= src->ndim) {
+        return dst;
+    }
+
+    dst = *src;
+    size_t temp_shape = dst.shape[dim0];
+    dst.shape[dim0] = dst.shape[dim1];
+    dst.shape[dim1] = temp_shape;
+
+    ptrdiff_t temp_stride = dst.strides[dim0];
+    dst.strides[dim0] = dst.strides[dim1];
+    dst.strides[dim1] = temp_stride;
+    dst.grad = nullptr; /* strides changed: parent grad is not addressable */
+    dst.is_view = true;
+
+    return dst;
+}
+
+/* ========================================================================= */
+/* Right-Aligned Multidimensional Broadcasting (up to RCRE_MAX_DIMS = 8)    */
+/* ========================================================================= */
+
+RCRE_NODISCARD int rcre_tensor_broadcast_shape(
+    const size_t* shape_a, uint8_t ndim_a,
+    const size_t* shape_b, uint8_t ndim_b,
+    size_t out_shape[RCRE_MAX_DIMS], uint8_t* out_ndim
+) {
+    if (!shape_a || !shape_b || !out_shape || !out_ndim ||
+        ndim_a == 0 || ndim_b == 0 || ndim_a > RCRE_MAX_DIMS || ndim_b > RCRE_MAX_DIMS) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+
+    uint8_t nd = (ndim_a > ndim_b) ? ndim_a : ndim_b;
+    memset(out_shape, 0, sizeof(size_t) * RCRE_MAX_DIMS);
+
+    for (uint8_t k = 0; k < nd; ++k) {
+        int ia = (int)ndim_a - 1 - (int)k;
+        int ib = (int)ndim_b - 1 - (int)k;
+        size_t da = (ia >= 0) ? shape_a[ia] : 1;
+        size_t db = (ib >= 0) ? shape_b[ib] : 1;
+        if (da != db && da != 1 && db != 1) {
+            return RCRE_ERR_SHAPE_MISMATCH;
+        }
+        out_shape[nd - 1 - k] = (da > db) ? da : db;
+    }
+    *out_ndim = nd;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD RCRE_Tensor rcre_tensor_broadcast_to(
+    const RCRE_Tensor* src,
+    const size_t* target_shape,
+    uint8_t target_ndim
+) {
+    RCRE_Tensor dst = {0};
+    if (!src || !src->data || !target_shape ||
+        src->ndim == 0 || src->ndim > RCRE_MAX_DIMS ||
+        target_ndim < src->ndim || target_ndim > RCRE_MAX_DIMS) {
+        return dst;
+    }
+
+    dst.data    = src->data;
+    dst.dtype   = src->dtype;
+    dst.layout  = src->layout;
+    dst.ndim    = target_ndim;
+    dst.is_view = true;
+    dst.grad    = nullptr;
+
+    uint8_t pad = target_ndim - src->ndim;
+    size_t numel = 1;
+    for (uint8_t i = 0; i < target_ndim; ++i) {
+        size_t td = target_shape[i];
+        if (td == 0) {
+            memset(&dst, 0, sizeof(RCRE_Tensor));
+            return dst;
+        }
+        dst.shape[i] = td;
+        numel *= td;
+        if (i < pad) {
+            dst.strides[i] = 0;
+        } else {
+            size_t sd = src->shape[i - pad];
+            if (sd == td) {
+                dst.strides[i] = src->strides[i - pad];
+            } else if (sd == 1) {
+                dst.strides[i] = 0;
+            } else {
+                memset(&dst, 0, sizeof(RCRE_Tensor));
+                return dst;
+            }
+        }
+    }
+    dst.numel = numel;
+    return dst;
+}
+
+static int rcre_tensor_binary_broadcast(
+    const RCRE_Tensor* a, const RCRE_Tensor* b,
+    RCRE_Arena* arena, RCRE_Tensor* dst, bool is_mul
+) {
+    RCRE_CHECK_ARG(a && b && a->data && b->data && arena && dst &&
+                   a->dtype == RCRE_DTYPE_F32 && b->dtype == RCRE_DTYPE_F32);
+
+    size_t out_shape[RCRE_MAX_DIMS] = {0};
+    uint8_t out_ndim = 0;
+    RCRE_TRY(rcre_tensor_broadcast_shape(a->shape, a->ndim, b->shape, b->ndim, out_shape, &out_ndim));
+
+    RCRE_Tensor va = rcre_tensor_broadcast_to(a, out_shape, out_ndim);
+    RCRE_Tensor vb = rcre_tensor_broadcast_to(b, out_shape, out_ndim);
+    if (RCRE_UNLIKELY(!va.data || !vb.data)) return RCRE_ERR_SHAPE_MISMATCH;
+
+    *dst = rcre_tensor_create(out_shape, out_ndim, RCRE_DTYPE_F32, a->layout, arena);
+    RCRE_CHECK_OOM(dst->data);
+
+    const float* pa = (const float*)va.data;
+    const float* pb = (const float*)vb.data;
+    float* pc = (float*)dst->data;
+    size_t n = dst->numel;
+
+    size_t coords[RCRE_MAX_DIMS] = {0};
+    ptrdiff_t off_a = 0;
+    ptrdiff_t off_b = 0;
+
+    for (size_t idx = 0; idx < n; ++idx) {
+        pc[idx] = is_mul ? (pa[off_a] * pb[off_b]) : (pa[off_a] + pb[off_b]);
+        for (int d = (int)out_ndim - 1; d >= 0; --d) {
+            coords[d]++;
+            if (coords[d] < out_shape[d]) {
+                off_a += va.strides[d];
+                off_b += vb.strides[d];
+                break;
+            }
+            off_a -= (ptrdiff_t)(coords[d] - 1) * va.strides[d];
+            off_b -= (ptrdiff_t)(coords[d] - 1) * vb.strides[d];
+            coords[d] = 0;
+        }
+    }
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_tensor_add_broadcast(
+    const RCRE_Tensor* a, const RCRE_Tensor* b,
+    RCRE_Arena* arena, RCRE_Tensor* dst
+) {
+    return rcre_tensor_binary_broadcast(a, b, arena, dst, false);
+}
+
+RCRE_NODISCARD int rcre_tensor_mul_broadcast(
+    const RCRE_Tensor* a, const RCRE_Tensor* b,
+    RCRE_Arena* arena, RCRE_Tensor* dst
+) {
+    return rcre_tensor_binary_broadcast(a, b, arena, dst, true);
+}
+
+/* --- Source: linalg.c --- */
+/**
+ * @file linalg.c
+ * @brief Public dispatched linalg entry points (H0, 2.1.0)
+ *
+ * Thin wrappers over the rcre_hal dispatch table: the algorithm layer
+ * calls rcre_linalg_*_f64/f32 and gets whatever ISA the host probed
+ * (scalar / NEON / AVX2 / AVX-512). No algorithm in the library (or in
+ * user scientific code) needs to know or branch on the ISA — a cell
+ * missing at the vector level falls back to the scalar default, so the
+ * API surface is complete on every platform.
+ *
+ * Determinism: single-threaded, fixed accumulation order — bitwise
+ * reproducible run-to-run (docs/hpc.md).
+ */
+
+
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
+#define RCRE_DEFINE_LINALG_GEMM(SUFFIX, TYPE) \
+    void rcre_linalg_gemm_##SUFFIX(size_t M, size_t N, size_t K, TYPE alpha, \
+                                   const TYPE* A, size_t lda, const TYPE* B, size_t ldb, \
+                                   TYPE beta, TYPE* C, size_t ldc) { \
+        rcre_hal.gemm_##SUFFIX(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); \
+    }
+
+#define RCRE_DEFINE_LINALG_GEMV(SUFFIX, TYPE) \
+    void rcre_linalg_gemv_##SUFFIX(size_t M, size_t N, TYPE alpha, \
+                                   const TYPE* A, size_t lda, const TYPE* x, \
+                                   TYPE beta, TYPE* y) { \
+        rcre_hal.gemv_##SUFFIX(M, N, alpha, A, lda, x, beta, y); \
+    }
+
+#define RCRE_DEFINE_LINALG_AXPY(SUFFIX, TYPE) \
+    void rcre_linalg_axpy_##SUFFIX(size_t n, TYPE alpha, const TYPE* x, TYPE* y) { \
+        rcre_hal.axpy_##SUFFIX(n, alpha, x, y); \
+    }
+
+#define RCRE_DEFINE_LINALG_SCALE(SUFFIX, TYPE) \
+    void rcre_linalg_scale_##SUFFIX(size_t n, TYPE alpha, TYPE* x) { \
+        rcre_hal.scale_##SUFFIX(n, alpha, x); \
+    }
+
+#define RCRE_DEFINE_LINALG_DOT(SUFFIX, TYPE) \
+    TYPE rcre_linalg_dot_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
+        return rcre_hal.dot_##SUFFIX(x, y, n); \
+    }
+
+#define RCRE_DEFINE_LINALG_SUM(SUFFIX, TYPE) \
+    TYPE rcre_linalg_sum_##SUFFIX(const TYPE* x, size_t n) { \
+        return rcre_hal.sum_##SUFFIX(x, n); \
+    }
+
+RCRE_DEFINE_LINALG_GEMM(f32, float)
+RCRE_DEFINE_LINALG_GEMM(f64, double)
+RCRE_DEFINE_LINALG_GEMV(f32, float)
+RCRE_DEFINE_LINALG_GEMV(f64, double)
+RCRE_DEFINE_LINALG_AXPY(f32, float)
+RCRE_DEFINE_LINALG_AXPY(f64, double)
+RCRE_DEFINE_LINALG_SCALE(f32, float)
+RCRE_DEFINE_LINALG_SCALE(f64, double)
+RCRE_DEFINE_LINALG_DOT(f32, float)
+RCRE_DEFINE_LINALG_DOT(f64, double)
+RCRE_DEFINE_LINALG_SUM(f32, float)
+RCRE_DEFINE_LINALG_SUM(f64, double)
+
+/* ========================================================================= */
+/* H2 (2.2.0) — Blocked GEMM + triangular solves                             */
+/* ========================================================================= */
+
+/*
+ * One-sided (A-panel) blocked GEMM.
+ *
+ * Loop order (i, kk, j): for each A row-block and K-slab, sweep the
+ * whole N range so that A(i0:i0+BM, kk0:kk0+BK) — BM*BK doubles — is
+ * the resident micropanel while B/C tiles stream through. For BM =
+ * BN = BK = 64 that panel is 32 KB: L1-resident on every modern core,
+ * which is the entire point of BLIS's micro-kernel structure. The
+ * micro-panel calls dispatch through rcre_hal.gemm_f64, so the vector
+ * ISA still does the inner work.
+ *
+ * Determinism: fixed loop order — reproducible. The K accumulation
+ * order differs from the unblocked path, so ulps may differ (float
+ * determinism class, docs/hpc.md §2.2).
+ */
+void rcre_linalg_gemm_blocked_f64(size_t M, size_t N, size_t K, double alpha,
+                                  const double* A, size_t lda, const double* B, size_t ldb,
+                                  double beta, double* C, size_t ldc) {
+    if (M == 0 || N == 0) return;
+    rcre_hal.gemm_f64(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void rcre_linalg_gemm_f32_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, float alpha,
+                             const float* A, size_t lda, const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc, RCRE_Arena* scratch) {
+    rcre_hal.gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
+}
+
+void rcre_linalg_gemm_f64_ex(bool transA, bool transB,
+                             size_t M, size_t N, size_t K, double alpha,
+                             const double* A, size_t lda, const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc, RCRE_Arena* scratch) {
+    rcre_hal.gemm_f64_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
+}
+
+/*
+ * Triangular solve (H2). Row-major conventions:
+ *   A row-major n x n, A(m, k) = A[m*lda + k].
+ *   X row-major n x nrhs, X(m, r) = X[m*ldx + r].
+ * Solves A*X = alpha*X (or A^T*X = alpha*X when trans).
+ *
+ * uplo: 0 = lower, 1 = upper. diag: 0 = unit, 1 = general.
+ *
+ * Lower, non-trans, general diag — forward substitution:
+ *   for m: x[m] = alpha*(x[m] - sum_{k<m} A[m,k] x[k]) / A[m,m]
+ * Upper, non-trans — backward substitution:
+ *   for m from n-1: x[m] = alpha*(x[m] - sum_{k>m} A[m,k] x[k]) / A[m,m]
+ * Transposed variants solve with A^T (swap the loop range; the sum
+ * runs over the same stored triangle: (A^T x)[m] = sum_k A[k,m] x[k]).
+ *
+ * The inner products are plain sequential F64 (deterministic, fixed
+ * order). No pivoting: a triangular matrix's only singularity is a
+ * zero diagonal, which is detected and reported (-1).
+ */
+int rcre_linalg_trsm_f64(int uplo, int trans, int diag, double alpha,
+                         const double* A, size_t lda,
+                         double* X, size_t ldx, size_t n, size_t nrhs) {
+    /* ROW-MAJOR X (RCRE convention): column r is X[m*ldx + r], m = 0..n-1.
+     * (BLAS trsm is column-major; the ldx here is the row stride.) */
+    for (size_t r = 0; r < nrhs; ++r) {
+        const int lower = (uplo == 0);
+        const int forward = lower != trans; /* lower or upper-trans => forward */
+        if (forward) {
+            for (size_t m = 0; m < n; ++m) {
+                /* x[m] = (alpha*X0[m] - sum_{k<m} A[m,k] x[k]) / A[m,m]
+                 * — alpha scales the RHS ONLY, never the substitution */
+                double s = 0.0;
+                const double* a_row = A + m * lda;
+                if (lower) {
+                    for (size_t k = 0; k < m; ++k) s -= a_row[k] * X[k * ldx + r];
+                } else {
+                    /* upper triangle, solving with A^T: (A^T x)[m] uses
+                     * A[k,m] for k < m — the stored column m, rows < m */
+                    for (size_t k = 0; k < m; ++k) s -= A[k * lda + m] * X[k * ldx + r];
+                }
+                const double d = diag ? (lower ? a_row[m] : A[m * lda + m]) : 1.0;
+                if (d == 0.0) return -1;
+                X[m * ldx + r] = (alpha * X[m * ldx + r] + s) / d;
+            }
+        } else {
+            for (size_t mi = 0; mi < n; ++mi) {
+                const size_t m = n - 1 - mi;
+                /* x[m] = (alpha*X0[m] - sum_{k>m} A[m,k] x[k]) / A[m,m] */
+                double s = 0.0;
+                if (!lower) {
+                    const double* a_row = A + m * lda;
+                    for (size_t k = m + 1; k < n; ++k) s -= a_row[k] * X[k * ldx + r];
+                } else {
+                    /* lower triangle, solving with A^T: (A^T x)[m] uses
+                     * A[k,m] for k > m — stored column m, rows > m */
+                    for (size_t k = m + 1; k < n; ++k) s -= A[k * lda + m] * X[k * ldx + r];
+                }
+                const double d = diag ? (lower ? A[m * lda + m]
+                                               : (A + m * lda)[m]) : 1.0;
+                if (d == 0.0) return -1;
+                X[m * ldx + r] = (alpha * X[m * ldx + r] + s) / d;
+            }
+        }
+    }
+    return 0;
+}
+
+int rcre_linalg_trsv_f64(int uplo, int trans, int diag, double alpha,
+                         const double* A, size_t lda, double* x, size_t n) {
+    return rcre_linalg_trsm_f64(uplo, trans, diag, alpha, A, lda, x, 1, n, 1);
+}
+
+/* --- Source: reduce.c --- */
+/**
+ * @file reduce.c
+ * @brief High-accuracy deterministic reductions (H0, 2.1.0)
+ *
+ * Kahan-Neumaier compensated summation — the library's reference
+ * reduction class. Unlike the dispatched (vectorized) reductions in
+ * linalg.c, these are:
+ *   - not vectorized (accuracy > speed; they are the yardstick, and the
+ *     hot-path FMA versions live in the HAL);
+ *   - the error-floor reference for tests: the vectorized reductions are
+ *     gated within a few ULP of these;
+ *   - the model for the threadpool slab-combine policy (docs/hpc.md):
+ *     each slab reduces Neumaier-style, partials combine in fixed slab
+ *     order — deterministic, and accurate to ~2*eps regardless of n.
+ *
+ * Error model (Higham, Accuracy and Stability of Numerical Algorithms):
+ *   naive sequential:  |err| <= (n-1)*eps*|sum of |x||   (grows with n)
+ *   Neumaier:          |err| <= (2*eps + O(eps^2)) * |sum|  (independent of n)
+ *   pairwise:          |err| <= log2(n)*eps*|sum|
+ */
+
+
+RCRE_ENFORCE_NO_HEAP_ALLOC()
+
+/* Precision-templated Kahan-Neumaier compensated reductions (zero duplication) */
+#define RCRE_DEFINE_SUM_NEUMAIER(SUFFIX, TYPE) \
+    TYPE rcre_sum_neumaier_##SUFFIX(const TYPE* x, size_t n) { \
+        TYPE sum = (TYPE)0, c = (TYPE)0; \
+        for (size_t i = 0; i < n; ++i) { \
+            const TYPE t = sum + x[i]; \
+            if (sum >= x[i]) \
+                c += ((sum - t) + x[i]); \
+            else \
+                c += ((x[i] - t) + sum); \
+            sum = t; \
+        } \
+        return sum + c; \
+    }
+
+#define RCRE_DEFINE_DOT_NEUMAIER(SUFFIX, TYPE) \
+    TYPE rcre_dot_neumaier_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
+        TYPE sum = (TYPE)0, c = (TYPE)0; \
+        for (size_t i = 0; i < n; ++i) { \
+            const TYPE p = x[i] * y[i]; \
+            const TYPE t = sum + p; \
+            if (sum >= p) \
+                c += ((sum - t) + p); \
+            else \
+                c += ((p - t) + sum); \
+            sum = t; \
+        } \
+        return sum + c; \
+    }
+
+/* Neumaier's fix over Kahan: track the lost low part of BOTH the running sum
+ * and the incoming term, so it works when |x[i]| >> |sum| (plain Kahan
+ * silently loses the term entirely then). */
+RCRE_DEFINE_SUM_NEUMAIER(f64, double)
+RCRE_DEFINE_SUM_NEUMAIER(f32, float)
+RCRE_DEFINE_DOT_NEUMAIER(f64, double)
+RCRE_DEFINE_DOT_NEUMAIER(f32, float)
+
+/* Recursive two-way split: depth ~log2(n), each FP add combines two
+ * equal-magnitude partials. This is both the "best realistic" reference
+ * for test gates and the deterministic slab-combine model: split the
+ * array into slabs, sum each Neumaier-style, then combine partials in
+ * fixed slab order with the same pairwise recursion. */
+/* Halving recursion (textbook pairwise): each FP add combines two
+ * equal-magnitude partials, so the error stays ~log2(n) ulps for
+ * well-scaled data (measured: bit-exact on 10^6 * (1e-6) where naive
+ * and block-sequential both drift). On the adversarial 1e20 + 2^20*1
+ * layout it lands at exactly -1 ulp (16384 = ulp(1e20)) — still ~64x
+ * better than naive. Deterministic (fixed split order). */
+double rcre_sum_pairwise_f64(const double* x, size_t n) {
+    if (n == 0) return 0.0;
+    if (n == 1) return x[0];
+    size_t half = n / 2;
+    return rcre_sum_pairwise_f64(x, half)
+         + rcre_sum_pairwise_f64(x + half, n - half);
+}
+
+/* --- Source: threadpool.c --- */
+/**
+ * @file threadpool.c
+ * @brief Lock-Free Atomic Task Scheduler & Multicore Threadpool
+ * 
+ * Satisfies THR-REQ-01, THR-REQ-02, and THR-REQ-03.
+ * Uses atomic fetch-and-add task distribution and pthread/C23 thread workers.
+ *
+ * ARCHITECTURAL DESIGN NOTE (Unix Philosophy — Keep Primitives Single-Threaded):
+ * Core RCRE computational kernels (CV filters, FFT, CNN layers, ML models) are
+ * intentionally designed to be purely deterministic, re-entrant, and single-threaded.
+ * This guarantees 100% portability to bare-metal embedded microcontrollers and WASM
+ * runtimes where OS threads are absent or require SharedArrayBuffer.
+ * This threadpool engine is an opt-in pipeline concurrency tool for orchestrating
+ * outer loops, multi-camera capture streams, or high-level spatial tile decomposition.
+ */
+
+#include <stddef.h>
+#include <stdlib.h>
+#include <stdatomic.h>
+#include <unistd.h>
+#include <pthread.h>
+
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
+
+typedef struct RCRE_WorkBatch {
+    _Alignas(64) rcre_task_fn         task_fn;
+    rcre_task_indexed_fn              task_indexed_fn;
+    void*                             arg;
+    size_t                            total_tasks;
+    _Alignas(64) atomic_size_t        next_task;
+    _Alignas(64) atomic_size_t        completed_tasks;
+    char                              _pad_end[64 - sizeof(atomic_size_t)];
+} RCRE_WorkBatch;
+
+typedef struct RCRE_WorkerSlotArg {
+    RCRE_ThreadPool* pool;
+    size_t           worker_id;
+} RCRE_WorkerSlotArg;
+
+struct RCRE_ThreadPool {
+    pthread_t*          threads;
+    RCRE_WorkerSlotArg* worker_args;
+    size_t              num_threads;
+    RCRE_QoSClass       qos;
+    pthread_mutex_t     lock;
+    pthread_cond_t      work_cond;
+    pthread_cond_t      done_cond;
+    RCRE_WorkBatch      batch;
+    size_t              active_workers;
+    bool                has_batch;
+    bool                stop;
+};
+
+_Static_assert(offsetof(RCRE_WorkBatch, next_task) >= 64,
+               "RCRE_WorkBatch.next_task must sit on its own cache line");
+_Static_assert(offsetof(RCRE_WorkBatch, completed_tasks) - offsetof(RCRE_WorkBatch, next_task) >= 64,
+               "RCRE_WorkBatch.completed_tasks must not share a cache line with next_task");
+_Static_assert(_Alignof(struct RCRE_ThreadPool) >= 64,
+               "RCRE_ThreadPool must be at least 64-byte aligned");
+
+/* Per-thread nesting depth guard: degrades nested parallel_for calls to serial. */
+static _Thread_local unsigned int s_rcre_tp_nest_depth = 0;
+
+static void tp_apply_worker_qos(RCRE_QoSClass qos) {
+#if defined(__APPLE__)
+    switch (qos) {
+        case RCRE_QOS_PERF:
+            (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+            break;
+        case RCRE_QOS_EFFICIENCY:
+            (void)pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+            break;
+        case RCRE_QOS_BACKGROUND:
+            (void)pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+            break;
+        case RCRE_QOS_DEFAULT:
+        default:
+            break;
+    }
+#elif defined(__linux__)
+    struct sched_param sp = { .sched_priority = 0 };
+    if (qos == RCRE_QOS_BACKGROUND) {
+  #if defined(SCHED_IDLE)
+        (void)pthread_setschedparam(pthread_self(), SCHED_IDLE, &sp);
+  #endif
+    } else if (qos == RCRE_QOS_EFFICIENCY) {
+  #if defined(SCHED_BATCH)
+        (void)pthread_setschedparam(pthread_self(), SCHED_BATCH, &sp);
+  #endif
+    }
+#else
+    (void)qos;
+#endif
+}
+
+static void* worker_routine(void* arg) {
+    RCRE_WorkerSlotArg* slot = (RCRE_WorkerSlotArg*)arg;
+    RCRE_ThreadPool* pool = slot->pool;
+    size_t worker_id = slot->worker_id;
+    tp_apply_worker_qos(pool->qos);
+
+    while (true) {
+        pthread_mutex_lock(&pool->lock);
+        while (!pool->stop && (!pool->has_batch ||
+               atomic_load_explicit(&pool->batch.next_task, memory_order_relaxed) >= pool->batch.total_tasks)) {
+            pthread_cond_wait(&pool->work_cond, &pool->lock);
+        }
+
+        if (pool->stop) {
+            pthread_mutex_unlock(&pool->lock);
+            break;
+        }
+
+        pool->active_workers++;
+        size_t total = pool->batch.total_tasks;
+        rcre_task_fn fn = pool->batch.task_fn;
+        rcre_task_indexed_fn fn_idx = pool->batch.task_indexed_fn;
+        void* fn_arg = pool->batch.arg;
+        pthread_mutex_unlock(&pool->lock);
+
+        /* Work-stealing atomic loop with aggregated per-drain completion */
+        size_t local_done = 0;
+        s_rcre_tp_nest_depth++;
+        while (true) {
+            size_t task_id = atomic_fetch_add_explicit(&pool->batch.next_task, 1, memory_order_relaxed);
+            if (task_id >= total) {
+                break;
+            }
+
+            if (fn_idx) {
+                fn_idx(fn_arg, task_id, worker_id);
+            } else if (fn) {
+                fn(fn_arg, task_id);
+            }
+            local_done++;
+        }
+        s_rcre_tp_nest_depth--;
+
+        if (local_done > 0) {
+            atomic_fetch_add_explicit(&pool->batch.completed_tasks, local_done, memory_order_release);
+        }
+
+        pthread_mutex_lock(&pool->lock);
+        pool->active_workers--;
+        if (pool->active_workers == 0 &&
+            atomic_load_explicit(&pool->batch.completed_tasks, memory_order_acquire) >= pool->batch.total_tasks) {
+            pthread_cond_broadcast(&pool->done_cond);
+        }
+        pthread_mutex_unlock(&pool->lock);
+    }
+    return NULL;
+}
+
+RCRE_NODISCARD RCRE_ThreadPool* rcre_threadpool_create_ex(size_t num_threads, RCRE_QoSClass qos) {
+    if (num_threads == 0) {
+        RCRE_CpuTopology topo = rcre_cpu_get_topology();
+        if (qos == RCRE_QOS_PERF && topo.perf_cores > 0) {
+            num_threads = (topo.perf_cores < topo.effective_quota_cores)
+                          ? topo.perf_cores : topo.effective_quota_cores;
+        } else if (qos == RCRE_QOS_EFFICIENCY && topo.eff_cores > 0) {
+            num_threads = (topo.eff_cores < topo.effective_quota_cores)
+                          ? topo.eff_cores : topo.effective_quota_cores;
+        } else {
+            num_threads = (topo.effective_quota_cores > 0) ? topo.effective_quota_cores : 4;
+        }
+    }
+
+    RCRE_ThreadPool* pool = NULL;
+#if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
+    if (posix_memalign((void**)&pool, 64, sizeof(RCRE_ThreadPool)) != 0) {
+        return NULL;
+    }
+#else
+    size_t aligned_sz = (sizeof(RCRE_ThreadPool) + 63U) & ~((size_t)63U);
+    pool = (RCRE_ThreadPool*)aligned_alloc(64, aligned_sz);
+    if (!pool) return NULL;
+#endif
+
+    pool->num_threads = num_threads;
+    pool->qos = qos;
+    pool->batch.task_fn = nullptr;
+    pool->batch.task_indexed_fn = nullptr;
+    pool->batch.arg = nullptr;
+    pool->batch.total_tasks = 0;
+    atomic_init(&pool->batch.next_task, 0);
+    atomic_init(&pool->batch.completed_tasks, 0);
+    pool->active_workers = 0;
+    pool->has_batch = false;
+    pool->stop = false;
+
+    pthread_mutex_init(&pool->lock, NULL);
+    pthread_cond_init(&pool->work_cond, NULL);
+    pthread_cond_init(&pool->done_cond, NULL);
+
+    pool->threads = (pthread_t*)malloc(sizeof(pthread_t) * num_threads);
+    pool->worker_args = (RCRE_WorkerSlotArg*)malloc(sizeof(RCRE_WorkerSlotArg) * num_threads);
+    if (!pool->threads || !pool->worker_args) {
+        free(pool->threads);
+        free(pool->worker_args);
+        pthread_mutex_destroy(&pool->lock);
+        pthread_cond_destroy(&pool->work_cond);
+        pthread_cond_destroy(&pool->done_cond);
+        free(pool);
+        return NULL;
+    }
+
+    for (size_t i = 0; i < num_threads; ++i) {
+        pool->worker_args[i].pool = pool;
+        pool->worker_args[i].worker_id = i;
+        if (pthread_create(&pool->threads[i], NULL, worker_routine, &pool->worker_args[i]) != 0) {
+            pool->num_threads = i;
+            rcre_threadpool_destroy(pool);
+            return NULL;
+        }
+    }
+
+    return pool;
+}
+
+RCRE_NODISCARD RCRE_ThreadPool* rcre_threadpool_create(size_t num_threads) {
+    return rcre_threadpool_create_ex(num_threads, RCRE_QOS_DEFAULT);
+}
+
+RCRE_NODISCARD size_t rcre_threadpool_worker_count(const RCRE_ThreadPool* pool) {
+    if (!pool || pool->num_threads <= 1) {
+        return 1U;
+    }
+    return pool->num_threads + 1U;
+}
+
+static void rcre_tp__dispatch_batch(
+    RCRE_ThreadPool* pool,
+    size_t count,
+    rcre_task_fn task,
+    rcre_task_indexed_fn task_indexed,
+    void* arg
+) {
+    if (count == 0 || (!task && !task_indexed)) return;
+
+    if (!pool || pool->num_threads <= 1 || s_rcre_tp_nest_depth > 0) {
+        for (size_t i = 0; i < count; ++i) {
+            if (task_indexed) {
+                task_indexed(arg, i, 0);
+            } else {
+                task(arg, i);
+            }
+        }
+        return;
+    }
+
+    pthread_mutex_lock(&pool->lock);
+    while (pool->has_batch) {
+        pthread_cond_wait(&pool->done_cond, &pool->lock);
+    }
+    pool->batch.task_fn = task;
+    pool->batch.task_indexed_fn = task_indexed;
+    pool->batch.arg = arg;
+    pool->batch.total_tasks = count;
+    atomic_store_explicit(&pool->batch.next_task, 0, memory_order_relaxed);
+    atomic_store_explicit(&pool->batch.completed_tasks, 0, memory_order_relaxed);
+    pool->has_batch = true;
+    pthread_cond_broadcast(&pool->work_cond);
+
+    /* Main thread participates as worker_id = pool->num_threads */
+    size_t main_worker_id = pool->num_threads;
+    pthread_mutex_unlock(&pool->lock);
+
+    size_t local_done = 0;
+    s_rcre_tp_nest_depth++;
+    while (true) {
+        size_t task_id = atomic_fetch_add_explicit(&pool->batch.next_task, 1, memory_order_relaxed);
+        if (task_id >= count) {
+            break;
+        }
+        if (task_indexed) {
+            task_indexed(arg, task_id, main_worker_id);
+        } else {
+            task(arg, task_id);
+        }
+        local_done++;
+    }
+    s_rcre_tp_nest_depth--;
+
+    if (local_done > 0) {
+        atomic_fetch_add_explicit(&pool->batch.completed_tasks, local_done, memory_order_release);
+    }
+
+    /* Wait for all tasks AND all in-flight worker drains to finish */
+    pthread_mutex_lock(&pool->lock);
+    while (atomic_load_explicit(&pool->batch.completed_tasks, memory_order_acquire) < count ||
+           pool->active_workers > 0) {
+        pthread_cond_wait(&pool->done_cond, &pool->lock);
+    }
+    pool->has_batch = false;
+    pthread_cond_broadcast(&pool->done_cond);
+    pthread_mutex_unlock(&pool->lock);
+}
+
+void rcre_threadpool_parallel_for(RCRE_ThreadPool* pool, size_t count, rcre_task_fn task, void* arg) {
+    rcre_tp__dispatch_batch(pool, count, task, nullptr, arg);
+}
+
+void rcre_threadpool_parallel_for_indexed(RCRE_ThreadPool* pool, size_t count,
+                                          rcre_task_indexed_fn task, void* arg) {
+    rcre_tp__dispatch_batch(pool, count, nullptr, task, arg);
+}
+
+typedef struct {
+    rcre_tile_fn tile_fn;
+    void*        arg;
+    size_t       height;
+    size_t       width;
+    size_t       tile_h;
+    size_t       tile_w;
+    size_t       tiles_x;
+} TileAdapterArg;
+
+static void tile_task_adapter(void* arg, size_t task_id) {
+    TileAdapterArg* t = (TileAdapterArg*)arg;
+    size_t ty = task_id / t->tiles_x;
+    size_t tx = task_id % t->tiles_x;
+
+    size_t y_start = ty * t->tile_h;
+    size_t y_end = y_start + t->tile_h;
+    if (y_end > t->height) y_end = t->height;
+
+    size_t x_start = tx * t->tile_w;
+    size_t x_end = x_start + t->tile_w;
+    if (x_end > t->width) x_end = t->width;
+
+    t->tile_fn(t->arg, y_start, y_end, x_start, x_end);
+}
+
+void rcre_threadpool_parallel_for_2d(RCRE_ThreadPool* pool, size_t height, size_t width, 
+                                     size_t tile_h, size_t tile_w, 
+                                     rcre_tile_fn tile_fn, void* arg) {
+    if (height == 0 || width == 0 || tile_h == 0 || tile_w == 0 || !tile_fn) {
+        return;
+    }
+
+    size_t tiles_y = (height + tile_h - 1) / tile_h;
+    size_t tiles_x = (width + tile_w - 1) / tile_w;
+    size_t total_tiles = tiles_y * tiles_x;
+
+    TileAdapterArg adapt_arg = {
+        .tile_fn = tile_fn,
+        .arg = arg,
+        .height = height,
+        .width = width,
+        .tile_h = tile_h,
+        .tile_w = tile_w,
+        .tiles_x = tiles_x
+    };
+
+    rcre_threadpool_parallel_for(pool, total_tiles, tile_task_adapter, &adapt_arg);
+}
+
+void rcre_threadpool_destroy(RCRE_ThreadPool* pool) {
+    if (!pool) return;
+
+    pthread_mutex_lock(&pool->lock);
+    pool->stop = true;
+    pthread_cond_broadcast(&pool->work_cond);
+    pthread_mutex_unlock(&pool->lock);
+
+    for (size_t i = 0; i < pool->num_threads; ++i) {
+        pthread_join(pool->threads[i], NULL);
+    }
+
+    free(pool->threads);
+    free(pool->worker_args);
+    pthread_mutex_destroy(&pool->lock);
+    pthread_cond_destroy(&pool->work_cond);
+    pthread_cond_destroy(&pool->done_cond);
+    free(pool);
+}
+
+/* --- Source: shapetracker.c --- */
+/**
+ * @file shapetracker.c
+ * @brief Multi-view algebraic ShapeTracker (up to RCRE_MAX_VIEWS chained views).
+ */
+
+#include <string.h>
+
+static void st_compute_contig_strides(const size_t* shape, uint8_t ndim, ptrdiff_t* strides) {
+    if (ndim == 0) return;
+    strides[ndim - 1] = 1;
+    for (int i = (int)ndim - 2; i >= 0; --i) {
+        strides[i] = strides[i + 1] * (ptrdiff_t)shape[i + 1];
+    }
+}
+
+static size_t st_view_numel(const RCRE_View* v) {
+    if (!v || v->ndim == 0) return 0;
+    size_t n = 1;
+    for (uint8_t i = 0; i < v->ndim; ++i) n *= v->shape[i];
+    return n;
+}
+
+static bool st_view_check_contig(const RCRE_View* v) {
+    if (!v || v->ndim == 0 || v->has_mask || v->offset != 0) return false;
+    ptrdiff_t exp = 1;
+    for (int i = (int)v->ndim - 1; i >= 0; --i) {
+        if (v->shape[i] == 0) return true;
+        if (v->shape[i] > 1) {
+            if (v->strides[i] != exp) return false;
+            exp *= (ptrdiff_t)v->shape[i];
+        }
+    }
+    return true;
+}
+
+static void st_view_init_mask(RCRE_View* v) {
+    for (uint8_t i = 0; i < v->ndim; ++i) {
+        v->mask_start[i] = 0;
+        v->mask_end[i] = v->shape[i];
+    }
+    v->has_mask = false;
+}
+
+static void st_view_refresh_mask(RCRE_View* v) {
+    bool m = false;
+    for (uint8_t i = 0; i < v->ndim; ++i) {
+        if (v->mask_start[i] > 0 || v->mask_end[i] < v->shape[i]) {
+            m = true;
+            break;
+        }
+    }
+    v->has_mask = m;
+}
+
+static bool st_views_equal(const RCRE_View* a, const RCRE_View* b) {
+    if (a->ndim != b->ndim || a->offset != b->offset || a->has_mask != b->has_mask) return false;
+    for (uint8_t i = 0; i < a->ndim; ++i) {
+        if (a->shape[i] != b->shape[i] || a->strides[i] != b->strides[i]) return false;
+        if (a->has_mask && (a->mask_start[i] != b->mask_start[i] || a->mask_end[i] != b->mask_end[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void st_linear_to_coords(size_t linear, const size_t* shape, uint8_t ndim,
+                                size_t coords[RCRE_MAX_DIMS]) {
+    for (int i = (int)ndim - 1; i >= 0; --i) {
+        size_t d = shape[i];
+        if (d <= 1) {
+            coords[i] = 0;
+        } else {
+            coords[i] = linear % d;
+            linear /= d;
+        }
+    }
+}
+
+RCRE_NODISCARD int rcre_st_from_shape(RCRE_ShapeTracker* st, const size_t* shape, uint8_t ndim) {
+    RCRE_CHECK_ARG(st && shape && ndim > 0 && ndim <= RCRE_MAX_DIMS);
+    memset(st, 0, sizeof(*st));
+    RCRE_View* v = &st->views[0];
+    v->ndim = ndim;
+    memcpy(v->shape, shape, ndim * sizeof(size_t));
+    st_compute_contig_strides(shape, ndim, v->strides);
+    v->offset = 0;
+    st_view_init_mask(v);
+    v->contiguous = true;
+    st->num_views = 1;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_from_tensor(RCRE_ShapeTracker* st, const RCRE_Tensor* t) {
+    RCRE_CHECK_ARG(st && t && t->ndim > 0 && t->ndim <= RCRE_MAX_DIMS);
+    memset(st, 0, sizeof(*st));
+    RCRE_View* v = &st->views[0];
+    v->ndim = t->ndim;
+    memcpy(v->shape, t->shape, t->ndim * sizeof(size_t));
+    memcpy(v->strides, t->strides, t->ndim * sizeof(ptrdiff_t));
+    v->offset = 0;
+    st_view_init_mask(v);
+    v->contiguous = st_view_check_contig(v);
+    st->num_views = 1;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD uint8_t rcre_st_ndim(const RCRE_ShapeTracker* st) {
+    return (st && st->num_views > 0) ? st->views[st->num_views - 1].ndim : 0;
+}
+
+RCRE_NODISCARD size_t rcre_st_numel(const RCRE_ShapeTracker* st) {
+    return (st && st->num_views > 0) ? st_view_numel(&st->views[st->num_views - 1]) : 0;
+}
+
+RCRE_NODISCARD const size_t* rcre_st_shape(const RCRE_ShapeTracker* st) {
+    return (st && st->num_views > 0) ? st->views[st->num_views - 1].shape : nullptr;
+}
+
+RCRE_NODISCARD bool rcre_st_is_contiguous(const RCRE_ShapeTracker* st) {
+    if (!st || st->num_views == 0) return false;
+    return st->num_views == 1 && st_view_check_contig(&st->views[0]);
+}
+
+RCRE_NODISCARD bool rcre_st_has_mask(const RCRE_ShapeTracker* st) {
+    if (!st) return false;
+    for (uint8_t i = 0; i < st->num_views; ++i) {
+        if (st->views[i].has_mask) return true;
+    }
+    return false;
+}
+
+RCRE_NODISCARD bool rcre_st_equal(const RCRE_ShapeTracker* a, const RCRE_ShapeTracker* b) {
+    if (!a || !b || a->num_views != b->num_views) return false;
+    for (uint8_t i = 0; i < a->num_views; ++i) {
+        if (!st_views_equal(&a->views[i], &b->views[i])) return false;
+    }
+    return true;
+}
+
+static bool st_try_merge_reshape(const RCRE_View* v, const size_t* new_shape, uint8_t new_ndim,
+                                 RCRE_View* out) {
+    if (v->has_mask) return false;
+    if (st_view_check_contig(v)) {
+        memset(out, 0, sizeof(*out));
+        out->ndim = new_ndim;
+        memcpy(out->shape, new_shape, new_ndim * sizeof(size_t));
+        st_compute_contig_strides(new_shape, new_ndim, out->strides);
+        out->offset = v->offset;
+        st_view_init_mask(out);
+        out->contiguous = (out->offset == 0);
+        return true;
+    }
+    /* Try exact factor/merge matching ignoring size-1 dimensions */
+    uint8_t oi = 0;
+    size_t old_dim = 0, new_dim = 0;
+    ptrdiff_t old_str = 0;
+    uint8_t a = 0, b = 0;
+    ptrdiff_t new_strides[RCRE_MAX_DIMS] = {0};
+    while (b < new_ndim && new_shape[b] == 1) { new_strides[b++] = 0; }
+    while (a < v->ndim && v->shape[a] == 1) { a++; }
+    while (a < v->ndim && b < new_ndim) {
+        if (old_dim == 0) { old_dim = v->shape[a]; old_str = v->strides[a]; }
+        if (new_dim == 0) { new_dim = new_shape[b]; }
+        if (old_dim == new_dim) {
+            new_strides[b] = old_str;
+            old_dim = 0; new_dim = 0;
+            a++; b++;
+            while (a < v->ndim && v->shape[a] == 1) a++;
+            while (b < new_ndim && new_shape[b] == 1) new_strides[b++] = 0;
+        } else if (new_dim < old_dim && (old_dim % new_dim) == 0) {
+            /* Split one old dim into smaller new dims */
+            ptrdiff_t rem = (ptrdiff_t)(old_dim / new_dim);
+            new_strides[b] = old_str * rem;
+            old_dim = (size_t)rem;
+            new_dim = 0;
+            b++;
+            while (b < new_ndim && new_shape[b] == 1) new_strides[b++] = 0;
+        } else if (old_dim < new_dim && (new_dim % old_dim) == 0) {
+            /* Merge adjacent old dims if their strides are contiguous */
+            uint8_t next_a = a + 1;
+            while (next_a < v->ndim && v->shape[next_a] == 1) next_a++;
+            if (next_a >= v->ndim) return false;
+            if (old_str != v->strides[next_a] * (ptrdiff_t)v->shape[next_a]) return false;
+            old_dim *= v->shape[next_a];
+            old_str = v->strides[next_a];
+            a = next_a;
+        } else {
+            return false;
+        }
+        (void)oi;
+    }
+    if (a != v->ndim || b != new_ndim || old_dim != 0 || new_dim != 0) return false;
+    memset(out, 0, sizeof(*out));
+    out->ndim = new_ndim;
+    memcpy(out->shape, new_shape, new_ndim * sizeof(size_t));
+    memcpy(out->strides, new_strides, new_ndim * sizeof(ptrdiff_t));
+    out->offset = v->offset;
+    st_view_init_mask(out);
+    out->contiguous = st_view_check_contig(out);
+    return true;
+}
+
+RCRE_NODISCARD int rcre_st_reshape(const RCRE_ShapeTracker* src, const size_t* new_shape,
+                                   uint8_t new_ndim, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && new_shape && src->num_views > 0 &&
+                   new_ndim > 0 && new_ndim <= RCRE_MAX_DIMS);
+    size_t old_n = rcre_st_numel(src);
+    size_t new_n = 1;
+    for (uint8_t i = 0; i < new_ndim; ++i) {
+        if (new_shape[i] == 0) return RCRE_ERR_INVALID_ARG;
+        new_n *= new_shape[i];
+    }
+    if (old_n != new_n) return RCRE_ERR_SHAPE_MISMATCH;
+
+    *dst = *src;
+    RCRE_View merged;
+    if (st_try_merge_reshape(&dst->views[dst->num_views - 1], new_shape, new_ndim, &merged)) {
+        dst->views[dst->num_views - 1] = merged;
+        rcre_st_simplify(dst);
+        return RCRE_OK;
+    }
+    if (dst->num_views >= RCRE_MAX_VIEWS) return RCRE_ERR_UNSUPPORTED_OP;
+    RCRE_View* nv = &dst->views[dst->num_views++];
+    memset(nv, 0, sizeof(*nv));
+    nv->ndim = new_ndim;
+    memcpy(nv->shape, new_shape, new_ndim * sizeof(size_t));
+    st_compute_contig_strides(new_shape, new_ndim, nv->strides);
+    nv->offset = 0;
+    st_view_init_mask(nv);
+    nv->contiguous = true;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_permute(const RCRE_ShapeTracker* src, const uint8_t* order,
+                                   RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && order && src->num_views > 0);
+    const RCRE_View* sv = &src->views[src->num_views - 1];
+    bool seen[RCRE_MAX_DIMS] = {false};
+    for (uint8_t i = 0; i < sv->ndim; ++i) {
+        if (order[i] >= sv->ndim || seen[order[i]]) return RCRE_ERR_INVALID_ARG;
+        seen[order[i]] = true;
+    }
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    RCRE_View copy = *sv;
+    for (uint8_t i = 0; i < sv->ndim; ++i) {
+        uint8_t p = order[i];
+        dv->shape[i] = copy.shape[p];
+        dv->strides[i] = copy.strides[p];
+        dv->mask_start[i] = copy.mask_start[p];
+        dv->mask_end[i] = copy.mask_end[p];
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    rcre_st_simplify(dst);
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_expand(const RCRE_ShapeTracker* src, const size_t* target_shape,
+                                  uint8_t target_ndim, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && target_shape && src->num_views > 0 &&
+                   target_ndim > 0 && target_ndim <= RCRE_MAX_DIMS);
+    const RCRE_View* sv = &src->views[src->num_views - 1];
+    if (target_ndim < sv->ndim) return RCRE_ERR_SHAPE_MISMATCH;
+    uint8_t pad = (uint8_t)(target_ndim - sv->ndim);
+
+    RCRE_View nv = {0};
+    nv.ndim = target_ndim;
+    nv.offset = sv->offset;
+    for (uint8_t i = 0; i < target_ndim; ++i) {
+        if (target_shape[i] == 0) return RCRE_ERR_INVALID_ARG;
+        nv.shape[i] = target_shape[i];
+        if (i < pad) {
+            nv.strides[i] = 0;
+            nv.mask_start[i] = 0;
+            nv.mask_end[i] = target_shape[i];
+        } else {
+            uint8_t si = (uint8_t)(i - pad);
+            if (sv->shape[si] == target_shape[i]) {
+                nv.strides[i] = sv->strides[si];
+                nv.mask_start[i] = sv->mask_start[si];
+                nv.mask_end[i] = sv->mask_end[si];
+            } else if (sv->shape[si] == 1) {
+                nv.strides[i] = 0;
+                if (sv->mask_start[si] == 0 && sv->mask_end[si] == 1) {
+                    nv.mask_start[i] = 0;
+                    nv.mask_end[i] = target_shape[i];
+                } else {
+                    /* Masked-out single element expands to fully masked out */
+                    nv.mask_start[i] = target_shape[i];
+                    nv.mask_end[i] = target_shape[i];
+                }
+            } else {
+                return RCRE_ERR_SHAPE_MISMATCH;
+            }
+        }
+    }
+    st_view_refresh_mask(&nv);
+    nv.contiguous = st_view_check_contig(&nv);
+    *dst = *src;
+    dst->views[dst->num_views - 1] = nv;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_shrink(const RCRE_ShapeTracker* src, const size_t* starts,
+                                  const size_t* ends, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && starts && ends && src->num_views > 0);
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    for (uint8_t i = 0; i < dv->ndim; ++i) {
+        if (starts[i] >= ends[i] || ends[i] > dv->shape[i]) return RCRE_ERR_INVALID_ARG;
+        dv->offset += (ptrdiff_t)starts[i] * dv->strides[i];
+        size_t new_len = ends[i] - starts[i];
+        size_t ms = (dv->mask_start[i] > starts[i]) ? (dv->mask_start[i] - starts[i]) : 0;
+        size_t me = (dv->mask_end[i] > starts[i]) ? (dv->mask_end[i] - starts[i]) : 0;
+        if (ms > new_len) ms = new_len;
+        if (me > new_len) me = new_len;
+        dv->mask_start[i] = ms;
+        dv->mask_end[i] = me;
+        dv->shape[i] = new_len;
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_pad(const RCRE_ShapeTracker* src, const size_t* pad_before,
+                               const size_t* pad_after, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && pad_before && pad_after && src->num_views > 0);
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    for (uint8_t i = 0; i < dv->ndim; ++i) {
+        size_t pb = pad_before[i];
+        size_t pa = pad_after[i];
+        if (pb == 0 && pa == 0) continue;
+        dv->offset -= (ptrdiff_t)pb * dv->strides[i];
+        dv->mask_start[i] += pb;
+        dv->mask_end[i] += pb;
+        dv->shape[i] += pb + pa;
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_flip(const RCRE_ShapeTracker* src, const bool* axes,
+                                RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && axes && src->num_views > 0);
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    for (uint8_t i = 0; i < dv->ndim; ++i) {
+        if (!axes[i]) continue;
+        size_t len = dv->shape[i];
+        if (len > 1) {
+            dv->offset += (ptrdiff_t)(len - 1) * dv->strides[i];
+            dv->strides[i] = -dv->strides[i];
+        }
+        size_t ms = dv->mask_start[i];
+        size_t me = dv->mask_end[i];
+        dv->mask_start[i] = len - me;
+        dv->mask_end[i] = len - ms;
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    return RCRE_OK;
+}
+
+void rcre_st_simplify(RCRE_ShapeTracker* st) {
+    if (!st || st->num_views == 0) return;
+    /* Collapse adjacent views if the outer view is contiguous with zero offset & no mask */
+    uint8_t w = 0;
+    for (uint8_t i = 0; i < st->num_views; ++i) {
+        RCRE_View* v = &st->views[i];
+        v->contiguous = st_view_check_contig(v);
+        if (w > 0 && st_view_check_contig(&st->views[w - 1]) &&
+            st_view_numel(&st->views[w - 1]) == st_view_numel(v)) {
+            st->views[w - 1] = *v;
+        } else {
+            if (w != i) st->views[w] = *v;
+            w++;
+        }
+    }
+    st->num_views = w;
+}
+
+RCRE_NODISCARD bool rcre_st_eval_coords(const RCRE_ShapeTracker* st,
+                                        const size_t coords[RCRE_MAX_DIMS],
+                                        ptrdiff_t* out_idx) {
+    if (!st || !coords || !out_idx || st->num_views == 0) return false;
+    size_t cur[RCRE_MAX_DIMS];
+    uint8_t top = (uint8_t)(st->num_views - 1);
+    memcpy(cur, coords, st->views[top].ndim * sizeof(size_t));
+
+    for (int vi = (int)top; vi >= 0; --vi) {
+        const RCRE_View* v = &st->views[vi];
+        ptrdiff_t lin = v->offset;
+        for (uint8_t d = 0; d < v->ndim; ++d) {
+            size_t c = cur[d];
+            if (c >= v->shape[d]) return false;
+            if (v->has_mask && (c < v->mask_start[d] || c >= v->mask_end[d])) return false;
+            lin += (ptrdiff_t)c * v->strides[d];
+        }
+        if (vi == 0) {
+            if (lin < 0) return false;
+            *out_idx = lin;
+            return true;
+        }
+        if (lin < 0) return false;
+        st_linear_to_coords((size_t)lin, st->views[vi - 1].shape, st->views[vi - 1].ndim, cur);
+    }
+    return false;
+}
+
+RCRE_NODISCARD bool rcre_st_eval_index(const RCRE_ShapeTracker* st, size_t linear_idx,
+                                       ptrdiff_t* out_idx) {
+    if (!st || !out_idx || st->num_views == 0) return false;
+    if (st->num_views == 1 && st->views[0].contiguous) {
+        if (linear_idx >= st_view_numel(&st->views[0])) return false;
+        *out_idx = (ptrdiff_t)linear_idx;
+        return true;
+    }
+    const RCRE_View* vtop = &st->views[st->num_views - 1];
+    size_t coords[RCRE_MAX_DIMS] = {0};
+    st_linear_to_coords(linear_idx, vtop->shape, vtop->ndim, coords);
+    return rcre_st_eval_coords(st, coords, out_idx);
+}
+
+/* --- Source: uop.c --- */
+/**
+ * @file uop.c
+ * @brief Minimal 26-primitive RCRE_UOp IR graph & declarative pattern rewriter.
+ */
+
+#include <math.h>
+#include <string.h>
+
+static const char* const s_uop_names[RCRE_UOP_COUNT] = {
+    "CONST", "BUFFER", "CONTIGUOUS",
+    "NEG", "EXP2", "LOG2", "SIN", "SQRT", "RECIP", "CAST",
+    "ADD", "MUL", "IDIV", "MOD", "MAX", "CMPLT", "CMPEQ", "WHERE",
+    "REDUCE_SUM", "REDUCE_MAX",
+    "RESHAPE", "PERMUTE", "EXPAND", "PAD", "SHRINK", "FLIP"
+};
+
+RCRE_NODISCARD const char* rcre_uop_name(RCRE_UOpKind op) {
+    return ((unsigned)op < (unsigned)RCRE_UOP_COUNT) ? s_uop_names[(unsigned)op] : "UNKNOWN";
+}
+
+RCRE_NODISCARD bool rcre_uop_is_unary(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_NEG && op <= RCRE_UOP_CAST;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_binary(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_ADD && op <= RCRE_UOP_CMPEQ;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_elementwise(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_NEG && op <= RCRE_UOP_WHERE;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_reduce(RCRE_UOpKind op) {
+    return op == RCRE_UOP_REDUCE_SUM || op == RCRE_UOP_REDUCE_MAX;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_movement(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_RESHAPE && op <= RCRE_UOP_FLIP;
+}
+
+RCRE_NODISCARD RCRE_IRGraph* rcre_ir_graph_create(RCRE_Arena* arena, size_t capacity) {
+    if (!arena || capacity == 0) return nullptr;
+    RCRE_IRGraph* g = RCRE_ARENA_PUSH(arena, RCRE_IRGraph);
+    if (!g) return nullptr;
+    memset(g, 0, sizeof(*g));
+    g->nodes = RCRE_ARENA_PUSH_ARRAY(arena, RCRE_UOp, capacity);
+    if (!g->nodes) return nullptr;
+    g->capacity = capacity;
+    g->arena = arena;
+    return g;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_resolve(const RCRE_IRGraph* g, int32_t id) {
+    if (!g || id < 0 || (size_t)id >= g->count) return -1;
+    size_t guard = 0;
+    while (g->nodes[id].alias_of >= 0 && guard < g->count) {
+        id = g->nodes[id].alias_of;
+        guard++;
+    }
+    return id;
+}
+
+RCRE_NODISCARD const RCRE_UOp* rcre_ir_node(const RCRE_IRGraph* g, int32_t id) {
+    id = rcre_ir_resolve(g, id);
+    return (id >= 0) ? &g->nodes[id] : nullptr;
+}
+
+RCRE_NODISCARD float* rcre_ir_data_f32(const RCRE_IRGraph* g, int32_t id) {
+    const RCRE_UOp* n = rcre_ir_node(g, id);
+    return (n && n->dtype == RCRE_DTYPE_F32) ? (float*)n->buf_data : nullptr;
+}
+
+static int32_t uop_alloc_node(RCRE_IRGraph* g, RCRE_UOpKind op, RCRE_DType dtype,
+                              const RCRE_ShapeTracker* st) {
+    if (!g || g->count >= g->capacity || !st) return -1;
+    int32_t id = (int32_t)g->count++;
+    RCRE_UOp* n = &g->nodes[id];
+    memset(n, 0, sizeof(*n));
+    n->id = id;
+    n->op = op;
+    n->dtype = dtype;
+    n->src[0] = n->src[1] = n->src[2] = -1;
+    n->alias_of = -1;
+    n->st = *st;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_const(RCRE_IRGraph* g, double val, RCRE_DType dtype,
+                                     const size_t* shape, uint8_t ndim) {
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, shape, ndim) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_CONST, dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].const_val = val;
+    g->nodes[id].realized = true;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_const_scalar(RCRE_IRGraph* g, float val) {
+    size_t s1[1] = {1};
+    return rcre_ir_const(g, (double)val, RCRE_DTYPE_F32, s1, 1);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_buffer(RCRE_IRGraph* g, void* data, const size_t* shape,
+                                      uint8_t ndim, RCRE_DType dtype, bool requires_grad,
+                                      const char* name) {
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, shape, ndim) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_BUFFER, dtype, &st);
+    if (id < 0) return -1;
+    RCRE_UOp* n = &g->nodes[id];
+    n->buf_data = data;
+    n->requires_grad = requires_grad;
+    n->realized = (data != nullptr);
+    n->name = name;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_buffer_from_tensor(RCRE_IRGraph* g, const RCRE_Tensor* t,
+                                                  bool requires_grad) {
+    if (!g || !t) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_tensor(&st, t) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_BUFFER, t->dtype, &st);
+    if (id < 0) return -1;
+    RCRE_UOp* n = &g->nodes[id];
+    n->buf_data = t->data;
+    n->grad_data = t->grad;
+    n->requires_grad = requires_grad;
+    n->realized = (t->data != nullptr);
+    n->name = t->label;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_contiguous(RCRE_IRGraph* g, int32_t x) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&xn->st), rcre_st_ndim(&xn->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_CONTIGUOUS, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_unary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x) {
+    if (!rcre_uop_is_unary(op)) return -1;
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&xn->st), rcre_st_ndim(&xn->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, op, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad && (op != RCRE_UOP_CAST);
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_cast(RCRE_IRGraph* g, int32_t x, RCRE_DType dst_dtype) {
+    int32_t id = rcre_ir_unary(g, RCRE_UOP_CAST, x);
+    if (id >= 0) g->nodes[id].dtype = dst_dtype;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_broadcast_pair(RCRE_IRGraph* g, int32_t a, int32_t b,
+                                              int32_t* out_a, int32_t* out_b) {
+    const RCRE_UOp* an = rcre_ir_node(g, a);
+    const RCRE_UOp* bn = rcre_ir_node(g, b);
+    if (!an || !bn || !out_a || !out_b) return RCRE_ERR_INVALID_ARG;
+    const size_t* sa = rcre_st_shape(&an->st);
+    const size_t* sb = rcre_st_shape(&bn->st);
+    uint8_t na = rcre_st_ndim(&an->st);
+    uint8_t nb = rcre_st_ndim(&bn->st);
+    size_t bshape[RCRE_MAX_DIMS];
+    uint8_t bndim = 0;
+    int rc = rcre_tensor_broadcast_shape(sa, na, sb, nb, bshape, &bndim);
+    if (rc != RCRE_OK) return rc;
+
+    int32_t ra = an->id;
+    int32_t rb = bn->id;
+    bool same_a = (na == bndim && memcmp(sa, bshape, bndim * sizeof(size_t)) == 0);
+    bool same_b = (nb == bndim && memcmp(sb, bshape, bndim * sizeof(size_t)) == 0);
+    if (!same_a) {
+        ra = rcre_ir_expand(g, ra, bshape, bndim);
+        if (ra < 0) return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    if (!same_b) {
+        rb = rcre_ir_expand(g, rb, bshape, bndim);
+        if (rb < 0) return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    *out_a = ra;
+    *out_b = rb;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_binary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t a, int32_t b) {
+    if (!rcre_uop_is_binary(op)) return -1;
+    int32_t ba = -1, bb = -1;
+    if (rcre_ir_broadcast_pair(g, a, b, &ba, &bb) != RCRE_OK) return -1;
+    const RCRE_UOp* an = &g->nodes[ba];
+    const RCRE_UOp* bn = &g->nodes[bb];
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&an->st), rcre_st_ndim(&an->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, op, an->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = ba;
+    g->nodes[id].src[1] = bb;
+    g->nodes[id].num_src = 2;
+    bool diff = (op == RCRE_UOP_ADD || op == RCRE_UOP_MUL || op == RCRE_UOP_MAX);
+    g->nodes[id].requires_grad = diff && (an->requires_grad || bn->requires_grad);
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_where(RCRE_IRGraph* g, int32_t cond, int32_t a, int32_t b) {
+    int32_t ba = -1, bb = -1, bc = -1, bd = -1;
+    if (rcre_ir_broadcast_pair(g, a, b, &ba, &bb) != RCRE_OK) return -1;
+    if (rcre_ir_broadcast_pair(g, cond, ba, &bc, &bd) != RCRE_OK) return -1;
+    if (bd != ba) {
+        if (rcre_ir_broadcast_pair(g, bd, bb, &ba, &bb) != RCRE_OK) return -1;
+    }
+    const RCRE_UOp* an = &g->nodes[ba];
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&an->st), rcre_st_ndim(&an->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_WHERE, an->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = bc;
+    g->nodes[id].src[1] = ba;
+    g->nodes[id].src[2] = bb;
+    g->nodes[id].num_src = 3;
+    g->nodes[id].requires_grad = g->nodes[ba].requires_grad || g->nodes[bb].requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_reduce(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x,
+                                      uint8_t axis, bool keepdim) {
+    if (!rcre_uop_is_reduce(op)) return -1;
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    uint8_t nd = rcre_st_ndim(&xn->st);
+    if (axis >= nd) return -1;
+    const size_t* xs = rcre_st_shape(&xn->st);
+    size_t os[RCRE_MAX_DIMS];
+    uint8_t ond = 0;
+    for (uint8_t i = 0; i < nd; ++i) {
+        if (i == axis) {
+            if (keepdim) os[ond++] = 1;
+        } else {
+            os[ond++] = xs[i];
+        }
+    }
+    if (ond == 0) { os[0] = 1; ond = 1; }
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, os, ond) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, op, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].reduce_axis = axis;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_reshape(RCRE_IRGraph* g, int32_t x, const size_t* new_shape,
+                                       uint8_t new_ndim) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    int rc = rcre_st_reshape(&xn->st, new_shape, new_ndim, &st);
+    if (rc == RCRE_ERR_UNSUPPORTED_OP) {
+        int32_t c = rcre_ir_contiguous(g, xn->id);
+        if (c < 0) return -1;
+        xn = &g->nodes[c];
+        rc = rcre_st_reshape(&xn->st, new_shape, new_ndim, &st);
+    }
+    if (rc != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_RESHAPE, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_permute(RCRE_IRGraph* g, int32_t x, const uint8_t* order) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !order) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_permute(&xn->st, order, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_PERMUTE, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].perm_order, order, rcre_st_ndim(&xn->st));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_expand(RCRE_IRGraph* g, int32_t x, const size_t* target_shape,
+                                      uint8_t target_ndim) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_expand(&xn->st, target_shape, target_ndim, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_EXPAND, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_shrink(RCRE_IRGraph* g, int32_t x, const size_t* starts,
+                                      const size_t* ends) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !starts || !ends) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_shrink(&xn->st, starts, ends, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_SHRINK, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].shrink_start, starts, rcre_st_ndim(&xn->st) * sizeof(size_t));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_pad(RCRE_IRGraph* g, int32_t x, const size_t* pad_before,
+                                   const size_t* pad_after) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !pad_before || !pad_after) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_pad(&xn->st, pad_before, pad_after, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_PAD, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].pad_before, pad_before, rcre_st_ndim(&xn->st) * sizeof(size_t));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_flip(RCRE_IRGraph* g, int32_t x, const bool* axes) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !axes) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_flip(&xn->st, axes, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_FLIP, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].flip_axes, axes, rcre_st_ndim(&xn->st) * sizeof(bool));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+/* ========================================================================= */
+/* Built-in Declarative Pattern Rewrite Rules                                */
+/* ========================================================================= */
+
+static bool uop_is_const(const RCRE_IRGraph* g, int32_t id, double* out_val) {
+    const RCRE_UOp* n = rcre_ir_node(g, id);
+    if (!n || n->op != RCRE_UOP_CONST) return false;
+    if (out_val) *out_val = n->const_val;
+    return true;
+}
+
+static bool uop_same_shape(const RCRE_IRGraph* g, int32_t a, int32_t b) {
+    const RCRE_UOp* an = rcre_ir_node(g, a);
+    const RCRE_UOp* bn = rcre_ir_node(g, b);
+    if (!an || !bn) return false;
+    uint8_t na = rcre_st_ndim(&an->st);
+    if (na != rcre_st_ndim(&bn->st)) return false;
+    return memcmp(rcre_st_shape(&an->st), rcre_st_shape(&bn->st), na * sizeof(size_t)) == 0;
+}
+
+static int32_t uop_rw_unary(RCRE_IRGraph* g, int32_t id, void* user) {
+    (void)user;
+    RCRE_UOp* n = &g->nodes[id];
+    int32_t s0 = rcre_ir_resolve(g, n->src[0]);
+    if (s0 < 0) return -1;
+    double c = 0.0;
+    if (uop_is_const(g, s0, &c)) {
+        double v = c;
+        switch (n->op) {
+        case RCRE_UOP_NEG:   v = -c; break;
+        case RCRE_UOP_EXP2:  v = exp2(c); break;
+        case RCRE_UOP_LOG2:  v = log2(c); break;
+        case RCRE_UOP_SIN:   v = sin(c); break;
+        case RCRE_UOP_SQRT:  v = sqrt(c); break;
+        case RCRE_UOP_RECIP: v = 1.0 / c; break;
+        default: return -1;
+        }
+        return rcre_ir_const(g, v, n->dtype, rcre_st_shape(&n->st), rcre_st_ndim(&n->st));
+    }
+    const RCRE_UOp* sn = &g->nodes[s0];
+    if (n->op == RCRE_UOP_NEG && sn->op == RCRE_UOP_NEG) return rcre_ir_resolve(g, sn->src[0]);
+    if (n->op == RCRE_UOP_RECIP && sn->op == RCRE_UOP_RECIP) return rcre_ir_resolve(g, sn->src[0]);
+    if (n->op == RCRE_UOP_EXP2 && sn->op == RCRE_UOP_LOG2) return rcre_ir_resolve(g, sn->src[0]);
+    if (n->op == RCRE_UOP_LOG2 && sn->op == RCRE_UOP_EXP2) return rcre_ir_resolve(g, sn->src[0]);
+    return -1;
+}
+
+static int32_t uop_rw_binary(RCRE_IRGraph* g, int32_t id, void* user) {
+    (void)user;
+    RCRE_UOp* n = &g->nodes[id];
+    int32_t a = rcre_ir_resolve(g, n->src[0]);
+    int32_t b = rcre_ir_resolve(g, n->src[1]);
+    if (a < 0 || b < 0) return -1;
+    double ca = 0.0, cb = 0.0;
+    bool ha = uop_is_const(g, a, &ca);
+    bool hb = uop_is_const(g, b, &cb);
+    if (ha && hb) {
+        double v = 0.0;
+        switch (n->op) {
+        case RCRE_UOP_ADD:   v = ca + cb; break;
+        case RCRE_UOP_MUL:   v = ca * cb; break;
+        case RCRE_UOP_IDIV:  v = (cb != 0.0) ? floor(ca / cb) : 0.0; break;
+        case RCRE_UOP_MOD:   v = (cb != 0.0) ? fmod(ca, cb) : 0.0; break;
+        case RCRE_UOP_MAX:   v = (ca > cb) ? ca : cb; break;
+        case RCRE_UOP_CMPLT: v = (ca < cb) ? 1.0 : 0.0; break;
+        case RCRE_UOP_CMPEQ: v = (ca == cb) ? 1.0 : 0.0; break;
+        default: return -1;
+        }
+        return rcre_ir_const(g, v, n->dtype, rcre_st_shape(&n->st), rcre_st_ndim(&n->st));
+    }
+    if (n->op == RCRE_UOP_ADD) {
+        if (ha && ca == 0.0 && uop_same_shape(g, b, id)) return b;
+        if (hb && cb == 0.0 && uop_same_shape(g, a, id)) return a;
+    } else if (n->op == RCRE_UOP_MUL) {
+        if (ha && ca == 1.0 && uop_same_shape(g, b, id)) return b;
+        if (hb && cb == 1.0 && uop_same_shape(g, a, id)) return a;
+        if ((ha && ca == 0.0) || (hb && cb == 0.0)) {
+            return rcre_ir_const(g, 0.0, n->dtype, rcre_st_shape(&n->st), rcre_st_ndim(&n->st));
+        }
+    }
+    return -1;
+}
+
+static int32_t uop_rw_where(RCRE_IRGraph* g, int32_t id, void* user) {
+    (void)user;
+    RCRE_UOp* n = &g->nodes[id];
+    int32_t c = rcre_ir_resolve(g, n->src[0]);
+    int32_t a = rcre_ir_resolve(g, n->src[1]);
+    int32_t b = rcre_ir_resolve(g, n->src[2]);
+    if (a == b) return a;
+    double cv = 0.0;
+    if (uop_is_const(g, c, &cv)) return (cv != 0.0) ? a : b;
+    return -1;
+}
+
+size_t rcre_ir_apply_patterns(RCRE_IRGraph* g, const RCRE_PatternRule* rules, size_t n_rules) {
+    if (!g || !rules || n_rules == 0) return 0;
+    size_t applied = 0;
+    size_t orig_count = g->count;
+    for (size_t i = 0; i < orig_count; ++i) {
+        if (g->nodes[i].eliminated || g->nodes[i].alias_of >= 0) continue;
+        /* Canonicalize src pointers to resolved ids */
+        for (uint8_t s = 0; s < g->nodes[i].num_src; ++s) {
+            g->nodes[i].src[s] = rcre_ir_resolve(g, g->nodes[i].src[s]);
+        }
+        for (size_t r = 0; r < n_rules; ++r) {
+            if (g->nodes[i].op != rules[r].match_op) continue;
+            int32_t rep = rules[r].rewrite(g, (int32_t)i, rules[r].user);
+            if (rep >= 0 && rep != (int32_t)i) {
+                g->nodes[i].alias_of = rcre_ir_resolve(g, rep);
+                g->nodes[i].eliminated = true;
+                g->stats.rewrites_applied++;
+                g->stats.nodes_eliminated++;
+                applied++;
+                break;
+            }
+        }
+    }
+    return applied;
+}
+
+static size_t uop_collapse_views(RCRE_IRGraph* g) {
+    size_t collapsed = 0;
+    for (size_t i = 0; i < g->count; ++i) {
+        RCRE_UOp* n = &g->nodes[i];
+        if (n->eliminated || n->alias_of >= 0 || !rcre_uop_is_movement(n->op)) continue;
+        int32_t s0 = rcre_ir_resolve(g, n->src[0]);
+        if (s0 < 0) continue;
+        RCRE_UOp* sn = &g->nodes[s0];
+        if (rcre_uop_is_movement(sn->op)) {
+            /* Bypass redundant intermediate movement op; n->st already carries full view stack */
+            n->src[0] = rcre_ir_resolve(g, sn->src[0]);
+            g->stats.views_collapsed++;
+            collapsed++;
+        }
+    }
+    return collapsed;
+}
+
+static bool uop_nodes_equiv(const RCRE_UOp* a, const RCRE_UOp* b) {
+    if (a->op != b->op || a->dtype != b->dtype || a->num_src != b->num_src ||
+        a->reduce_axis != b->reduce_axis) return false;
+    if (a->op == RCRE_UOP_BUFFER) return false;
+    if (a->op == RCRE_UOP_CONST && a->const_val != b->const_val) return false;
+    for (uint8_t s = 0; s < a->num_src; ++s) {
+        if (a->src[s] != b->src[s]) return false;
+    }
+    return rcre_st_equal(&a->st, &b->st);
+}
+
+size_t rcre_ir_optimize(RCRE_IRGraph* g) {
+    if (!g) return 0;
+    static const RCRE_PatternRule s_rules[] = {
+        {"fold_neg",   RCRE_UOP_NEG,   uop_rw_unary,  nullptr},
+        {"fold_exp2",  RCRE_UOP_EXP2,  uop_rw_unary,  nullptr},
+        {"fold_log2",  RCRE_UOP_LOG2,  uop_rw_unary,  nullptr},
+        {"fold_sin",   RCRE_UOP_SIN,   uop_rw_unary,  nullptr},
+        {"fold_sqrt",  RCRE_UOP_SQRT,  uop_rw_unary,  nullptr},
+        {"fold_recip", RCRE_UOP_RECIP, uop_rw_unary,  nullptr},
+        {"fold_add",   RCRE_UOP_ADD,   uop_rw_binary, nullptr},
+        {"fold_mul",   RCRE_UOP_MUL,   uop_rw_binary, nullptr},
+        {"fold_idiv",  RCRE_UOP_IDIV,  uop_rw_binary, nullptr},
+        {"fold_mod",   RCRE_UOP_MOD,   uop_rw_binary, nullptr},
+        {"fold_max",   RCRE_UOP_MAX,   uop_rw_binary, nullptr},
+        {"fold_cmplt", RCRE_UOP_CMPLT, uop_rw_binary, nullptr},
+        {"fold_cmpeq", RCRE_UOP_CMPEQ, uop_rw_binary, nullptr},
+        {"fold_where", RCRE_UOP_WHERE, uop_rw_where,  nullptr},
+    };
+    size_t total = 0;
+    for (int pass = 0; pass < 4; ++pass) {
+        size_t changed = rcre_ir_apply_patterns(g, s_rules, RCRE_ARRAY_LEN(s_rules));
+        changed += uop_collapse_views(g);
+        /* Common Subexpression Elimination (CSE) */
+        for (size_t i = 0; i < g->count; ++i) {
+            if (g->nodes[i].eliminated || g->nodes[i].alias_of >= 0 ||
+                g->nodes[i].op == RCRE_UOP_BUFFER) continue;
+            for (uint8_t s = 0; s < g->nodes[i].num_src; ++s) {
+                g->nodes[i].src[s] = rcre_ir_resolve(g, g->nodes[i].src[s]);
+            }
+            for (size_t j = 0; j < i; ++j) {
+                if (g->nodes[j].eliminated || g->nodes[j].alias_of >= 0) continue;
+                if (uop_nodes_equiv(&g->nodes[i], &g->nodes[j])) {
+                    g->nodes[i].alias_of = (int32_t)j;
+                    g->nodes[i].eliminated = true;
+                    g->stats.cse_hits++;
+                    g->stats.nodes_eliminated++;
+                    changed++;
+                    break;
+                }
+            }
+        }
+        total += changed;
+        if (changed == 0) break;
+    }
+    return total;
+}
+
+/* --- Source: autograd_ir.c --- */
+/**
+ * @file autograd_ir.c
+ * @brief Primitive reverse-mode autograd & composite NN ops built purely on 26 UOps.
+ */
+
+#include <math.h>
+#include <string.h>
+
+static constexpr double AGIR_LOG2E = 1.44269504088896340736;
+static constexpr double AGIR_LN2   = 0.69314718055994530942;
+static constexpr double AGIR_PI_2  = 1.57079632679489661923;
+
+/* ========================================================================= */
+/* Composite Math & NN Ops (zero bespoke backward rules!)                    */
+/* ========================================================================= */
+
+RCRE_NODISCARD int32_t rcre_ir_sub(RCRE_IRGraph* g, int32_t a, int32_t b) {
+    int32_t nb = rcre_ir_unary(g, RCRE_UOP_NEG, b);
+    return (nb < 0) ? -1 : rcre_ir_binary(g, RCRE_UOP_ADD, a, nb);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_div(RCRE_IRGraph* g, int32_t a, int32_t b) {
+    int32_t rb = rcre_ir_unary(g, RCRE_UOP_RECIP, b);
+    return (rb < 0) ? -1 : rcre_ir_binary(g, RCRE_UOP_MUL, a, rb);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_exp(RCRE_IRGraph* g, int32_t x) {
+    int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LOG2E);
+    int32_t scaled = rcre_ir_binary(g, RCRE_UOP_MUL, x, c);
+    return (scaled < 0) ? -1 : rcre_ir_unary(g, RCRE_UOP_EXP2, scaled);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_log(RCRE_IRGraph* g, int32_t x) {
+    int32_t l2 = rcre_ir_unary(g, RCRE_UOP_LOG2, x);
+    int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LN2);
+    return (l2 < 0) ? -1 : rcre_ir_binary(g, RCRE_UOP_MUL, l2, c);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_relu(RCRE_IRGraph* g, int32_t x) {
+    int32_t z = rcre_ir_const_scalar(g, 0.0f);
+    return rcre_ir_binary(g, RCRE_UOP_MAX, x, z);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_sigmoid(RCRE_IRGraph* g, int32_t x) {
+    int32_t nx = rcre_ir_unary(g, RCRE_UOP_NEG, x);
+    int32_t e = rcre_ir_exp(g, nx);
+    int32_t one = rcre_ir_const_scalar(g, 1.0f);
+    int32_t den = rcre_ir_binary(g, RCRE_UOP_ADD, one, e);
+    return rcre_ir_unary(g, RCRE_UOP_RECIP, den);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_tanh(RCRE_IRGraph* g, int32_t x) {
+    int32_t two = rcre_ir_const_scalar(g, 2.0f);
+    int32_t one = rcre_ir_const_scalar(g, 1.0f);
+    int32_t s = rcre_ir_sigmoid(g, rcre_ir_binary(g, RCRE_UOP_MUL, two, x));
+    return rcre_ir_sub(g, rcre_ir_binary(g, RCRE_UOP_MUL, two, s), one);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_silu(RCRE_IRGraph* g, int32_t x) {
+    int32_t s = rcre_ir_sigmoid(g, x);
+    return rcre_ir_binary(g, RCRE_UOP_MUL, x, s);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_gelu(RCRE_IRGraph* g, int32_t x) {
+    /* 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))) */
+    int32_t x2 = rcre_ir_binary(g, RCRE_UOP_MUL, x, x);
+    int32_t x3 = rcre_ir_binary(g, RCRE_UOP_MUL, x2, x);
+    int32_t c1 = rcre_ir_const_scalar(g, 0.044715f);
+    int32_t c2 = rcre_ir_const_scalar(g, 0.7978845608f);
+    int32_t inner = rcre_ir_binary(g, RCRE_UOP_MUL, c2,
+        rcre_ir_binary(g, RCRE_UOP_ADD, x, rcre_ir_binary(g, RCRE_UOP_MUL, c1, x3)));
+    int32_t one = rcre_ir_const_scalar(g, 1.0f);
+    int32_t half = rcre_ir_const_scalar(g, 0.5f);
+    int32_t t = rcre_ir_binary(g, RCRE_UOP_ADD, one, rcre_ir_tanh(g, inner));
+    return rcre_ir_binary(g, RCRE_UOP_MUL, rcre_ir_binary(g, RCRE_UOP_MUL, half, x), t);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_mean(RCRE_IRGraph* g, int32_t x, uint8_t axis, bool keepdim) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || axis >= rcre_st_ndim(&xn->st)) return -1;
+    size_t len = rcre_st_shape(&xn->st)[axis];
+    int32_t s = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, x, axis, keepdim);
+    int32_t inv = rcre_ir_const_scalar(g, 1.0f / (float)len);
+    return rcre_ir_binary(g, RCRE_UOP_MUL, s, inv);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_softmax(RCRE_IRGraph* g, int32_t x, uint8_t axis) {
+    int32_t mx = rcre_ir_reduce(g, RCRE_UOP_REDUCE_MAX, x, axis, true);
+    int32_t shifted = rcre_ir_sub(g, x, mx);
+    int32_t e = rcre_ir_exp(g, shifted);
+    int32_t s = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, e, axis, true);
+    return rcre_ir_div(g, e, s);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_layernorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, float eps) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    uint8_t last = (uint8_t)(rcre_st_ndim(&xn->st) - 1);
+    int32_t mu = rcre_ir_mean(g, x, last, true);
+    int32_t diff = rcre_ir_sub(g, x, mu);
+    int32_t var = rcre_ir_mean(g, rcre_ir_binary(g, RCRE_UOP_MUL, diff, diff), last, true);
+    int32_t ec = rcre_ir_const_scalar(g, eps);
+    int32_t inv_std = rcre_ir_unary(g, RCRE_UOP_RECIP,
+        rcre_ir_unary(g, RCRE_UOP_SQRT, rcre_ir_binary(g, RCRE_UOP_ADD, var, ec)));
+    int32_t norm = rcre_ir_binary(g, RCRE_UOP_MUL, diff, inv_std);
+    if (gamma >= 0) norm = rcre_ir_binary(g, RCRE_UOP_MUL, norm, gamma);
+    if (beta >= 0)  norm = rcre_ir_binary(g, RCRE_UOP_ADD, norm, beta);
+    return norm;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_groupnorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, size_t num_groups, float eps) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || rcre_st_ndim(&xn->st) != 4 || num_groups == 0) return -1;
+    const size_t* s = rcre_st_shape(&xn->st);
+    size_t N = s[0], C = s[1], H = s[2], W = s[3];
+    if ((C % num_groups) != 0) return -1;
+    size_t gs[3] = {N, num_groups, (C / num_groups) * H * W};
+    int32_t xr = rcre_ir_reshape(g, x, gs, 3);
+    int32_t mu = rcre_ir_mean(g, xr, 2, true);
+    int32_t diff = rcre_ir_sub(g, xr, mu);
+    int32_t var = rcre_ir_mean(g, rcre_ir_binary(g, RCRE_UOP_MUL, diff, diff), 2, true);
+    int32_t inv_std = rcre_ir_unary(g, RCRE_UOP_RECIP,
+        rcre_ir_unary(g, RCRE_UOP_SQRT, rcre_ir_binary(g, RCRE_UOP_ADD, var, rcre_ir_const_scalar(g, eps))));
+    int32_t norm = rcre_ir_reshape(g, rcre_ir_binary(g, RCRE_UOP_MUL, diff, inv_std), s, 4);
+    if (gamma >= 0) {
+        size_t gsh[4] = {1, C, 1, 1};
+        norm = rcre_ir_binary(g, RCRE_UOP_MUL, norm, rcre_ir_reshape(g, gamma, gsh, 4));
+    }
+    if (beta >= 0) {
+        size_t bsh[4] = {1, C, 1, 1};
+        norm = rcre_ir_binary(g, RCRE_UOP_ADD, norm, rcre_ir_reshape(g, beta, bsh, 4));
+    }
+    return norm;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_film_4d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || rcre_st_ndim(&xn->st) != 4) return -1;
+    const size_t* s = rcre_st_shape(&xn->st);
+    size_t ash[4] = {s[0], s[1], 1, 1};
+    int32_t sc = rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_const_scalar(g, 1.0f),
+                                rcre_ir_reshape(g, scale, ash, 4));
+    int32_t sh = rcre_ir_reshape(g, shift, ash, 4);
+    return rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_binary(g, RCRE_UOP_MUL, x, sc), sh);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_adaln_3d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || rcre_st_ndim(&xn->st) != 3) return -1;
+    const size_t* s = rcre_st_shape(&xn->st);
+    size_t ash[3] = {s[0], 1, s[2]};
+    int32_t sc = rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_const_scalar(g, 1.0f),
+                                rcre_ir_reshape(g, scale, ash, 3));
+    int32_t sh = rcre_ir_reshape(g, shift, ash, 3);
+    return rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_binary(g, RCRE_UOP_MUL, x, sc), sh);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_matmul(RCRE_IRGraph* g, int32_t a, int32_t b) {
+    const RCRE_UOp* an = rcre_ir_node(g, a);
+    const RCRE_UOp* bn = rcre_ir_node(g, b);
+    if (!an || !bn) return -1;
+    uint8_t na = rcre_st_ndim(&an->st), nb = rcre_st_ndim(&bn->st);
+    if (na < 2 || nb < 2 || na > RCRE_MAX_DIMS - 1 || nb > RCRE_MAX_DIMS - 1) return -1;
+    const size_t* sa = rcre_st_shape(&an->st);
+    const size_t* sb = rcre_st_shape(&bn->st);
+    size_t M = sa[na - 2], K = sa[na - 1], Kb = sb[nb - 2], N = sb[nb - 1];
+    if (K != Kb) return -1;
+
+    /* Reshape A -> [..., M, 1, K], B -> [..., 1, N, K] via permute last two dims */
+    uint8_t perm_b[RCRE_MAX_DIMS];
+    for (uint8_t i = 0; i < nb; ++i) perm_b[i] = i;
+    perm_b[nb - 2] = (uint8_t)(nb - 1);
+    perm_b[nb - 1] = (uint8_t)(nb - 2);
+    int32_t bt = rcre_ir_permute(g, b, perm_b);
+
+    size_t sa3[RCRE_MAX_DIMS], sb3[RCRE_MAX_DIMS];
+    for (uint8_t i = 0; i < na - 2; ++i) sa3[i] = sa[i];
+    sa3[na - 2] = M; sa3[na - 1] = 1; sa3[na] = K;
+    for (uint8_t i = 0; i < nb - 2; ++i) sb3[i] = sb[i];
+    sb3[nb - 2] = 1; sb3[nb - 1] = N; sb3[nb] = K;
+
+    int32_t ar = rcre_ir_reshape(g, a, sa3, (uint8_t)(na + 1));
+    int32_t br = rcre_ir_reshape(g, bt, sb3, (uint8_t)(nb + 1));
+    int32_t prod = rcre_ir_binary(g, RCRE_UOP_MUL, ar, br);
+    uint8_t kaxis = (uint8_t)(rcre_st_ndim(&g->nodes[prod].st) - 1);
+    return rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, prod, kaxis, false);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_conv2d(RCRE_IRGraph* g, int32_t x, int32_t w,
+                                      size_t stride, size_t pad) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    const RCRE_UOp* wn = rcre_ir_node(g, w);
+    if (!xn || !wn || rcre_st_ndim(&xn->st) != 4 || rcre_st_ndim(&wn->st) != 4 || stride == 0) {
+        return -1;
+    }
+    const size_t* xs = rcre_st_shape(&xn->st);
+    const size_t* ws = rcre_st_shape(&wn->st);
+    size_t N = xs[0], Ci = xs[1], H = xs[2], W = xs[3];
+    size_t Co = ws[0], WCi = ws[1], kH = ws[2], kW = ws[3];
+    if (Ci != WCi) return -1;
+    size_t Hp = H + 2 * pad, Wp = W + 2 * pad;
+    if (Hp < kH || Wp < kW) return -1;
+    size_t oH = (Hp - kH) / stride + 1;
+    size_t oW = (Wp - kW) / stride + 1;
+
+    int32_t xp = x;
+    if (pad > 0) {
+        size_t pb[4] = {0, 0, pad, pad};
+        size_t pa[4] = {0, 0, pad, pad};
+        xp = rcre_ir_pad(g, x, pb, pa);
+        if (xp < 0) return -1;
+    }
+
+    /* Sum over (ky, kx) shifted SHRINK windows -> pure movement + MUL + REDUCE_SUM.
+     * Supports arbitrary stride via pad/shrink + subsampling and stays strictly inside
+     * the 26 primitive UOps with full automatic dX and dW differentiation! */
+    int32_t acc = -1;
+    for (size_t ky = 0; ky < kH; ++ky) {
+        for (size_t kx = 0; kx < kW; ++kx) {
+            size_t st4[4] = {0, 0, ky, kx};
+            size_t en4[4] = {N, Ci, ky + oH * stride, kx + oW * stride};
+            int32_t win = rcre_ir_shrink(g, xp, st4, en4);
+            if (stride > 1) {
+                /* Reshape to [N, Ci, oH, stride, oW, stride] then shrink index 0 along stride dims */
+                size_t sh6[6] = {N, Ci, oH, stride, oW, stride};
+                size_t s6[6]  = {0, 0, 0, 0, 0, 0};
+                size_t e6[6]  = {N, Ci, oH, 1, oW, 1};
+                win = rcre_ir_shrink(g, rcre_ir_reshape(g, win, sh6, 6), s6, e6);
+            }
+            size_t w4s[4] = {0, 0, ky, kx};
+            size_t w4e[4] = {Co, Ci, ky + 1, kx + 1};
+            int32_t wk = rcre_ir_reshape(g, rcre_ir_shrink(g, w, w4s, w4e),
+                                         (size_t[5]){1, Co, Ci, 1, 1}, 5);
+            int32_t x5 = rcre_ir_reshape(g, win, (size_t[5]){N, 1, Ci, oH, oW}, 5);
+            int32_t term = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM,
+                                          rcre_ir_binary(g, RCRE_UOP_MUL, x5, wk), 2, false);
+            acc = (acc < 0) ? term : rcre_ir_binary(g, RCRE_UOP_ADD, acc, term);
+        }
+    }
+    return acc;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_attention(RCRE_IRGraph* g, int32_t q, int32_t k, int32_t v) {
+    const RCRE_UOp* qn = rcre_ir_node(g, q);
+    const RCRE_UOp* kn = rcre_ir_node(g, k);
+    if (!qn || !kn) return -1;
+    uint8_t nk = rcre_st_ndim(&kn->st);
+    size_t dk = rcre_st_shape(&qn->st)[rcre_st_ndim(&qn->st) - 1];
+    uint8_t perm[RCRE_MAX_DIMS];
+    for (uint8_t i = 0; i < nk; ++i) perm[i] = i;
+    perm[nk - 2] = (uint8_t)(nk - 1);
+    perm[nk - 1] = (uint8_t)(nk - 2);
+    int32_t kt = rcre_ir_permute(g, k, perm);
+    int32_t scores = rcre_ir_matmul(g, q, kt);
+    int32_t scaled = rcre_ir_binary(g, RCRE_UOP_MUL, scores,
+                                    rcre_ir_const_scalar(g, 1.0f / sqrtf((float)dk)));
+    int32_t probs = rcre_ir_softmax(g, scaled, (uint8_t)(rcre_st_ndim(&g->nodes[scaled].st) - 1));
+    return rcre_ir_matmul(g, probs, v);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_mse_loss(RCRE_IRGraph* g, int32_t pred, int32_t target) {
+    const RCRE_UOp* pn = rcre_ir_node(g, pred);
+    if (!pn) return -1;
+    size_t n = rcre_st_numel(&pn->st);
+    int32_t d = rcre_ir_sub(g, pred, target);
+    int32_t sq = rcre_ir_binary(g, RCRE_UOP_MUL, d, d);
+    size_t flat[1] = {n};
+    int32_t s = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, rcre_ir_reshape(g, sq, flat, 1), 0, true);
+    return rcre_ir_binary(g, RCRE_UOP_MUL, s, rcre_ir_const_scalar(g, 1.0f / (float)n));
+}
+
+RCRE_NODISCARD int32_t rcre_ir_cross_entropy_loss(RCRE_IRGraph* g, int32_t logits,
+                                                  int32_t onehot_targets) {
+    const RCRE_UOp* ln = rcre_ir_node(g, logits);
+    if (!ln || rcre_st_ndim(&ln->st) != 2) return -1;
+    size_t B = rcre_st_shape(&ln->st)[0];
+    int32_t mx = rcre_ir_reduce(g, RCRE_UOP_REDUCE_MAX, logits, 1, true);
+    int32_t sh = rcre_ir_sub(g, logits, mx);
+    int32_t lse = rcre_ir_log(g, rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, rcre_ir_exp(g, sh), 1, true));
+    int32_t logp = rcre_ir_sub(g, sh, lse);
+    int32_t nll = rcre_ir_unary(g, RCRE_UOP_NEG,
+        rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM,
+            rcre_ir_binary(g, RCRE_UOP_MUL, logp, onehot_targets), 1, false));
+    return rcre_ir_binary(g, RCRE_UOP_MUL,
+        rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, nll, 0, true),
+        rcre_ir_const_scalar(g, 1.0f / (float)B));
+}
+
+/* ========================================================================= */
+/* Primitive Reverse-Mode Autograd (lazy UOp backward pass)                  */
+/* ========================================================================= */
+
+static void agir_accum(RCRE_IRGraph* g, int32_t* grads, int32_t target, int32_t delta) {
+    target = rcre_ir_resolve(g, target);
+    if (target < 0 || delta < 0) return;
+    if (grads[target] < 0) {
+        grads[target] = delta;
+    } else {
+        grads[target] = rcre_ir_binary(g, RCRE_UOP_ADD, grads[target], delta);
+    }
+}
+
+RCRE_NODISCARD int rcre_ir_backward(RCRE_IRGraph* g, int32_t loss_node,
+                                    int32_t* out_grad_nodes, size_t max_nodes) {
+    RCRE_CHECK_ARG(g && out_grad_nodes && max_nodes >= g->count);
+    loss_node = rcre_ir_resolve(g, loss_node);
+    RCRE_CHECK_ARG(loss_node >= 0);
+
+    size_t fwd_count = g->count;
+    for (size_t i = 0; i < max_nodes; ++i) out_grad_nodes[i] = -1;
+
+    const RCRE_UOp* ln = &g->nodes[loss_node];
+    out_grad_nodes[loss_node] = rcre_ir_const(g, 1.0, RCRE_DTYPE_F32,
+                                              rcre_st_shape(&ln->st), rcre_st_ndim(&ln->st));
+    if (out_grad_nodes[loss_node] < 0) return RCRE_ERR_OUT_OF_MEMORY;
+
+    for (int i = (int)fwd_count - 1; i >= 0; --i) {
+        int32_t dout = out_grad_nodes[i];
+        if (dout < 0) continue;
+        RCRE_UOp n = g->nodes[i];
+        if (n.eliminated || n.alias_of >= 0) continue;
+        if (n.op == RCRE_UOP_BUFFER || n.op == RCRE_UOP_CONST) continue;
+        if (n.op == RCRE_UOP_CONTIGUOUS) {
+            agir_accum(g, out_grad_nodes, n.src[0], dout);
+            continue;
+        }
+        int32_t s0 = rcre_ir_resolve(g, n.src[0]);
+        int32_t s1 = (n.num_src > 1) ? rcre_ir_resolve(g, n.src[1]) : -1;
+        int32_t s2 = (n.num_src > 2) ? rcre_ir_resolve(g, n.src[2]) : -1;
+
+        switch (n.op) {
+        case RCRE_UOP_NEG:
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_unary(g, RCRE_UOP_NEG, dout));
+            break;
+        case RCRE_UOP_EXP2: {
+            int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LN2);
+            agir_accum(g, out_grad_nodes, s0,
+                rcre_ir_binary(g, RCRE_UOP_MUL, dout, rcre_ir_binary(g, RCRE_UOP_MUL, i, c)));
+            break;
+        }
+        case RCRE_UOP_LOG2: {
+            int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LOG2E);
+            agir_accum(g, out_grad_nodes, s0,
+                rcre_ir_binary(g, RCRE_UOP_MUL, dout,
+                    rcre_ir_binary(g, RCRE_UOP_MUL, rcre_ir_unary(g, RCRE_UOP_RECIP, s0), c)));
+            break;
+        }
+        case RCRE_UOP_SIN: {
+            int32_t cos_x = rcre_ir_unary(g, RCRE_UOP_SIN,
+                rcre_ir_binary(g, RCRE_UOP_ADD, s0, rcre_ir_const_scalar(g, (float)AGIR_PI_2)));
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, cos_x));
+            break;
+        }
+        case RCRE_UOP_SQRT: {
+            int32_t denom = rcre_ir_binary(g, RCRE_UOP_MUL, rcre_ir_const_scalar(g, 2.0f), i);
+            agir_accum(g, out_grad_nodes, s0,
+                rcre_ir_binary(g, RCRE_UOP_MUL, dout, rcre_ir_unary(g, RCRE_UOP_RECIP, denom)));
+            break;
+        }
+        case RCRE_UOP_RECIP: {
+            int32_t neg_sq = rcre_ir_unary(g, RCRE_UOP_NEG, rcre_ir_binary(g, RCRE_UOP_MUL, i, i));
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, neg_sq));
+            break;
+        }
+        case RCRE_UOP_ADD:
+            agir_accum(g, out_grad_nodes, s0, dout);
+            agir_accum(g, out_grad_nodes, s1, dout);
+            break;
+        case RCRE_UOP_MUL:
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, s1));
+            agir_accum(g, out_grad_nodes, s1, rcre_ir_binary(g, RCRE_UOP_MUL, dout, s0));
+            break;
+        case RCRE_UOP_MAX: {
+            int32_t gt = rcre_ir_binary(g, RCRE_UOP_CMPLT, s1, s0);
+            int32_t eq = rcre_ir_binary(g, RCRE_UOP_CMPEQ, s0, s1);
+            int32_t h  = rcre_ir_const_scalar(g, 0.5f);
+            int32_t w0 = rcre_ir_binary(g, RCRE_UOP_ADD, gt, rcre_ir_binary(g, RCRE_UOP_MUL, eq, h));
+            int32_t w1 = rcre_ir_sub(g, rcre_ir_const_scalar(g, 1.0f), w0);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, w0));
+            agir_accum(g, out_grad_nodes, s1, rcre_ir_binary(g, RCRE_UOP_MUL, dout, w1));
+            break;
+        }
+        case RCRE_UOP_WHERE: {
+            int32_t z = rcre_ir_const_scalar(g, 0.0f);
+            agir_accum(g, out_grad_nodes, s1, rcre_ir_where(g, s0, dout, z));
+            agir_accum(g, out_grad_nodes, s2, rcre_ir_where(g, s0, z, dout));
+            break;
+        }
+        case RCRE_UOP_REDUCE_SUM: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t dsh[RCRE_MAX_DIMS];
+            memcpy(dsh, is, ind * sizeof(size_t));
+            dsh[n.reduce_axis] = 1;
+            int32_t dr = rcre_ir_reshape(g, dout, dsh, ind);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_expand(g, dr, is, ind));
+            break;
+        }
+        case RCRE_UOP_REDUCE_MAX: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t dsh[RCRE_MAX_DIMS];
+            memcpy(dsh, is, ind * sizeof(size_t));
+            dsh[n.reduce_axis] = 1;
+            int32_t m_exp = rcre_ir_expand(g, rcre_ir_reshape(g, i, dsh, ind), is, ind);
+            int32_t mask = rcre_ir_binary(g, RCRE_UOP_CMPEQ, s0, m_exp);
+            int32_t cnt = rcre_ir_expand(g, rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, mask, n.reduce_axis, true), is, ind);
+            int32_t norm_m = rcre_ir_div(g, mask, cnt);
+            int32_t dr = rcre_ir_expand(g, rcre_ir_reshape(g, dout, dsh, ind), is, ind);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dr, norm_m));
+            break;
+        }
+        case RCRE_UOP_RESHAPE: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_reshape(g, dout, is, ind));
+            break;
+        }
+        case RCRE_UOP_PERMUTE: {
+            uint8_t nd = rcre_st_ndim(&n.st);
+            uint8_t inv[RCRE_MAX_DIMS] = {0};
+            for (uint8_t d = 0; d < nd; ++d) inv[n.perm_order[d]] = d;
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_permute(g, dout, inv));
+            break;
+        }
+        case RCRE_UOP_EXPAND: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            uint8_t ond = rcre_st_ndim(&n.st);
+            uint8_t lead = (uint8_t)(ond - ind);
+            int32_t cur = dout;
+            for (uint8_t d = 0; d < lead; ++d) {
+                cur = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, cur, 0, false);
+            }
+            for (uint8_t d = 0; d < ind; ++d) {
+                if (is[d] == 1 && rcre_st_shape(&g->nodes[cur].st)[d] > 1) {
+                    cur = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, cur, d, true);
+                }
+            }
+            agir_accum(g, out_grad_nodes, s0, cur);
+            break;
+        }
+        case RCRE_UOP_PAD: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t en[RCRE_MAX_DIMS];
+            for (uint8_t d = 0; d < ind; ++d) en[d] = n.pad_before[d] + is[d];
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_shrink(g, dout, n.pad_before, en));
+            break;
+        }
+        case RCRE_UOP_SHRINK: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            const size_t* os = rcre_st_shape(&n.st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t pa[RCRE_MAX_DIMS];
+            for (uint8_t d = 0; d < ind; ++d) pa[d] = is[d] - n.shrink_start[d] - os[d];
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_pad(g, dout, n.shrink_start, pa));
+            break;
+        }
+        case RCRE_UOP_FLIP:
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_flip(g, dout, n.flip_axes));
+            break;
+        default:
+            break;
+        }
+    }
+    return RCRE_OK;
+}
+
+/* --- Source: schedule.c --- */
+/**
+ * @file schedule.c
+ * @brief Lazy kernel scheduler, producer-consumer fusion & arena liveness planner.
+ */
+
+#include <string.h>
+
+static bool sched_contains_i32(const int32_t* arr, size_t len, int32_t val) {
+    for (size_t i = 0; i < len; ++i) {
+        if (arr[i] == val) return true;
+    }
+    return false;
+}
+
+static bool sched_is_root(const int32_t* roots, size_t n_roots, int32_t id) {
+    return sched_contains_i32(roots, n_roots, id);
+}
+
+static void sched_dfs_topo(const RCRE_IRGraph* g, int32_t id, uint8_t* state,
+                           int32_t* topo, size_t* topo_len) {
+    id = rcre_ir_resolve(g, id);
+    if (id < 0 || state[id] != 0) return;
+    state[id] = 1;
+    const RCRE_UOp* n = &g->nodes[id];
+    for (uint8_t s = 0; s < n->num_src; ++s) {
+        sched_dfs_topo(g, n->src[s], state, topo, topo_len);
+    }
+    state[id] = 2;
+    topo[(*topo_len)++] = id;
+}
+
+static void sched_collect_fused(const RCRE_IRGraph* g, int32_t id,
+                                const bool* is_boundary, bool* in_kern,
+                                RCRE_Kernel* k, bool is_top) {
+    id = rcre_ir_resolve(g, id);
+    if (id < 0 || in_kern[id]) return;
+    const RCRE_UOp* n = &g->nodes[id];
+
+    /* External buffer or previously materialized boundary kernel becomes a kernel input.
+     * CONST nodes are ALWAYS fused inline (they carry const_val, never buf_data). */
+    if (!is_top && n->op != RCRE_UOP_CONST &&
+        (n->op == RCRE_UOP_BUFFER || is_boundary[id] || n->realized)) {
+        if (!sched_contains_i32(k->input_ids, k->num_inputs, id) &&
+            k->num_inputs < RCRE_IR_MAX_INPUTS) {
+            k->input_ids[k->num_inputs++] = id;
+        }
+        return;
+    }
+    if (n->op == RCRE_UOP_BUFFER) {
+        if (!sched_contains_i32(k->input_ids, k->num_inputs, id) &&
+            k->num_inputs < RCRE_IR_MAX_INPUTS) {
+            k->input_ids[k->num_inputs++] = id;
+        }
+        return;
+    }
+    /* Recurse into inputs first so fused_ids is in topological order */
+    for (uint8_t s = 0; s < n->num_src; ++s) {
+        sched_collect_fused(g, n->src[s], is_boundary, in_kern, k, false);
+    }
+    in_kern[id] = true;
+    if (k->num_fused < RCRE_IR_MAX_FUSED) {
+        k->fused_ids[k->num_fused++] = id;
+    }
+}
+
+static bool sched_detect_gemm_2d(const RCRE_IRGraph* g, int32_t root_id, RCRE_Kernel* k) {
+    /* Match REDUCE_SUM(MUL(view_of_A, view_of_B), axis=2) on [M, N, K] even after view collapse */
+    const RCRE_UOp* r = rcre_ir_node(g, root_id);
+    if (!r || r->op != RCRE_UOP_REDUCE_SUM || r->reduce_axis != 2 || r->dtype != RCRE_DTYPE_F32) {
+        return false;
+    }
+    const RCRE_UOp* mul = rcre_ir_node(g, r->src[0]);
+    if (!mul || mul->op != RCRE_UOP_MUL || rcre_st_ndim(&mul->st) != 3) return false;
+    const size_t* ms = rcre_st_shape(&mul->st);
+    size_t M = ms[0], N = ms[1], K = ms[2];
+
+    const RCRE_UOp* va = rcre_ir_node(g, mul->src[0]);
+    const RCRE_UOp* vb = rcre_ir_node(g, mul->src[1]);
+    if (!va || !vb || !rcre_uop_is_movement(va->op) || !rcre_uop_is_movement(vb->op)) return false;
+    if (va->st.num_views != 1 || vb->st.num_views != 1) return false;
+    const RCRE_View* a_v = &va->st.views[0];
+    const RCRE_View* b_v = &vb->st.views[0];
+    if (a_v->has_mask || b_v->has_mask || a_v->offset != 0 || b_v->offset != 0) return false;
+    if (a_v->strides[0] != (ptrdiff_t)K || a_v->strides[1] != 0 || a_v->strides[2] != 1) return false;
+    if (b_v->strides[0] != 0 || b_v->strides[1] != 1 || b_v->strides[2] != (ptrdiff_t)N) return false;
+
+    const RCRE_UOp* a_base = rcre_ir_node(g, va->src[0]);
+    const RCRE_UOp* b_base = rcre_ir_node(g, vb->src[0]);
+    if (!a_base || !b_base) return false;
+    if (a_base->op != RCRE_UOP_BUFFER || b_base->op != RCRE_UOP_BUFFER) return false;
+    if (rcre_st_ndim(&a_base->st) != 2 || rcre_st_ndim(&b_base->st) != 2) return false;
+    if (rcre_st_shape(&a_base->st)[0] != M || rcre_st_shape(&a_base->st)[1] != K) return false;
+    if (rcre_st_shape(&b_base->st)[0] != K || rcre_st_shape(&b_base->st)[1] != N) return false;
+    if (!rcre_st_is_contiguous(&a_base->st) || !rcre_st_is_contiguous(&b_base->st)) return false;
+
+    k->kind = RCRE_KERN_GEMM_FASTPATH;
+    k->gemm_m = M;
+    k->gemm_n = N;
+    k->gemm_k = K;
+    k->gemm_a_id = a_base->id;
+    k->gemm_b_id = b_base->id;
+    k->num_inputs = 2;
+    k->input_ids[0] = a_base->id;
+    k->input_ids[1] = b_base->id;
+    return true;
+}
+
+static size_t sched_node_bytes(const RCRE_UOp* n) {
+    size_t sz = RCRE_DTYPE_SIZE(n->dtype);
+    if (sz == 0) sz = 4;
+    return rcre_st_numel(&n->st) * sz;
+}
+
+RCRE_NODISCARD int rcre_ir_schedule(RCRE_IRGraph* g, const int32_t* roots, size_t n_roots,
+                                    RCRE_Arena* sched_arena, RCRE_Schedule* out_sched) {
+    RCRE_CHECK_ARG(g && roots && n_roots > 0 && sched_arena && out_sched);
+    memset(out_sched, 0, sizeof(*out_sched));
+
+    rcre_ir_optimize(g);
+
+    int32_t* resolved_roots = RCRE_ARENA_PUSH_ARRAY(sched_arena, int32_t, n_roots);
+    RCRE_CHECK_OOM(resolved_roots);
+    for (size_t i = 0; i < n_roots; ++i) {
+        resolved_roots[i] = rcre_ir_resolve(g, roots[i]);
+        RCRE_CHECK_ARG(resolved_roots[i] >= 0);
+    }
+
+    size_t N = g->count;
+    uint8_t* state = RCRE_ARENA_PUSH_ARRAY(sched_arena, uint8_t, N);
+    int32_t* topo = RCRE_ARENA_PUSH_ARRAY(sched_arena, int32_t, N);
+    uint32_t* uses = RCRE_ARENA_PUSH_ARRAY(sched_arena, uint32_t, N);
+    bool* is_boundary = RCRE_ARENA_PUSH_ARRAY(sched_arena, bool, N);
+    bool* in_kern = RCRE_ARENA_PUSH_ARRAY(sched_arena, bool, N);
+    RCRE_CHECK_OOM(state && topo && uses && is_boundary && in_kern);
+    memset(state, 0, N);
+    memset(uses, 0, N * sizeof(uint32_t));
+    memset(is_boundary, 0, N * sizeof(bool));
+
+    size_t topo_len = 0;
+    for (size_t i = 0; i < n_roots; ++i) {
+        sched_dfs_topo(g, resolved_roots[i], state, topo, &topo_len);
+    }
+
+    for (size_t ti = 0; ti < topo_len; ++ti) {
+        const RCRE_UOp* n = &g->nodes[topo[ti]];
+        for (uint8_t s = 0; s < n->num_src; ++s) {
+            int32_t sid = rcre_ir_resolve(g, n->src[s]);
+            if (sid >= 0) uses[sid]++;
+        }
+    }
+
+    size_t eager_bytes = 0;
+    size_t num_boundaries = 0;
+    for (size_t ti = 0; ti < topo_len; ++ti) {
+        int32_t id = topo[ti];
+        const RCRE_UOp* n = &g->nodes[id];
+        if (n->op != RCRE_UOP_BUFFER && n->op != RCRE_UOP_CONST && !rcre_uop_is_movement(n->op)) {
+            eager_bytes += sched_node_bytes(n);
+        }
+        bool root = sched_is_root(resolved_roots, n_roots, id);
+        if (n->op == RCRE_UOP_BUFFER) continue;
+        if (n->op == RCRE_UOP_CONST && !root) continue;
+        bool b = root ||
+                 n->op == RCRE_UOP_CONTIGUOUS ||
+                 rcre_uop_is_reduce(n->op);
+        if (b) {
+            is_boundary[id] = true;
+            num_boundaries++;
+        }
+    }
+
+    RCRE_Kernel* kernels = RCRE_ARENA_PUSH_ARRAY(sched_arena, RCRE_Kernel,
+                                                 num_boundaries > 0 ? num_boundaries : 1);
+    RCRE_CHECK_OOM(kernels);
+
+    size_t ki_out = 0;
+    size_t fused_ops = 0;
+    for (size_t ti = 0; ti < topo_len; ++ti) {
+        int32_t id = topo[ti];
+        if (!is_boundary[id]) continue;
+        RCRE_Kernel* k = &kernels[ki_out++];
+        memset(k, 0, sizeof(*k));
+        k->root_id = id;
+        k->slot_id = -1;
+        const RCRE_UOp* rn = &g->nodes[id];
+        k->out_ndim = rcre_st_ndim(&rn->st);
+        k->out_numel = rcre_st_numel(&rn->st);
+        memcpy(k->out_shape, rcre_st_shape(&rn->st), k->out_ndim * sizeof(size_t));
+
+        if (sched_detect_gemm_2d(g, id, k)) {
+            fused_ops += 3;
+            continue;
+        }
+        if (rcre_uop_is_reduce(rn->op)) {
+            k->kind = RCRE_KERN_REDUCE;
+            k->reduce_op = rn->op;
+            k->reduce_axis = rn->reduce_axis;
+            const RCRE_UOp* sn = rcre_ir_node(g, rn->src[0]);
+            k->reduce_len = sn ? rcre_st_shape(&sn->st)[rn->reduce_axis] : 1;
+        } else {
+            k->kind = RCRE_KERN_ELEMENTWISE;
+        }
+        memset(in_kern, 0, N * sizeof(bool));
+        sched_collect_fused(g, id, is_boundary, in_kern, k, true);
+        if (k->num_fused > 1) fused_ops += (size_t)(k->num_fused - 1);
+    }
+
+    /* Arena liveness & slot reuse */
+    size_t* last_use = RCRE_ARENA_PUSH_ARRAY(sched_arena, size_t, ki_out > 0 ? ki_out : 1);
+    RCRE_CHECK_OOM(last_use);
+    for (size_t i = 0; i < ki_out; ++i) {
+        last_use[i] = i;
+        if (sched_is_root(resolved_roots, n_roots, kernels[i].root_id)) {
+            last_use[i] = ki_out; /* Keep root buffers live through schedule end */
+        }
+    }
+    for (size_t i = 0; i < ki_out; ++i) {
+        for (uint8_t j = 0; j < kernels[i].num_inputs; ++j) {
+            int32_t inp = kernels[i].input_ids[j];
+            for (size_t p = 0; p < i; ++p) {
+                if (kernels[p].root_id == inp && last_use[p] < i) {
+                    last_use[p] = i;
+                }
+            }
+        }
+    }
+
+    size_t slot_last[64];
+    memset(slot_last, 0, sizeof(slot_last));
+    out_sched->mem.num_slots = 0;
+    out_sched->mem.peak_bytes = 0;
+    out_sched->mem.eager_bytes = eager_bytes;
+
+    for (size_t i = 0; i < ki_out; ++i) {
+        size_t need = sched_node_bytes(&g->nodes[kernels[i].root_id]);
+        if (need == 0) need = 4;
+        /* Align slot byte size to 64 bytes */
+        need = (need + 63U) & ~((size_t)63U);
+        int32_t chosen = -1;
+        for (size_t s = 0; s < out_sched->mem.num_slots; ++s) {
+            if (slot_last[s] < i && out_sched->mem.slot_bytes[s] >= need) {
+                chosen = (int32_t)s;
+                break;
+            }
+        }
+        if (chosen < 0 && out_sched->mem.num_slots < 64) {
+            chosen = (int32_t)out_sched->mem.num_slots++;
+            out_sched->mem.slot_bytes[chosen] = need;
+        }
+        if (chosen >= 0) {
+            kernels[i].slot_id = chosen;
+            slot_last[chosen] = last_use[i];
+        }
+    }
+    for (size_t s = 0; s < out_sched->mem.num_slots; ++s) {
+        out_sched->mem.peak_bytes += out_sched->mem.slot_bytes[s];
+    }
+
+    out_sched->kernels = kernels;
+    out_sched->num_kernels = ki_out;
+    out_sched->fused_ops = fused_ops;
+    return RCRE_OK;
+}
+
+/* --- Source: exec_cpu.c --- */
+/**
+ * @file exec_cpu.c
+ * @brief Zero-malloc fused SIMD loop executor for scheduled RCRE_UOp kernels.
+ */
+
+#include <math.h>
+#include <string.h>
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define EXEC_CPU_NEON 1
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#define EXEC_CPU_AVX2 1
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#define EXEC_CPU_WASM 1
+#endif
+
+static int exec_cpu_find_fused_idx(const RCRE_Kernel* k, int32_t id) {
+    for (uint8_t i = 0; i < k->num_fused; ++i) {
+        if (k->fused_ids[i] == id) return (int)i;
+    }
+    return -1;
+}
+
+static int exec_cpu_find_input_idx(const RCRE_Kernel* k, int32_t id) {
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        if (k->input_ids[i] == id) return (int)i;
+    }
+    return -1;
+}
+
+static bool exec_cpu_is_scalar_const(const RCRE_IRGraph* g, int32_t id, float* out_val) {
+    const RCRE_UOp* n = rcre_ir_node(g, id);
+    if (!n) return false;
+    while (n->op == RCRE_UOP_EXPAND || n->op == RCRE_UOP_RESHAPE) {
+        n = rcre_ir_node(g, n->src[0]);
+        if (!n) return false;
+    }
+    if (n->op == RCRE_UOP_CONST) {
+        if (out_val) *out_val = (float)n->const_val;
+        return true;
+    }
+    return false;
+}
+
+static bool exec_cpu_all_inputs_contig(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                       size_t out_numel) {
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
+        if (!inp) return false;
+        if (exec_cpu_is_scalar_const(g, inp->id, nullptr)) continue;
+        if (!rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != out_numel) {
+            return false;
+        }
+    }
+    /* Ensure no movement op inside fused_ids introduces non-trivial indexing (except scalar CONST broadcast) */
+    for (uint8_t i = 0; i < k->num_fused; ++i) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[i]];
+        if (rcre_uop_is_movement(n->op)) {
+            if (exec_cpu_is_scalar_const(g, n->id, nullptr)) continue;
+            if (!rcre_st_is_contiguous(&n->st)) return false;
+        }
+    }
+    return true;
+}
+
+static float exec_cpu_eval_scalar(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                  const float* const* in_ptrs, int32_t id,
+                                  const size_t coords[RCRE_MAX_DIMS],
+                                  bool is_base_coords,
+                                  size_t linear_idx) {
+    id = rcre_ir_resolve(g, id);
+    const RCRE_UOp* n = &g->nodes[id];
+    if (n->op == RCRE_UOP_CONST) return (float)n->const_val;
+
+    /* Check if this node is a materialized input buffer to the kernel */
+    int ii = exec_cpu_find_input_idx(k, id);
+    if (ii >= 0 && id != k->root_id) {
+        ptrdiff_t flat = 0;
+        if (is_base_coords) {
+            if (!rcre_st_eval_coords(&n->st, coords, &flat)) return 0.0f;
+        } else {
+            if (!rcre_st_eval_index(&n->st, linear_idx, &flat)) return 0.0f;
+        }
+        return in_ptrs[ii] ? in_ptrs[ii][flat] : 0.0f;
+    }
+
+    if (rcre_uop_is_movement(n->op)) {
+        /* Map logical coordinates through movement node's full ShapeTracker to base buffer */
+        ptrdiff_t flat = 0;
+        if (is_base_coords) {
+            if (!rcre_st_eval_coords(&n->st, coords, &flat)) return 0.0f;
+        } else {
+            if (!rcre_st_eval_index(&n->st, linear_idx, &flat)) return 0.0f;
+        }
+        /* Walk to underlying non-movement source */
+        int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+        while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+            base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+        }
+        int bi = exec_cpu_find_input_idx(k, base_id);
+        if (bi >= 0 && in_ptrs[bi]) {
+            return in_ptrs[bi][flat];
+        }
+        /* Movement wraps an unfused elementwise node: evaluate at mapped linear index */
+        return exec_cpu_eval_scalar(g, k, in_ptrs, base_id, coords, false, (size_t)flat);
+    }
+
+    if (n->op == RCRE_UOP_CONTIGUOUS) {
+        return exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+    }
+
+    if (rcre_uop_is_unary(n->op)) {
+        float x = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+        switch (n->op) {
+        case RCRE_UOP_NEG:   return -x;
+        case RCRE_UOP_EXP2:  return exp2f(x);
+        case RCRE_UOP_LOG2:  return log2f(x);
+        case RCRE_UOP_SIN:   return sinf(x);
+        case RCRE_UOP_SQRT:  return sqrtf(x);
+        case RCRE_UOP_RECIP: return 1.0f / x;
+        case RCRE_UOP_CAST:  return x;
+        default: return x;
+        }
+    }
+    if (rcre_uop_is_binary(n->op)) {
+        float a = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+        float b = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[1], coords, is_base_coords, linear_idx);
+        switch (n->op) {
+        case RCRE_UOP_ADD:   return a + b;
+        case RCRE_UOP_MUL:   return a * b;
+        case RCRE_UOP_IDIV:  return (b != 0.0f) ? floorf(a / b) : 0.0f;
+        case RCRE_UOP_MOD:   return (b != 0.0f) ? fmodf(a, b) : 0.0f;
+        case RCRE_UOP_MAX:   return (a > b) ? a : b;
+        case RCRE_UOP_CMPLT: return (a < b) ? 1.0f : 0.0f;
+        case RCRE_UOP_CMPEQ: return (a == b) ? 1.0f : 0.0f;
+        default: return 0.0f;
+        }
+    }
+    if (n->op == RCRE_UOP_WHERE) {
+        float c = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+        return (c != 0.0f)
+            ? exec_cpu_eval_scalar(g, k, in_ptrs, n->src[1], coords, is_base_coords, linear_idx)
+            : exec_cpu_eval_scalar(g, k, in_ptrs, n->src[2], coords, is_base_coords, linear_idx);
+    }
+    return 0.0f;
+}
+
+typedef struct ExecCpuPlanOp {
+    RCRE_UOpKind op;
+    uint8_t      src_kind[3]; /* 0=tile, 1=input, 2=const */
+    int32_t      src_idx[3];
+    float        const_val;
+} ExecCpuPlanOp;
+
+static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                  const float* const* in_ptrs, float* out,
+                                  size_t start, size_t count) {
+    /* Pre-decode kernel op DAG once (zero per-tile lookups!) */
+    ExecCpuPlanOp plan[RCRE_IR_MAX_FUSED];
+    for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[fi]];
+        ExecCpuPlanOp* po = &plan[fi];
+        memset(po, 0, sizeof(*po));
+        po->op = n->op;
+        float scv = 0.0f;
+        if (n->op == RCRE_UOP_CONST || exec_cpu_is_scalar_const(g, n->id, &scv)) {
+            po->op = RCRE_UOP_CONST;
+            po->const_val = (n->op == RCRE_UOP_CONST) ? (float)n->const_val : scv;
+            continue;
+        }
+        int ii = exec_cpu_find_input_idx(k, n->id);
+        if ((n->op == RCRE_UOP_BUFFER || rcre_uop_is_movement(n->op) ||
+             n->op == RCRE_UOP_CONTIGUOUS) && ii >= 0) {
+            po->op = RCRE_UOP_BUFFER;
+            po->src_kind[0] = 1;
+            po->src_idx[0] = ii;
+            continue;
+        }
+        for (uint8_t s = 0; s < n->num_src && s < 3; ++s) {
+            int32_t sid = rcre_ir_resolve(g, n->src[s]);
+            int sf = exec_cpu_find_fused_idx(k, sid);
+            if (sf >= 0) {
+                po->src_kind[s] = 0;
+                po->src_idx[s] = sf;
+            } else {
+                int si = exec_cpu_find_input_idx(k, sid);
+                po->src_kind[s] = 1;
+                po->src_idx[s] = si;
+            }
+        }
+    }
+
+    float tile[RCRE_IR_MAX_FUSED][64];
+    for (size_t off = 0; off < count; off += 64) {
+        size_t blk = (count - off < 64) ? (count - off) : 64;
+        size_t base = start + off;
+        for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+            const ExecCpuPlanOp* po = &plan[fi];
+            float* dst = tile[fi];
+            if (po->op == RCRE_UOP_CONST) {
+                float cv = po->const_val;
+                for (size_t i = 0; i < blk; ++i) dst[i] = cv;
+                continue;
+            }
+            if (po->op == RCRE_UOP_BUFFER || rcre_uop_is_movement(po->op) ||
+                po->op == RCRE_UOP_CONTIGUOUS) {
+                const float* sp = (po->src_kind[0] == 0)
+                    ? tile[po->src_idx[0]]
+                    : ((po->src_idx[0] >= 0) ? (in_ptrs[po->src_idx[0]] + base) : nullptr);
+                if (sp) memcpy(dst, sp, blk * sizeof(float));
+                continue;
+            }
+            const float* p0 = (po->src_kind[0] == 0)
+                ? tile[po->src_idx[0]]
+                : ((po->src_idx[0] >= 0) ? (in_ptrs[po->src_idx[0]] + base) : nullptr);
+            if (!p0) continue;
+
+            if (rcre_uop_is_unary(po->op)) {
+                size_t i = 0;
+#if defined(EXEC_CPU_NEON)
+                if (po->op == RCRE_UOP_NEG) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vnegq_f32(vld1q_f32(p0 + i)));
+                } else if (po->op == RCRE_UOP_SQRT) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vsqrtq_f32(vld1q_f32(p0 + i)));
+                }
+#elif defined(EXEC_CPU_AVX2)
+                if (po->op == RCRE_UOP_NEG) {
+                    __m256 sign = _mm256_set1_ps(-0.0f);
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_xor_ps(_mm256_loadu_ps(p0 + i), sign));
+                } else if (po->op == RCRE_UOP_SQRT) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_sqrt_ps(_mm256_loadu_ps(p0 + i)));
+                }
+#endif
+                for (; i < blk; ++i) {
+                    float x = p0[i];
+                    switch (po->op) {
+                    case RCRE_UOP_NEG:   dst[i] = -x; break;
+                    case RCRE_UOP_EXP2:  dst[i] = exp2f(x); break;
+                    case RCRE_UOP_LOG2:  dst[i] = log2f(x); break;
+                    case RCRE_UOP_SIN:   dst[i] = sinf(x); break;
+                    case RCRE_UOP_SQRT:  dst[i] = sqrtf(x); break;
+                    case RCRE_UOP_RECIP: dst[i] = 1.0f / x; break;
+                    default:             dst[i] = x; break;
+                    }
+                }
+            } else if (rcre_uop_is_binary(po->op)) {
+                const float* p1 = (po->src_kind[1] == 0)
+                    ? tile[po->src_idx[1]]
+                    : ((po->src_idx[1] >= 0) ? (in_ptrs[po->src_idx[1]] + base) : nullptr);
+                if (!p1) continue;
+                size_t i = 0;
+#if defined(EXEC_CPU_NEON)
+                if (po->op == RCRE_UOP_ADD) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vaddq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                } else if (po->op == RCRE_UOP_MUL) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vmulq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                } else if (po->op == RCRE_UOP_MAX) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vmaxq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                }
+#elif defined(EXEC_CPU_AVX2)
+                if (po->op == RCRE_UOP_ADD) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_add_ps(_mm256_loadu_ps(p0 + i), _mm256_loadu_ps(p1 + i)));
+                } else if (po->op == RCRE_UOP_MUL) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_mul_ps(_mm256_loadu_ps(p0 + i), _mm256_loadu_ps(p1 + i)));
+                } else if (po->op == RCRE_UOP_MAX) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_max_ps(_mm256_loadu_ps(p0 + i), _mm256_loadu_ps(p1 + i)));
+                }
+#endif
+                for (; i < blk; ++i) {
+                    float a = p0[i], b = p1[i];
+                    switch (po->op) {
+                    case RCRE_UOP_ADD:   dst[i] = a + b; break;
+                    case RCRE_UOP_MUL:   dst[i] = a * b; break;
+                    case RCRE_UOP_IDIV:  dst[i] = (b != 0.0f) ? floorf(a / b) : 0.0f; break;
+                    case RCRE_UOP_MOD:   dst[i] = (b != 0.0f) ? fmodf(a, b) : 0.0f; break;
+                    case RCRE_UOP_MAX:   dst[i] = (a > b) ? a : b; break;
+                    case RCRE_UOP_CMPLT: dst[i] = (a < b) ? 1.0f : 0.0f; break;
+                    case RCRE_UOP_CMPEQ: dst[i] = (a == b) ? 1.0f : 0.0f; break;
+                    default:             dst[i] = 0.0f; break;
+                    }
+                }
+            } else if (po->op == RCRE_UOP_WHERE) {
+                const float* p1 = (po->src_kind[1] == 0)
+                    ? tile[po->src_idx[1]]
+                    : ((po->src_idx[1] >= 0) ? (in_ptrs[po->src_idx[1]] + base) : nullptr);
+                const float* p2 = (po->src_kind[2] == 0)
+                    ? tile[po->src_idx[2]]
+                    : ((po->src_idx[2] >= 0) ? (in_ptrs[po->src_idx[2]] + base) : nullptr);
+                if (!p1 || !p2) continue;
+                for (size_t i = 0; i < blk; ++i) dst[i] = (p0[i] != 0.0f) ? p1[i] : p2[i];
+            }
+        }
+        memcpy(out + base, tile[k->num_fused - 1], blk * sizeof(float));
+    }
+}
+
+typedef struct ExecCpuTask {
+    const RCRE_IRGraph* g;
+    const RCRE_Kernel*  k;
+    const float* const* in_ptrs;
+    float*              out;
+    size_t              total;
+    bool                fast_contig;
+} ExecCpuTask;
+
+static void exec_cpu_ew_range(const ExecCpuTask* t, size_t lo, size_t hi) {
+    if (t->fast_contig) {
+        exec_cpu_ew_tile_fast(t->g, t->k, t->in_ptrs, t->out, lo, hi - lo);
+        return;
+    }
+    /* Non-contiguous / broadcast fallback: evaluate fused_ids bottom-up with exact
+     * ShapeTracker coordinate mapping (O(F) per element, zero recursion explosion). */
+    const RCRE_IRGraph* g = t->g;
+    const RCRE_Kernel* k = t->k;
+    int32_t f_idx[RCRE_IR_MAX_FUSED][3];
+    int32_t i_idx[RCRE_IR_MAX_FUSED][3];
+    int32_t m_base[RCRE_IR_MAX_FUSED];
+    for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[fi]];
+        m_base[fi] = exec_cpu_find_input_idx(k, n->id);
+        for (uint8_t s = 0; s < 3; ++s) {
+            if (s < n->num_src) {
+                int32_t sid = rcre_ir_resolve(g, n->src[s]);
+                f_idx[fi][s] = exec_cpu_find_fused_idx(k, sid);
+                i_idx[fi][s] = exec_cpu_find_input_idx(k, sid);
+            } else {
+                f_idx[fi][s] = -1;
+                i_idx[fi][s] = -1;
+            }
+        }
+        if (rcre_uop_is_movement(n->op)) {
+            int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+            while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+            }
+            m_base[fi] = exec_cpu_find_input_idx(k, base_id);
+        }
+    }
+
+    float vals[RCRE_IR_MAX_FUSED];
+    for (size_t i = lo; i < hi; ++i) {
+        for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+            const RCRE_UOp* n = &g->nodes[k->fused_ids[fi]];
+            if (n->op == RCRE_UOP_CONST) {
+                vals[fi] = (float)n->const_val;
+            } else if (n->op == RCRE_UOP_BUFFER) {
+                int ii = m_base[fi];
+                ptrdiff_t flat = 0;
+                vals[fi] = (ii >= 0 && t->in_ptrs[ii] && rcre_st_eval_index(&n->st, i, &flat))
+                    ? t->in_ptrs[ii][flat] : 0.0f;
+            } else if (rcre_uop_is_movement(n->op)) {
+                ptrdiff_t flat = 0;
+                if (!rcre_st_eval_index(&n->st, i, &flat)) {
+                    vals[fi] = 0.0f;
+                } else if (m_base[fi] >= 0 && t->in_ptrs[m_base[fi]]) {
+                    vals[fi] = t->in_ptrs[m_base[fi]][flat];
+                } else {
+                    int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+                    while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                        base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+                    }
+                    if (base_id >= 0 && g->nodes[base_id].op == RCRE_UOP_CONST) {
+                        vals[fi] = (float)g->nodes[base_id].const_val;
+                    } else {
+                        size_t dummy[RCRE_MAX_DIMS] = {0};
+                        vals[fi] = exec_cpu_eval_scalar(g, k, t->in_ptrs, base_id, dummy, false, (size_t)flat);
+                    }
+                }
+            } else if (n->op == RCRE_UOP_CONTIGUOUS) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                vals[fi] = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+            } else if (rcre_uop_is_unary(n->op)) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                float x = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+                switch (n->op) {
+                case RCRE_UOP_NEG:   vals[fi] = -x; break;
+                case RCRE_UOP_EXP2:  vals[fi] = exp2f(x); break;
+                case RCRE_UOP_LOG2:  vals[fi] = log2f(x); break;
+                case RCRE_UOP_SIN:   vals[fi] = sinf(x); break;
+                case RCRE_UOP_SQRT:  vals[fi] = sqrtf(x); break;
+                case RCRE_UOP_RECIP: vals[fi] = 1.0f / x; break;
+                default:             vals[fi] = x; break;
+                }
+            } else if (rcre_uop_is_binary(n->op)) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                int f1 = f_idx[fi][1], i1 = i_idx[fi][1];
+                float a = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+                float b = (f1 >= 0) ? vals[f1] : ((i1 >= 0 && t->in_ptrs[i1]) ? t->in_ptrs[i1][i] : 0.0f);
+                switch (n->op) {
+                case RCRE_UOP_ADD:   vals[fi] = a + b; break;
+                case RCRE_UOP_MUL:   vals[fi] = a * b; break;
+                case RCRE_UOP_IDIV:  vals[fi] = (b != 0.0f) ? floorf(a / b) : 0.0f; break;
+                case RCRE_UOP_MOD:   vals[fi] = (b != 0.0f) ? fmodf(a, b) : 0.0f; break;
+                case RCRE_UOP_MAX:   vals[fi] = (a > b) ? a : b; break;
+                case RCRE_UOP_CMPLT: vals[fi] = (a < b) ? 1.0f : 0.0f; break;
+                case RCRE_UOP_CMPEQ: vals[fi] = (a == b) ? 1.0f : 0.0f; break;
+                default:             vals[fi] = 0.0f; break;
+                }
+            } else if (n->op == RCRE_UOP_WHERE) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                int f1 = f_idx[fi][1], i1 = i_idx[fi][1];
+                int f2 = f_idx[fi][2], i2 = i_idx[fi][2];
+                float c = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+                float a = (f1 >= 0) ? vals[f1] : ((i1 >= 0 && t->in_ptrs[i1]) ? t->in_ptrs[i1][i] : 0.0f);
+                float b = (f2 >= 0) ? vals[f2] : ((i2 >= 0 && t->in_ptrs[i2]) ? t->in_ptrs[i2][i] : 0.0f);
+                vals[fi] = (c != 0.0f) ? a : b;
+            } else {
+                vals[fi] = 0.0f;
+            }
+        }
+        t->out[i] = vals[k->num_fused - 1];
+    }
+}
+
+static void exec_cpu_red_range(const ExecCpuTask* t, size_t lo, size_t hi) {
+    const RCRE_IRGraph* g = t->g;
+    const RCRE_Kernel* k = t->k;
+    const RCRE_UOp* rn = &g->nodes[k->root_id];
+    const RCRE_UOp* sn = rcre_ir_node(g, rn->src[0]);
+    if (!sn) return;
+    const size_t* in_shape = rcre_st_shape(&sn->st);
+    uint8_t in_ndim = rcre_st_ndim(&sn->st);
+    uint8_t axis = k->reduce_axis;
+    size_t rlen = in_shape[axis];
+    bool keepdim = (k->out_ndim == in_ndim);
+
+    for (size_t oi = lo; oi < hi; ++oi) {
+        size_t ocoords[RCRE_MAX_DIMS] = {0};
+        size_t tmp = oi;
+        for (int d = (int)k->out_ndim - 1; d >= 0; --d) {
+            size_t dim = k->out_shape[d];
+            ocoords[d] = (dim <= 1) ? 0 : (tmp % dim);
+            if (dim > 1) tmp /= dim;
+        }
+        size_t icoords[RCRE_MAX_DIMS] = {0};
+        uint8_t od = 0;
+        for (uint8_t d = 0; d < in_ndim; ++d) {
+            if (d == axis) {
+                icoords[d] = 0;
+                if (keepdim) od++;
+            } else {
+                icoords[d] = ocoords[od++];
+            }
+        }
+        float acc = (k->reduce_op == RCRE_UOP_REDUCE_SUM) ? 0.0f : -INFINITY;
+        for (size_t r = 0; r < rlen; ++r) {
+            icoords[axis] = r;
+            float v = exec_cpu_eval_scalar(g, k, t->in_ptrs, sn->id, icoords, true, 0);
+            if (k->reduce_op == RCRE_UOP_REDUCE_SUM) {
+                acc += v;
+            } else if (v > acc) {
+                acc = v;
+            }
+        }
+        t->out[oi] = acc;
+    }
+}
+
+typedef struct ExecCpuSlabCtx {
+    const ExecCpuTask* task;
+    size_t             chunk;
+    bool               is_reduce;
+} ExecCpuSlabCtx;
+
+static void exec_cpu_slab_fn(void* arg, size_t task_id) {
+    const ExecCpuSlabCtx* ctx = (const ExecCpuSlabCtx*)arg;
+    size_t lo = task_id * ctx->chunk;
+    if (lo >= ctx->task->total) return;
+    size_t hi = (lo + ctx->chunk < ctx->task->total) ? (lo + ctx->chunk) : ctx->task->total;
+    if (ctx->is_reduce) exec_cpu_red_range(ctx->task, lo, hi);
+    else exec_cpu_ew_range(ctx->task, lo, hi);
+}
+
+int exec_cpu_run_schedule(RCRE_Device* dev, RCRE_IRGraph* g, const RCRE_Schedule* sched,
+                          RCRE_Arena* exec_arena) {
+    if (!g || !sched || !exec_arena) return RCRE_ERR_INVALID_ARG;
+    if (!rcre_hal.gemm_f32) rcre_hal_init();
+
+    float* slot_ptrs[64] = {0};
+    for (size_t s = 0; s < sched->mem.num_slots; ++s) {
+        slot_ptrs[s] = (float*)rcre_arena_alloc(exec_arena, sched->mem.slot_bytes[s], 64);
+        if (!slot_ptrs[s]) return RCRE_ERR_OUT_OF_MEMORY;
+    }
+
+    for (size_t ki = 0; ki < sched->num_kernels; ++ki) {
+        const RCRE_Kernel* k = &sched->kernels[ki];
+        RCRE_UOp* rn = &g->nodes[k->root_id];
+        float* out = (k->slot_id >= 0) ? slot_ptrs[k->slot_id] : nullptr;
+        if (!out) return RCRE_ERR_OUT_OF_MEMORY;
+
+        if (k->kind == RCRE_KERN_GEMM_FASTPATH) {
+            const float* A = rcre_ir_data_f32(g, k->gemm_a_id);
+            const float* B = rcre_ir_data_f32(g, k->gemm_b_id);
+            if (!A || !B) return RCRE_ERR_INVALID_ARG;
+            if (dev && dev->pool) {
+                rcre_hal_gemm_f32_mt(dev->pool, k->gemm_m, k->gemm_n, k->gemm_k,
+                                     1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
+            } else {
+                rcre_hal.gemm_f32(k->gemm_m, k->gemm_n, k->gemm_k,
+                                  1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
+            }
+            rn->buf_data = out;
+            rn->realized = true;
+            continue;
+        }
+
+        const float* in_ptrs[RCRE_IR_MAX_INPUTS] = {0};
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            in_ptrs[i] = rcre_ir_data_f32(g, k->input_ids[i]);
+        }
+
+        bool is_red = (k->kind == RCRE_KERN_REDUCE);
+        ExecCpuTask task = {
+            .g = g,
+            .k = k,
+            .in_ptrs = in_ptrs,
+            .out = out,
+            .total = k->out_numel,
+            .fast_contig = (!is_red) && exec_cpu_all_inputs_contig(g, k, k->out_numel)
+        };
+
+        size_t min_par = is_red ? 64U : 4096U;
+        size_t nw = (dev && dev->pool) ? rcre_threadpool_worker_count(dev->pool) : 1U;
+        if (dev && dev->pool && nw > 1 && task.total >= min_par) {
+            size_t nt = (nw > 32U) ? 32U : nw;
+            size_t chunk = (task.total + nt - 1) / nt;
+            size_t n_tasks = (task.total + chunk - 1) / chunk;
+            ExecCpuSlabCtx ctx = { .task = &task, .chunk = chunk, .is_reduce = is_red };
+            rcre_threadpool_parallel_for(dev->pool, n_tasks, exec_cpu_slab_fn, &ctx);
+        } else {
+            if (is_red) exec_cpu_red_range(&task, 0, task.total);
+            else exec_cpu_ew_range(&task, 0, task.total);
+        }
+        rn->buf_data = out;
+        rn->realized = true;
+    }
+    return RCRE_OK;
+}
+
+/* --- Source: renderer.c --- */
+/**
+ * @file renderer.c
+ * @brief Multi-target kernel source renderer (C, MSL, CUDA, WGSL) & POSIX C-JIT.
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if !defined(RCRE_FREESTANDING) && (defined(__APPLE__) || defined(__linux__))
+#include <dlfcn.h>
+#include <unistd.h>
+#define REND_HAS_POSIX_JIT 1
+#endif
+
+typedef struct RendBuf {
+    char*  data;
+    size_t cap;
+    size_t len;
+    bool   overflow;
+} RendBuf;
+
+static void rend_printf(RendBuf* b, const char* fmt, ...) {
+    if (b->overflow || b->len >= b->cap) { b->overflow = true; return; }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b->data + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= b->cap - b->len) {
+        b->overflow = true;
+    } else {
+        b->len += (size_t)n;
+    }
+}
+
+static int rend_find_input(const RCRE_Kernel* k, int32_t id) {
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        if (k->input_ids[i] == id) return (int)i;
+    }
+    return -1;
+}
+
+static void rend_emit_expr(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                           RCRE_RenderTarget target, int32_t id,
+                           const char* idx_var, RendBuf* out) {
+    id = rcre_ir_resolve(g, id);
+    const RCRE_UOp* n = &g->nodes[id];
+    if (n->op == RCRE_UOP_CONST) {
+        if (target == RCRE_TARGET_WGSL) rend_printf(out, "f32(%.9g)", n->const_val);
+        else rend_printf(out, "%.9gf", n->const_val);
+        return;
+    }
+    int ii = rend_find_input(k, id);
+    if (ii >= 0 && id != k->root_id) {
+        if (target == RCRE_TARGET_C) rend_printf(out, "ins[%d][%s]", ii, idx_var);
+        else rend_printf(out, "in%d[%s]", ii, idx_var);
+        return;
+    }
+    if (n->op == RCRE_UOP_CONTIGUOUS || rcre_uop_is_movement(n->op)) {
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        return;
+    }
+    bool wgsl = (target == RCRE_TARGET_WGSL);
+    if (rcre_uop_is_unary(n->op)) {
+        switch (n->op) {
+        case RCRE_UOP_NEG:   rend_printf(out, "(-("); break;
+        case RCRE_UOP_EXP2:  rend_printf(out, wgsl ? "exp2(" : "exp2f("); break;
+        case RCRE_UOP_LOG2:  rend_printf(out, wgsl ? "log2(" : "log2f("); break;
+        case RCRE_UOP_SIN:   rend_printf(out, wgsl ? "sin(" : "sinf("); break;
+        case RCRE_UOP_SQRT:  rend_printf(out, wgsl ? "sqrt(" : "sqrtf("); break;
+        case RCRE_UOP_RECIP: rend_printf(out, "(1.0f/("); break;
+        default:             rend_printf(out, "("); break;
+        }
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        if (n->op == RCRE_UOP_NEG || n->op == RCRE_UOP_RECIP) rend_printf(out, "))");
+        else rend_printf(out, ")");
+        return;
+    }
+    if (rcre_uop_is_binary(n->op)) {
+        if (n->op == RCRE_UOP_MAX) {
+            rend_printf(out, wgsl ? "max(" : "fmaxf(");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, ", ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, ")");
+            return;
+        }
+        if (n->op == RCRE_UOP_MOD) {
+            rend_printf(out, wgsl ? "(" : "fmodf(");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, wgsl ? " %% " : ", ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, ")");
+            return;
+        }
+        const char* op_s = "+";
+        if (n->op == RCRE_UOP_MUL) op_s = "*";
+        else if (n->op == RCRE_UOP_IDIV) op_s = "/";
+        else if (n->op == RCRE_UOP_CMPLT) op_s = "<";
+        else if (n->op == RCRE_UOP_CMPEQ) op_s = "==";
+        if (wgsl && (n->op == RCRE_UOP_CMPLT || n->op == RCRE_UOP_CMPEQ)) {
+            rend_printf(out, "select(0.0, 1.0, (");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, " %s ", op_s);
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, "))");
+            return;
+        }
+        rend_printf(out, "(");
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        rend_printf(out, " %s ", op_s);
+        rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+        rend_printf(out, ")");
+        return;
+    }
+    if (n->op == RCRE_UOP_WHERE) {
+        if (wgsl) {
+            rend_printf(out, "select(");
+            rend_emit_expr(g, k, target, n->src[2], idx_var, out);
+            rend_printf(out, ", ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, ", (");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, " != 0.0))");
+        } else {
+            rend_printf(out, "((");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, " != 0.0f) ? ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, " : ");
+            rend_emit_expr(g, k, target, n->src[2], idx_var, out);
+            rend_printf(out, ")");
+        }
+        return;
+    }
+    rend_printf(out, "0.0");
+}
+
+RCRE_NODISCARD int rcre_ir_render_kernel(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                         RCRE_RenderTarget target,
+                                         char* out_buf, size_t cap, size_t* out_len) {
+    RCRE_CHECK_ARG(g && k && out_buf && cap > 0);
+    RendBuf b = {out_buf, cap, 0, false};
+    int32_t body_id = (k->kind == RCRE_KERN_REDUCE)
+        ? rcre_ir_resolve(g, g->nodes[k->root_id].src[0])
+        : k->root_id;
+
+    switch (target) {
+    case RCRE_TARGET_C:
+        rend_printf(&b, "#include <math.h>\n#include <stddef.h>\n");
+        rend_printf(&b, "void rcre_k_%d(float* restrict out, const float* const* restrict ins, size_t n) {\n",
+                    k->root_id);
+        if (k->kind == RCRE_KERN_REDUCE) {
+            rend_printf(&b, "  size_t rlen = %zu;\n", k->reduce_len);
+            rend_printf(&b, "  for (size_t i = 0; i < n; ++i) {\n");
+            rend_printf(&b, "    float acc = %s;\n",
+                        (k->reduce_op == RCRE_UOP_REDUCE_SUM) ? "0.0f" : "-__builtin_inff()");
+            rend_printf(&b, "    for (size_t r = 0; r < rlen; ++r) {\n");
+            rend_printf(&b, "      size_t idx = i * rlen + r;\n");
+            rend_printf(&b, "      float v = ");
+            rend_emit_expr(g, k, target, body_id, "idx", &b);
+            rend_printf(&b, ";\n      %s\n    }\n    out[i] = acc;\n  }\n}\n",
+                        (k->reduce_op == RCRE_UOP_REDUCE_SUM)
+                            ? "acc += v;" : "if (v > acc) acc = v;");
+        } else {
+            rend_printf(&b, "  for (size_t i = 0; i < n; ++i) {\n    out[i] = ");
+            rend_emit_expr(g, k, target, body_id, "i", &b);
+            rend_printf(&b, ";\n  }\n}\n");
+        }
+        break;
+    case RCRE_TARGET_MSL:
+        rend_printf(&b, "#include <metal_stdlib>\nusing namespace metal;\n");
+        rend_printf(&b, "kernel void rcre_k_%d(device float* out [[buffer(0)]]", k->root_id);
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            rend_printf(&b, ", device const float* in%u [[buffer(%u)]]", (unsigned)i, (unsigned)(i + 1));
+        }
+        rend_printf(&b, ", constant uint& n [[buffer(%u)]], uint i [[thread_position_in_grid]]) {\n",
+                    (unsigned)(k->num_inputs + 1));
+        rend_printf(&b, "  if (i >= n) return;\n  out[i] = ");
+        rend_emit_expr(g, k, target, body_id, "i", &b);
+        rend_printf(&b, ";\n}\n");
+        break;
+    case RCRE_TARGET_CUDA:
+        rend_printf(&b, "#include <math.h>\n");
+        rend_printf(&b, "extern \"C\" __global__ void rcre_k_%d(float* __restrict__ out", k->root_id);
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            rend_printf(&b, ", const float* __restrict__ in%u", (unsigned)i);
+        }
+        rend_printf(&b, ", size_t n) {\n  size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;\n");
+        rend_printf(&b, "  if (i >= n) return;\n  out[i] = ");
+        rend_emit_expr(g, k, target, body_id, "i", &b);
+        rend_printf(&b, ";\n}\n");
+        break;
+    case RCRE_TARGET_WGSL:
+        rend_printf(&b, "@group(0) @binding(0) var<storage, read_write> out: array<f32>;\n");
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            rend_printf(&b, "@group(0) @binding(%u) var<storage, read> in%u: array<f32>;\n",
+                        (unsigned)(i + 1), (unsigned)i);
+        }
+        rend_printf(&b, "@compute @workgroup_size(64)\nfn rcre_k_%d(@builtin(global_invocation_id) gid: vec3<u32>) {\n",
+                    k->root_id);
+        rend_printf(&b, "  let i = gid.x;\n  if (i >= arrayLength(&out)) { return; }\n  out[i] = ");
+        rend_emit_expr(g, k, target, body_id, "i", &b);
+        rend_printf(&b, ";\n}\n");
+        break;
+    default:
+        return RCRE_ERR_INVALID_ARG;
+    }
+    if (b.overflow) return RCRE_ERR_OUT_OF_MEMORY;
+    if (out_len) *out_len = b.len;
+    return RCRE_OK;
+}
+
+#if defined(REND_HAS_POSIX_JIT)
+static uint64_t rend_fnv1a64(const char* s, size_t len) {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 0x100000001B3ULL;
+    }
+    return h;
+}
+#endif
+
+typedef void (*RendKernelFn)(float* restrict out, const float* const* restrict ins, size_t n);
+
+int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                    float* out, const float* const* ins, size_t n) {
+#if !defined(REND_HAS_POSIX_JIT)
+    (void)g; (void)k; (void)out; (void)ins; (void)n;
+    return RCRE_ERR_UNSUPPORTED_OP;
+#else
+    char src[16384];
+    size_t src_len = 0;
+    int rc = rcre_ir_render_kernel(g, k, RCRE_TARGET_C, src, sizeof(src), &src_len);
+    if (rc != RCRE_OK) return rc;
+
+    uint64_t h = rend_fnv1a64(src, src_len);
+    char c_path[128], so_path[128], sym[64], cmd[512];
+    snprintf(c_path, sizeof(c_path), "/tmp/rcre_jit_%016llx.c", (unsigned long long)h);
+    snprintf(so_path, sizeof(so_path), "/tmp/rcre_jit_%016llx.so", (unsigned long long)h);
+    snprintf(sym, sizeof(sym), "rcre_k_%d", k->root_id);
+
+    if (access(so_path, R_OK) != 0) {
+        FILE* fp = fopen(c_path, "wb");
+        if (!fp) return RCRE_ERR_IO;
+        fwrite(src, 1, src_len, fp);
+        fclose(fp);
+        snprintf(cmd, sizeof(cmd),
+                 "cc -O3 -ffp-contract=off -shared -fPIC %s -lm -o %s >/dev/null 2>&1",
+                 c_path, so_path);
+        if (system(cmd) != 0) return RCRE_ERR_UNSUPPORTED_OP;
+    }
+    void* handle = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return RCRE_ERR_UNSUPPORTED_OP;
+    void* raw_sym = dlsym(handle, sym);
+    if (!raw_sym) { dlclose(handle); return RCRE_ERR_UNSUPPORTED_OP; }
+    RendKernelFn fn = nullptr;
+    memcpy(&fn, &raw_sym, sizeof(fn));
+    fn(out, ins, n);
+    dlclose(handle);
+    return RCRE_OK;
+#endif
+}
+
+/* --- Source: device.c --- */
+/**
+ * @file device.c
+ * @brief Unified RCRE_Device execution facade over fused SIMD & C-JIT backends.
+ */
+
+#include <string.h>
+#include <time.h>
+
+extern int exec_cpu_run_schedule(RCRE_Device* dev, RCRE_IRGraph* g,
+                                 const RCRE_Schedule* sched, RCRE_Arena* exec_arena);
+extern int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                           float* out, const float* const* ins, size_t n);
+
+static double dev_now_ms(void) {
+#if defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
+#else
+    return (double)clock() * 1e3 / (double)CLOCKS_PER_SEC;
+#endif
+}
+
+RCRE_NODISCARD int rcre_device_open(RCRE_Device* dev, RCRE_DeviceKind kind,
+                                    RCRE_ThreadPool* pool) {
+    RCRE_CHECK_ARG(dev);
+    memset(dev, 0, sizeof(*dev));
+    dev->kind = kind;
+    dev->pool = pool;
+    switch (kind) {
+    case RCRE_DEV_CPU_SIMD:  dev->name = "CPU-SIMD-Fused"; break;
+    case RCRE_DEV_CPU_C_JIT: dev->name = "CPU-C-JIT";      break;
+    case RCRE_DEV_METAL:     dev->name = "Metal-Renderer"; break;
+    case RCRE_DEV_CUDA:      dev->name = "CUDA-Renderer";  break;
+    case RCRE_DEV_WGSL:      dev->name = "WGSL-Renderer";  break;
+    default:                 return RCRE_ERR_INVALID_ARG;
+    }
+    return RCRE_OK;
+}
+
+void rcre_device_close(RCRE_Device* dev) {
+    if (!dev) return;
+    dev->jit_cache = nullptr;
+    dev->pool = nullptr;
+}
+
+RCRE_NODISCARD const char* rcre_device_name(const RCRE_Device* dev) {
+    return (dev && dev->name) ? dev->name : "none";
+}
+
+static bool dev_can_jit_kernel(const RCRE_IRGraph* g, const RCRE_Kernel* k) {
+    if (k->kind == RCRE_KERN_GEMM_FASTPATH) return false;
+    for (uint8_t i = 0; i < k->num_fused; ++i) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[i]];
+        if (rcre_uop_is_movement(n->op) && !rcre_st_is_contiguous(&n->st)) return false;
+    }
+    if (k->kind == RCRE_KERN_REDUCE) {
+        const RCRE_UOp* rn = &g->nodes[k->root_id];
+        const RCRE_UOp* sn = rcre_ir_node(g, rn->src[0]);
+        if (!sn || k->reduce_axis != (uint8_t)(rcre_st_ndim(&sn->st) - 1)) return false;
+        size_t total = rcre_st_numel(&sn->st);
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
+            if (!inp || !rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != total) {
+                return false;
+            }
+        }
+        return true;
+    }
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
+        if (!inp || !rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != k->out_numel) {
+            return false;
+        }
+    }
+    return true;
+}
+
+RCRE_NODISCARD int rcre_ir_realize(RCRE_Device* dev, RCRE_IRGraph* g,
+                                   const int32_t* roots, size_t n_roots,
+                                   RCRE_Arena* exec_arena, RCRE_RealizeStats* out_stats) {
+    RCRE_CHECK_ARG(g && roots && n_roots > 0 && exec_arena);
+    double t0 = dev_now_ms();
+
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(exec_arena);
+    RCRE_Schedule sched;
+    int rc = rcre_ir_schedule(g, roots, n_roots, exec_arena, &sched);
+    if (rc != RCRE_OK) {
+        rcre_arena_temp_end(tmp);
+        return rc;
+    }
+
+    if (dev && dev->kind == RCRE_DEV_CPU_C_JIT) {
+        float* slot_ptrs[64] = {0};
+        for (size_t s = 0; s < sched.mem.num_slots; ++s) {
+            slot_ptrs[s] = (float*)rcre_arena_alloc(exec_arena, sched.mem.slot_bytes[s], 64);
+            if (!slot_ptrs[s]) return RCRE_ERR_OUT_OF_MEMORY;
+        }
+        bool all_jit_ok = true;
+        for (size_t ki = 0; ki < sched.num_kernels; ++ki) {
+            const RCRE_Kernel* k = &sched.kernels[ki];
+            if (!dev_can_jit_kernel(g, k)) { all_jit_ok = false; break; }
+            const float* in_ptrs[RCRE_IR_MAX_INPUTS] = {0};
+            for (uint8_t i = 0; i < k->num_inputs; ++i) {
+                in_ptrs[i] = rcre_ir_data_f32(g, k->input_ids[i]);
+            }
+            float* out = slot_ptrs[k->slot_id];
+            if (rend_exec_c_jit(g, k, out, in_ptrs, k->out_numel) != RCRE_OK) {
+                all_jit_ok = false;
+                break;
+            }
+            g->nodes[k->root_id].buf_data = out;
+            g->nodes[k->root_id].realized = true;
+        }
+        if (!all_jit_ok) {
+            rc = exec_cpu_run_schedule(dev, g, &sched, exec_arena);
+        }
+    } else {
+        rc = exec_cpu_run_schedule(dev, g, &sched, exec_arena);
+    }
+
+    if (out_stats) {
+        out_stats->num_kernels = sched.num_kernels;
+        out_stats->fused_ops = sched.fused_ops;
+        out_stats->peak_arena_bytes = sched.mem.peak_bytes;
+        out_stats->eager_equiv_bytes = sched.mem.eager_bytes;
+        out_stats->elapsed_ms = dev_now_ms() - t0;
+    }
+    return rc;
+}
 
 /* --- Source: slice.c --- */
 /**
@@ -12598,610 +16587,6 @@ RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b) {
     return rcre_str_join(arena, parts, 2, RCRE_STR("/"));
 }
 
-/* --- Source: tensor.c --- */
-/**
- * @file tensor.c
- * @brief Strided N-Dimensional Tensor Engine & ShapeTracker
- * 
- * Satisfies TNS-REQ-01 through TNS-REQ-05.
- */
-
-#include <string.h>
-
-RCRE_ENFORCE_NO_HEAP_ALLOC()
-
-RCRE_NODISCARD size_t rcre_dtype_size(RCRE_DType dtype) {
-    return RCRE_DTYPE_SIZE(dtype);
-}
-
-RCRE_NODISCARD size_t rcre_tensor_numel(const RCRE_Tensor* t) {
-    if (!t || t->ndim == 0) return 0;
-    size_t count = 1;
-    for (uint8_t i = 0; i < t->ndim; ++i) {
-        count *= t->shape[i];
-    }
-    return count;
-}
-
-RCRE_NODISCARD size_t rcre_tensor_nbytes(const RCRE_Tensor* t) {
-    return rcre_tensor_numel(t) * RCRE_DTYPE_SIZE(t->dtype);
-}
-
-RCRE_NODISCARD bool rcre_tensor_is_contiguous(const RCRE_Tensor* t) {
-    if (!t || t->ndim == 0) return false;
-    
-    ptrdiff_t expected_stride = 1;
-    for (int i = (int)t->ndim - 1; i >= 0; --i) {
-        if (t->shape[i] == 0) return true;
-        if (t->shape[i] > 1) {
-            if (t->strides[i] != expected_stride) {
-                return false;
-            }
-            expected_stride *= (ptrdiff_t)t->shape[i];
-        }
-    }
-    return true;
-}
-
-static void compute_contiguous_strides(const size_t* shape, uint8_t ndim, ptrdiff_t* strides) {
-    if (ndim == 0) return;
-    strides[ndim - 1] = 1;
-    for (int i = (int)ndim - 2; i >= 0; --i) {
-        strides[i] = strides[i + 1] * (ptrdiff_t)shape[i + 1];
-    }
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_create(const size_t* shape, uint8_t ndim, 
-                                             RCRE_DType dtype, RCRE_Layout layout, 
-                                             RCRE_Arena* arena) {
-    RCRE_Tensor t = {0};
-    if (ndim == 0 || ndim > RCRE_MAX_DIMS || !arena) {
-        return t;
-    }
-
-    t.ndim = ndim;
-    t.dtype = dtype;
-    t.layout = layout;
-    memcpy(t.shape, shape, ndim * sizeof(size_t));
-    compute_contiguous_strides(shape, ndim, t.strides);
-    t.numel = rcre_tensor_numel(&t);
-    t.is_view = false; /* owns its arena allocation */
-
-    size_t total_bytes = rcre_tensor_nbytes(&t);
-    t.data = rcre_arena_alloc(arena, total_bytes, 64);
-    if (!t.data) {
-        memset(&t, 0, sizeof(RCRE_Tensor));
-        return t;
-    }
-
-    return t;
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_from_buffer(void* data, const size_t* shape, 
-                                                 uint8_t ndim, RCRE_DType dtype, 
-                                                 RCRE_Layout layout) {
-    RCRE_Tensor t = {0};
-    if (!data || ndim == 0 || ndim > RCRE_MAX_DIMS) {
-        return t;
-    }
-
-    t.data = data;
-    t.ndim = ndim;
-    t.dtype = dtype;
-    t.layout = layout;
-    memcpy(t.shape, shape, ndim * sizeof(size_t));
-    compute_contiguous_strides(shape, ndim, t.strides);
-    t.numel = rcre_tensor_numel(&t);
-    t.is_view = true;  /* borrows caller-owned memory */
-
-    return t;
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_slice(const RCRE_Tensor* src, 
-                                            const size_t* starts, 
-                                            const size_t* ends) {
-    RCRE_Tensor dst = {0};
-    if (!src || !src->data || !starts || !ends) {
-        return dst;
-    }
-
-    dst = *src;
-    size_t offset_elements = 0;
-    size_t elem_size = RCRE_DTYPE_SIZE(src->dtype);
-
-    for (uint8_t i = 0; i < src->ndim; ++i) {
-        if (starts[i] > ends[i] || ends[i] > src->shape[i]) {
-            memset(&dst, 0, sizeof(RCRE_Tensor));
-            return dst; /* Invalid slice bounds */
-        }
-        dst.shape[i] = ends[i] - starts[i];
-        offset_elements += starts[i] * (size_t)src->strides[i];
-    }
-
-    dst.data = (uint8_t*)src->data + (offset_elements * elem_size);
-    dst.numel = rcre_tensor_numel(&dst);
-    dst.grad = nullptr; /* parent grad buffer is indexed in parent coordinates */
-    dst.is_view = true;
-    return dst;
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_reshape(const RCRE_Tensor* src, 
-                                              const size_t* new_shape, 
-                                              uint8_t new_ndim) {
-    RCRE_Tensor dst = {0};
-    if (!src || !src->data || !new_shape || new_ndim == 0 || new_ndim > RCRE_MAX_DIMS) {
-        return dst;
-    }
-
-    /* Reshape requires memory to be contiguous */
-    if (!rcre_tensor_is_contiguous(src)) {
-        return dst;
-    }
-
-    /* Verify element counts match */
-    size_t new_numel = 1;
-    for (uint8_t i = 0; i < new_ndim; ++i) {
-        new_numel *= new_shape[i];
-    }
-
-    if (new_numel != rcre_tensor_numel(src)) {
-        return dst; /* Incompatible volume */
-    }
-
-    dst = *src;
-    dst.ndim = new_ndim;
-    memcpy(dst.shape, new_shape, new_ndim * sizeof(size_t));
-    compute_contiguous_strides(new_shape, new_ndim, dst.strides);
-    dst.grad = nullptr; /* layout changed: parent grad is not addressable */
-    dst.is_view = true;
-
-    return dst;
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_permute(const RCRE_Tensor* src, 
-                                              const uint8_t* order) {
-    RCRE_Tensor dst = {0};
-    if (!src || !src->data || !order) {
-        return dst;
-    }
-
-    /* Verify order is a valid permutation */
-    bool seen[RCRE_MAX_DIMS] = {false};
-    for (uint8_t i = 0; i < src->ndim; ++i) {
-        if (order[i] >= src->ndim || seen[order[i]]) {
-            return dst;
-        }
-        seen[order[i]] = true;
-    }
-
-    dst = *src;
-    for (uint8_t i = 0; i < src->ndim; ++i) {
-        dst.shape[i] = src->shape[order[i]];
-        dst.strides[i] = src->strides[order[i]];
-    }
-    dst.grad = nullptr; /* strides changed: parent grad is not addressable */
-    dst.is_view = true;
-
-    return dst;
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_transpose(const RCRE_Tensor* src, 
-                                                uint8_t dim0, uint8_t dim1) {
-    RCRE_Tensor dst = {0};
-    if (!src || !src->data || dim0 >= src->ndim || dim1 >= src->ndim) {
-        return dst;
-    }
-
-    dst = *src;
-    size_t temp_shape = dst.shape[dim0];
-    dst.shape[dim0] = dst.shape[dim1];
-    dst.shape[dim1] = temp_shape;
-
-    ptrdiff_t temp_stride = dst.strides[dim0];
-    dst.strides[dim0] = dst.strides[dim1];
-    dst.strides[dim1] = temp_stride;
-    dst.grad = nullptr; /* strides changed: parent grad is not addressable */
-    dst.is_view = true;
-
-    return dst;
-}
-
-/* ========================================================================= */
-/* Right-Aligned Multidimensional Broadcasting (up to RCRE_MAX_DIMS = 8)    */
-/* ========================================================================= */
-
-RCRE_NODISCARD int rcre_tensor_broadcast_shape(
-    const size_t* shape_a, uint8_t ndim_a,
-    const size_t* shape_b, uint8_t ndim_b,
-    size_t out_shape[RCRE_MAX_DIMS], uint8_t* out_ndim
-) {
-    if (!shape_a || !shape_b || !out_shape || !out_ndim ||
-        ndim_a == 0 || ndim_b == 0 || ndim_a > RCRE_MAX_DIMS || ndim_b > RCRE_MAX_DIMS) {
-        return RCRE_ERR_INVALID_ARG;
-    }
-
-    uint8_t nd = (ndim_a > ndim_b) ? ndim_a : ndim_b;
-    memset(out_shape, 0, sizeof(size_t) * RCRE_MAX_DIMS);
-
-    for (uint8_t k = 0; k < nd; ++k) {
-        int ia = (int)ndim_a - 1 - (int)k;
-        int ib = (int)ndim_b - 1 - (int)k;
-        size_t da = (ia >= 0) ? shape_a[ia] : 1;
-        size_t db = (ib >= 0) ? shape_b[ib] : 1;
-        if (da != db && da != 1 && db != 1) {
-            return RCRE_ERR_SHAPE_MISMATCH;
-        }
-        out_shape[nd - 1 - k] = (da > db) ? da : db;
-    }
-    *out_ndim = nd;
-    return RCRE_OK;
-}
-
-RCRE_NODISCARD RCRE_Tensor rcre_tensor_broadcast_to(
-    const RCRE_Tensor* src,
-    const size_t* target_shape,
-    uint8_t target_ndim
-) {
-    RCRE_Tensor dst = {0};
-    if (!src || !src->data || !target_shape ||
-        src->ndim == 0 || src->ndim > RCRE_MAX_DIMS ||
-        target_ndim < src->ndim || target_ndim > RCRE_MAX_DIMS) {
-        return dst;
-    }
-
-    dst.data    = src->data;
-    dst.dtype   = src->dtype;
-    dst.layout  = src->layout;
-    dst.ndim    = target_ndim;
-    dst.is_view = true;
-    dst.grad    = nullptr;
-
-    uint8_t pad = target_ndim - src->ndim;
-    size_t numel = 1;
-    for (uint8_t i = 0; i < target_ndim; ++i) {
-        size_t td = target_shape[i];
-        if (td == 0) {
-            memset(&dst, 0, sizeof(RCRE_Tensor));
-            return dst;
-        }
-        dst.shape[i] = td;
-        numel *= td;
-        if (i < pad) {
-            dst.strides[i] = 0;
-        } else {
-            size_t sd = src->shape[i - pad];
-            if (sd == td) {
-                dst.strides[i] = src->strides[i - pad];
-            } else if (sd == 1) {
-                dst.strides[i] = 0;
-            } else {
-                memset(&dst, 0, sizeof(RCRE_Tensor));
-                return dst;
-            }
-        }
-    }
-    dst.numel = numel;
-    return dst;
-}
-
-static int rcre_tensor_binary_broadcast(
-    const RCRE_Tensor* a, const RCRE_Tensor* b,
-    RCRE_Arena* arena, RCRE_Tensor* dst, bool is_mul
-) {
-    RCRE_CHECK_ARG(a && b && a->data && b->data && arena && dst &&
-                   a->dtype == RCRE_DTYPE_F32 && b->dtype == RCRE_DTYPE_F32);
-
-    size_t out_shape[RCRE_MAX_DIMS] = {0};
-    uint8_t out_ndim = 0;
-    RCRE_TRY(rcre_tensor_broadcast_shape(a->shape, a->ndim, b->shape, b->ndim, out_shape, &out_ndim));
-
-    RCRE_Tensor va = rcre_tensor_broadcast_to(a, out_shape, out_ndim);
-    RCRE_Tensor vb = rcre_tensor_broadcast_to(b, out_shape, out_ndim);
-    if (RCRE_UNLIKELY(!va.data || !vb.data)) return RCRE_ERR_SHAPE_MISMATCH;
-
-    *dst = rcre_tensor_create(out_shape, out_ndim, RCRE_DTYPE_F32, a->layout, arena);
-    RCRE_CHECK_OOM(dst->data);
-
-    const float* pa = (const float*)va.data;
-    const float* pb = (const float*)vb.data;
-    float* pc = (float*)dst->data;
-    size_t n = dst->numel;
-
-    size_t coords[RCRE_MAX_DIMS] = {0};
-    ptrdiff_t off_a = 0;
-    ptrdiff_t off_b = 0;
-
-    for (size_t idx = 0; idx < n; ++idx) {
-        pc[idx] = is_mul ? (pa[off_a] * pb[off_b]) : (pa[off_a] + pb[off_b]);
-        for (int d = (int)out_ndim - 1; d >= 0; --d) {
-            coords[d]++;
-            if (coords[d] < out_shape[d]) {
-                off_a += va.strides[d];
-                off_b += vb.strides[d];
-                break;
-            }
-            off_a -= (ptrdiff_t)(coords[d] - 1) * va.strides[d];
-            off_b -= (ptrdiff_t)(coords[d] - 1) * vb.strides[d];
-            coords[d] = 0;
-        }
-    }
-    return RCRE_OK;
-}
-
-RCRE_NODISCARD int rcre_tensor_add_broadcast(
-    const RCRE_Tensor* a, const RCRE_Tensor* b,
-    RCRE_Arena* arena, RCRE_Tensor* dst
-) {
-    return rcre_tensor_binary_broadcast(a, b, arena, dst, false);
-}
-
-RCRE_NODISCARD int rcre_tensor_mul_broadcast(
-    const RCRE_Tensor* a, const RCRE_Tensor* b,
-    RCRE_Arena* arena, RCRE_Tensor* dst
-) {
-    return rcre_tensor_binary_broadcast(a, b, arena, dst, true);
-}
-
-/* --- Source: linalg.c --- */
-/**
- * @file linalg.c
- * @brief Public dispatched linalg entry points (H0, 2.1.0)
- *
- * Thin wrappers over the rcre_hal dispatch table: the algorithm layer
- * calls rcre_linalg_*_f64/f32 and gets whatever ISA the host probed
- * (scalar / NEON / AVX2 / AVX-512). No algorithm in the library (or in
- * user scientific code) needs to know or branch on the ISA — a cell
- * missing at the vector level falls back to the scalar default, so the
- * API surface is complete on every platform.
- *
- * Determinism: single-threaded, fixed accumulation order — bitwise
- * reproducible run-to-run (docs/hpc.md).
- */
-
-
-RCRE_ENFORCE_NO_HEAP_ALLOC()
-
-#define RCRE_DEFINE_LINALG_GEMM(SUFFIX, TYPE) \
-    void rcre_linalg_gemm_##SUFFIX(size_t M, size_t N, size_t K, TYPE alpha, \
-                                   const TYPE* A, size_t lda, const TYPE* B, size_t ldb, \
-                                   TYPE beta, TYPE* C, size_t ldc) { \
-        rcre_hal.gemm_##SUFFIX(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); \
-    }
-
-#define RCRE_DEFINE_LINALG_GEMV(SUFFIX, TYPE) \
-    void rcre_linalg_gemv_##SUFFIX(size_t M, size_t N, TYPE alpha, \
-                                   const TYPE* A, size_t lda, const TYPE* x, \
-                                   TYPE beta, TYPE* y) { \
-        rcre_hal.gemv_##SUFFIX(M, N, alpha, A, lda, x, beta, y); \
-    }
-
-#define RCRE_DEFINE_LINALG_AXPY(SUFFIX, TYPE) \
-    void rcre_linalg_axpy_##SUFFIX(size_t n, TYPE alpha, const TYPE* x, TYPE* y) { \
-        rcre_hal.axpy_##SUFFIX(n, alpha, x, y); \
-    }
-
-#define RCRE_DEFINE_LINALG_SCALE(SUFFIX, TYPE) \
-    void rcre_linalg_scale_##SUFFIX(size_t n, TYPE alpha, TYPE* x) { \
-        rcre_hal.scale_##SUFFIX(n, alpha, x); \
-    }
-
-#define RCRE_DEFINE_LINALG_DOT(SUFFIX, TYPE) \
-    TYPE rcre_linalg_dot_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
-        return rcre_hal.dot_##SUFFIX(x, y, n); \
-    }
-
-#define RCRE_DEFINE_LINALG_SUM(SUFFIX, TYPE) \
-    TYPE rcre_linalg_sum_##SUFFIX(const TYPE* x, size_t n) { \
-        return rcre_hal.sum_##SUFFIX(x, n); \
-    }
-
-RCRE_DEFINE_LINALG_GEMM(f32, float)
-RCRE_DEFINE_LINALG_GEMM(f64, double)
-RCRE_DEFINE_LINALG_GEMV(f32, float)
-RCRE_DEFINE_LINALG_GEMV(f64, double)
-RCRE_DEFINE_LINALG_AXPY(f32, float)
-RCRE_DEFINE_LINALG_AXPY(f64, double)
-RCRE_DEFINE_LINALG_SCALE(f32, float)
-RCRE_DEFINE_LINALG_SCALE(f64, double)
-RCRE_DEFINE_LINALG_DOT(f32, float)
-RCRE_DEFINE_LINALG_DOT(f64, double)
-RCRE_DEFINE_LINALG_SUM(f32, float)
-RCRE_DEFINE_LINALG_SUM(f64, double)
-
-/* ========================================================================= */
-/* H2 (2.2.0) — Blocked GEMM + triangular solves                             */
-/* ========================================================================= */
-
-/*
- * One-sided (A-panel) blocked GEMM.
- *
- * Loop order (i, kk, j): for each A row-block and K-slab, sweep the
- * whole N range so that A(i0:i0+BM, kk0:kk0+BK) — BM*BK doubles — is
- * the resident micropanel while B/C tiles stream through. For BM =
- * BN = BK = 64 that panel is 32 KB: L1-resident on every modern core,
- * which is the entire point of BLIS's micro-kernel structure. The
- * micro-panel calls dispatch through rcre_hal.gemm_f64, so the vector
- * ISA still does the inner work.
- *
- * Determinism: fixed loop order — reproducible. The K accumulation
- * order differs from the unblocked path, so ulps may differ (float
- * determinism class, docs/hpc.md §2.2).
- */
-void rcre_linalg_gemm_blocked_f64(size_t M, size_t N, size_t K, double alpha,
-                                  const double* A, size_t lda, const double* B, size_t ldb,
-                                  double beta, double* C, size_t ldc) {
-    if (M == 0 || N == 0) return;
-    rcre_hal.gemm_f64(M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
-}
-
-void rcre_linalg_gemm_f32_ex(bool transA, bool transB,
-                             size_t M, size_t N, size_t K, float alpha,
-                             const float* A, size_t lda, const float* B, size_t ldb,
-                             float beta, float* C, size_t ldc, RCRE_Arena* scratch) {
-    rcre_hal.gemm_f32_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
-}
-
-void rcre_linalg_gemm_f64_ex(bool transA, bool transB,
-                             size_t M, size_t N, size_t K, double alpha,
-                             const double* A, size_t lda, const double* B, size_t ldb,
-                             double beta, double* C, size_t ldc, RCRE_Arena* scratch) {
-    rcre_hal.gemm_f64_ex(transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc, scratch);
-}
-
-/*
- * Triangular solve (H2). Row-major conventions:
- *   A row-major n x n, A(m, k) = A[m*lda + k].
- *   X row-major n x nrhs, X(m, r) = X[m*ldx + r].
- * Solves A*X = alpha*X (or A^T*X = alpha*X when trans).
- *
- * uplo: 0 = lower, 1 = upper. diag: 0 = unit, 1 = general.
- *
- * Lower, non-trans, general diag — forward substitution:
- *   for m: x[m] = alpha*(x[m] - sum_{k<m} A[m,k] x[k]) / A[m,m]
- * Upper, non-trans — backward substitution:
- *   for m from n-1: x[m] = alpha*(x[m] - sum_{k>m} A[m,k] x[k]) / A[m,m]
- * Transposed variants solve with A^T (swap the loop range; the sum
- * runs over the same stored triangle: (A^T x)[m] = sum_k A[k,m] x[k]).
- *
- * The inner products are plain sequential F64 (deterministic, fixed
- * order). No pivoting: a triangular matrix's only singularity is a
- * zero diagonal, which is detected and reported (-1).
- */
-int rcre_linalg_trsm_f64(int uplo, int trans, int diag, double alpha,
-                         const double* A, size_t lda,
-                         double* X, size_t ldx, size_t n, size_t nrhs) {
-    /* ROW-MAJOR X (RCRE convention): column r is X[m*ldx + r], m = 0..n-1.
-     * (BLAS trsm is column-major; the ldx here is the row stride.) */
-    for (size_t r = 0; r < nrhs; ++r) {
-        const int lower = (uplo == 0);
-        const int forward = lower != trans; /* lower or upper-trans => forward */
-        if (forward) {
-            for (size_t m = 0; m < n; ++m) {
-                /* x[m] = (alpha*X0[m] - sum_{k<m} A[m,k] x[k]) / A[m,m]
-                 * — alpha scales the RHS ONLY, never the substitution */
-                double s = 0.0;
-                const double* a_row = A + m * lda;
-                if (lower) {
-                    for (size_t k = 0; k < m; ++k) s -= a_row[k] * X[k * ldx + r];
-                } else {
-                    /* upper triangle, solving with A^T: (A^T x)[m] uses
-                     * A[k,m] for k < m — the stored column m, rows < m */
-                    for (size_t k = 0; k < m; ++k) s -= A[k * lda + m] * X[k * ldx + r];
-                }
-                const double d = diag ? (lower ? a_row[m] : A[m * lda + m]) : 1.0;
-                if (d == 0.0) return -1;
-                X[m * ldx + r] = (alpha * X[m * ldx + r] + s) / d;
-            }
-        } else {
-            for (size_t mi = 0; mi < n; ++mi) {
-                const size_t m = n - 1 - mi;
-                /* x[m] = (alpha*X0[m] - sum_{k>m} A[m,k] x[k]) / A[m,m] */
-                double s = 0.0;
-                if (!lower) {
-                    const double* a_row = A + m * lda;
-                    for (size_t k = m + 1; k < n; ++k) s -= a_row[k] * X[k * ldx + r];
-                } else {
-                    /* lower triangle, solving with A^T: (A^T x)[m] uses
-                     * A[k,m] for k > m — stored column m, rows > m */
-                    for (size_t k = m + 1; k < n; ++k) s -= A[k * lda + m] * X[k * ldx + r];
-                }
-                const double d = diag ? (lower ? A[m * lda + m]
-                                               : (A + m * lda)[m]) : 1.0;
-                if (d == 0.0) return -1;
-                X[m * ldx + r] = (alpha * X[m * ldx + r] + s) / d;
-            }
-        }
-    }
-    return 0;
-}
-
-int rcre_linalg_trsv_f64(int uplo, int trans, int diag, double alpha,
-                         const double* A, size_t lda, double* x, size_t n) {
-    return rcre_linalg_trsm_f64(uplo, trans, diag, alpha, A, lda, x, 1, n, 1);
-}
-
-/* --- Source: reduce.c --- */
-/**
- * @file reduce.c
- * @brief High-accuracy deterministic reductions (H0, 2.1.0)
- *
- * Kahan-Neumaier compensated summation — the library's reference
- * reduction class. Unlike the dispatched (vectorized) reductions in
- * linalg.c, these are:
- *   - not vectorized (accuracy > speed; they are the yardstick, and the
- *     hot-path FMA versions live in the HAL);
- *   - the error-floor reference for tests: the vectorized reductions are
- *     gated within a few ULP of these;
- *   - the model for the threadpool slab-combine policy (docs/hpc.md):
- *     each slab reduces Neumaier-style, partials combine in fixed slab
- *     order — deterministic, and accurate to ~2*eps regardless of n.
- *
- * Error model (Higham, Accuracy and Stability of Numerical Algorithms):
- *   naive sequential:  |err| <= (n-1)*eps*|sum of |x||   (grows with n)
- *   Neumaier:          |err| <= (2*eps + O(eps^2)) * |sum|  (independent of n)
- *   pairwise:          |err| <= log2(n)*eps*|sum|
- */
-
-
-RCRE_ENFORCE_NO_HEAP_ALLOC()
-
-/* Precision-templated Kahan-Neumaier compensated reductions (zero duplication) */
-#define RCRE_DEFINE_SUM_NEUMAIER(SUFFIX, TYPE) \
-    TYPE rcre_sum_neumaier_##SUFFIX(const TYPE* x, size_t n) { \
-        TYPE sum = (TYPE)0, c = (TYPE)0; \
-        for (size_t i = 0; i < n; ++i) { \
-            const TYPE t = sum + x[i]; \
-            if (sum >= x[i]) \
-                c += ((sum - t) + x[i]); \
-            else \
-                c += ((x[i] - t) + sum); \
-            sum = t; \
-        } \
-        return sum + c; \
-    }
-
-#define RCRE_DEFINE_DOT_NEUMAIER(SUFFIX, TYPE) \
-    TYPE rcre_dot_neumaier_##SUFFIX(const TYPE* x, const TYPE* y, size_t n) { \
-        TYPE sum = (TYPE)0, c = (TYPE)0; \
-        for (size_t i = 0; i < n; ++i) { \
-            const TYPE p = x[i] * y[i]; \
-            const TYPE t = sum + p; \
-            if (sum >= p) \
-                c += ((sum - t) + p); \
-            else \
-                c += ((p - t) + sum); \
-            sum = t; \
-        } \
-        return sum + c; \
-    }
-
-/* Neumaier's fix over Kahan: track the lost low part of BOTH the running sum
- * and the incoming term, so it works when |x[i]| >> |sum| (plain Kahan
- * silently loses the term entirely then). */
-RCRE_DEFINE_SUM_NEUMAIER(f64, double)
-RCRE_DEFINE_SUM_NEUMAIER(f32, float)
-RCRE_DEFINE_DOT_NEUMAIER(f64, double)
-RCRE_DEFINE_DOT_NEUMAIER(f32, float)
-
-/* Recursive two-way split: depth ~log2(n), each FP add combines two
- * equal-magnitude partials. This is both the "best realistic" reference
- * for test gates and the deterministic slab-combine model: split the
- * array into slabs, sum each Neumaier-style, then combine partials in
- * fixed slab order with the same pairwise recursion. */
-/* Halving recursion (textbook pairwise): each FP add combines two
- * equal-magnitude partials, so the error stays ~log2(n) ulps for
- * well-scaled data (measured: bit-exact on 10^6 * (1e-6) where naive
- * and block-sequential both drift). On the adversarial 1e20 + 2^20*1
- * layout it lands at exactly -1 ulp (16384 = ulp(1e20)) — still ~64x
- * better than naive. Deterministic (fixed split order). */
-double rcre_sum_pairwise_f64(const double* x, size_t n) {
-    if (n == 0) return 0.0;
-    if (n == 1) return x[0];
-    size_t half = n / 2;
-    return rcre_sum_pairwise_f64(x, half)
-         + rcre_sum_pairwise_f64(x + half, n - half);
-}
-
 /* --- Source: sf.c --- */
 /**
  * @file sf.c
@@ -13978,388 +17363,6 @@ RCRE_NODISCARD int rcre_tensor_adapt(const RCRE_Tensor* src,
     }
 
     return RCRE_OK;
-}
-
-/* --- Source: threadpool.c --- */
-/**
- * @file threadpool.c
- * @brief Lock-Free Atomic Task Scheduler & Multicore Threadpool
- * 
- * Satisfies THR-REQ-01, THR-REQ-02, and THR-REQ-03.
- * Uses atomic fetch-and-add task distribution and pthread/C23 thread workers.
- *
- * ARCHITECTURAL DESIGN NOTE (Unix Philosophy — Keep Primitives Single-Threaded):
- * Core RCRE computational kernels (CV filters, FFT, CNN layers, ML models) are
- * intentionally designed to be purely deterministic, re-entrant, and single-threaded.
- * This guarantees 100% portability to bare-metal embedded microcontrollers and WASM
- * runtimes where OS threads are absent or require SharedArrayBuffer.
- * This threadpool engine is an opt-in pipeline concurrency tool for orchestrating
- * outer loops, multi-camera capture streams, or high-level spatial tile decomposition.
- */
-
-#include <stddef.h>
-#include <stdlib.h>
-#include <stdatomic.h>
-#include <unistd.h>
-#include <pthread.h>
-
-#if defined(__APPLE__)
-#include <pthread/qos.h>
-#elif defined(__linux__)
-#include <sched.h>
-#endif
-
-typedef struct RCRE_WorkBatch {
-    _Alignas(64) rcre_task_fn         task_fn;
-    rcre_task_indexed_fn              task_indexed_fn;
-    void*                             arg;
-    size_t                            total_tasks;
-    _Alignas(64) atomic_size_t        next_task;
-    _Alignas(64) atomic_size_t        completed_tasks;
-    char                              _pad_end[64 - sizeof(atomic_size_t)];
-} RCRE_WorkBatch;
-
-typedef struct RCRE_WorkerSlotArg {
-    RCRE_ThreadPool* pool;
-    size_t           worker_id;
-} RCRE_WorkerSlotArg;
-
-struct RCRE_ThreadPool {
-    pthread_t*          threads;
-    RCRE_WorkerSlotArg* worker_args;
-    size_t              num_threads;
-    RCRE_QoSClass       qos;
-    pthread_mutex_t     lock;
-    pthread_cond_t      work_cond;
-    pthread_cond_t      done_cond;
-    RCRE_WorkBatch      batch;
-    size_t              active_workers;
-    bool                has_batch;
-    bool                stop;
-};
-
-_Static_assert(offsetof(RCRE_WorkBatch, next_task) >= 64,
-               "RCRE_WorkBatch.next_task must sit on its own cache line");
-_Static_assert(offsetof(RCRE_WorkBatch, completed_tasks) - offsetof(RCRE_WorkBatch, next_task) >= 64,
-               "RCRE_WorkBatch.completed_tasks must not share a cache line with next_task");
-_Static_assert(_Alignof(struct RCRE_ThreadPool) >= 64,
-               "RCRE_ThreadPool must be at least 64-byte aligned");
-
-/* Per-thread nesting depth guard: degrades nested parallel_for calls to serial. */
-static _Thread_local unsigned int s_rcre_tp_nest_depth = 0;
-
-static void tp_apply_worker_qos(RCRE_QoSClass qos) {
-#if defined(__APPLE__)
-    switch (qos) {
-        case RCRE_QOS_PERF:
-            (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-            break;
-        case RCRE_QOS_EFFICIENCY:
-            (void)pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-            break;
-        case RCRE_QOS_BACKGROUND:
-            (void)pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
-            break;
-        case RCRE_QOS_DEFAULT:
-        default:
-            break;
-    }
-#elif defined(__linux__)
-    struct sched_param sp = { .sched_priority = 0 };
-    if (qos == RCRE_QOS_BACKGROUND) {
-  #if defined(SCHED_IDLE)
-        (void)pthread_setschedparam(pthread_self(), SCHED_IDLE, &sp);
-  #endif
-    } else if (qos == RCRE_QOS_EFFICIENCY) {
-  #if defined(SCHED_BATCH)
-        (void)pthread_setschedparam(pthread_self(), SCHED_BATCH, &sp);
-  #endif
-    }
-#else
-    (void)qos;
-#endif
-}
-
-static void* worker_routine(void* arg) {
-    RCRE_WorkerSlotArg* slot = (RCRE_WorkerSlotArg*)arg;
-    RCRE_ThreadPool* pool = slot->pool;
-    size_t worker_id = slot->worker_id;
-    tp_apply_worker_qos(pool->qos);
-
-    while (true) {
-        pthread_mutex_lock(&pool->lock);
-        while (!pool->stop && (!pool->has_batch ||
-               atomic_load_explicit(&pool->batch.next_task, memory_order_relaxed) >= pool->batch.total_tasks)) {
-            pthread_cond_wait(&pool->work_cond, &pool->lock);
-        }
-
-        if (pool->stop) {
-            pthread_mutex_unlock(&pool->lock);
-            break;
-        }
-
-        pool->active_workers++;
-        size_t total = pool->batch.total_tasks;
-        rcre_task_fn fn = pool->batch.task_fn;
-        rcre_task_indexed_fn fn_idx = pool->batch.task_indexed_fn;
-        void* fn_arg = pool->batch.arg;
-        pthread_mutex_unlock(&pool->lock);
-
-        /* Work-stealing atomic loop with aggregated per-drain completion */
-        size_t local_done = 0;
-        s_rcre_tp_nest_depth++;
-        while (true) {
-            size_t task_id = atomic_fetch_add_explicit(&pool->batch.next_task, 1, memory_order_relaxed);
-            if (task_id >= total) {
-                break;
-            }
-
-            if (fn_idx) {
-                fn_idx(fn_arg, task_id, worker_id);
-            } else if (fn) {
-                fn(fn_arg, task_id);
-            }
-            local_done++;
-        }
-        s_rcre_tp_nest_depth--;
-
-        if (local_done > 0) {
-            atomic_fetch_add_explicit(&pool->batch.completed_tasks, local_done, memory_order_release);
-        }
-
-        pthread_mutex_lock(&pool->lock);
-        pool->active_workers--;
-        if (pool->active_workers == 0 &&
-            atomic_load_explicit(&pool->batch.completed_tasks, memory_order_acquire) >= pool->batch.total_tasks) {
-            pthread_cond_broadcast(&pool->done_cond);
-        }
-        pthread_mutex_unlock(&pool->lock);
-    }
-    return NULL;
-}
-
-RCRE_NODISCARD RCRE_ThreadPool* rcre_threadpool_create_ex(size_t num_threads, RCRE_QoSClass qos) {
-    if (num_threads == 0) {
-        RCRE_CpuTopology topo = rcre_cpu_get_topology();
-        if (qos == RCRE_QOS_PERF && topo.perf_cores > 0) {
-            num_threads = (topo.perf_cores < topo.effective_quota_cores)
-                          ? topo.perf_cores : topo.effective_quota_cores;
-        } else if (qos == RCRE_QOS_EFFICIENCY && topo.eff_cores > 0) {
-            num_threads = (topo.eff_cores < topo.effective_quota_cores)
-                          ? topo.eff_cores : topo.effective_quota_cores;
-        } else {
-            num_threads = (topo.effective_quota_cores > 0) ? topo.effective_quota_cores : 4;
-        }
-    }
-
-    RCRE_ThreadPool* pool = NULL;
-#if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
-    if (posix_memalign((void**)&pool, 64, sizeof(RCRE_ThreadPool)) != 0) {
-        return NULL;
-    }
-#else
-    size_t aligned_sz = (sizeof(RCRE_ThreadPool) + 63U) & ~((size_t)63U);
-    pool = (RCRE_ThreadPool*)aligned_alloc(64, aligned_sz);
-    if (!pool) return NULL;
-#endif
-
-    pool->num_threads = num_threads;
-    pool->qos = qos;
-    pool->batch.task_fn = nullptr;
-    pool->batch.task_indexed_fn = nullptr;
-    pool->batch.arg = nullptr;
-    pool->batch.total_tasks = 0;
-    atomic_init(&pool->batch.next_task, 0);
-    atomic_init(&pool->batch.completed_tasks, 0);
-    pool->active_workers = 0;
-    pool->has_batch = false;
-    pool->stop = false;
-
-    pthread_mutex_init(&pool->lock, NULL);
-    pthread_cond_init(&pool->work_cond, NULL);
-    pthread_cond_init(&pool->done_cond, NULL);
-
-    pool->threads = (pthread_t*)malloc(sizeof(pthread_t) * num_threads);
-    pool->worker_args = (RCRE_WorkerSlotArg*)malloc(sizeof(RCRE_WorkerSlotArg) * num_threads);
-    if (!pool->threads || !pool->worker_args) {
-        free(pool->threads);
-        free(pool->worker_args);
-        pthread_mutex_destroy(&pool->lock);
-        pthread_cond_destroy(&pool->work_cond);
-        pthread_cond_destroy(&pool->done_cond);
-        free(pool);
-        return NULL;
-    }
-
-    for (size_t i = 0; i < num_threads; ++i) {
-        pool->worker_args[i].pool = pool;
-        pool->worker_args[i].worker_id = i;
-        if (pthread_create(&pool->threads[i], NULL, worker_routine, &pool->worker_args[i]) != 0) {
-            pool->num_threads = i;
-            rcre_threadpool_destroy(pool);
-            return NULL;
-        }
-    }
-
-    return pool;
-}
-
-RCRE_NODISCARD RCRE_ThreadPool* rcre_threadpool_create(size_t num_threads) {
-    return rcre_threadpool_create_ex(num_threads, RCRE_QOS_DEFAULT);
-}
-
-RCRE_NODISCARD size_t rcre_threadpool_worker_count(const RCRE_ThreadPool* pool) {
-    if (!pool || pool->num_threads <= 1) {
-        return 1U;
-    }
-    return pool->num_threads + 1U;
-}
-
-static void rcre_tp__dispatch_batch(
-    RCRE_ThreadPool* pool,
-    size_t count,
-    rcre_task_fn task,
-    rcre_task_indexed_fn task_indexed,
-    void* arg
-) {
-    if (count == 0 || (!task && !task_indexed)) return;
-
-    if (!pool || pool->num_threads <= 1 || s_rcre_tp_nest_depth > 0) {
-        for (size_t i = 0; i < count; ++i) {
-            if (task_indexed) {
-                task_indexed(arg, i, 0);
-            } else {
-                task(arg, i);
-            }
-        }
-        return;
-    }
-
-    pthread_mutex_lock(&pool->lock);
-    while (pool->has_batch) {
-        pthread_cond_wait(&pool->done_cond, &pool->lock);
-    }
-    pool->batch.task_fn = task;
-    pool->batch.task_indexed_fn = task_indexed;
-    pool->batch.arg = arg;
-    pool->batch.total_tasks = count;
-    atomic_store_explicit(&pool->batch.next_task, 0, memory_order_relaxed);
-    atomic_store_explicit(&pool->batch.completed_tasks, 0, memory_order_relaxed);
-    pool->has_batch = true;
-    pthread_cond_broadcast(&pool->work_cond);
-
-    /* Main thread participates as worker_id = pool->num_threads */
-    size_t main_worker_id = pool->num_threads;
-    pthread_mutex_unlock(&pool->lock);
-
-    size_t local_done = 0;
-    s_rcre_tp_nest_depth++;
-    while (true) {
-        size_t task_id = atomic_fetch_add_explicit(&pool->batch.next_task, 1, memory_order_relaxed);
-        if (task_id >= count) {
-            break;
-        }
-        if (task_indexed) {
-            task_indexed(arg, task_id, main_worker_id);
-        } else {
-            task(arg, task_id);
-        }
-        local_done++;
-    }
-    s_rcre_tp_nest_depth--;
-
-    if (local_done > 0) {
-        atomic_fetch_add_explicit(&pool->batch.completed_tasks, local_done, memory_order_release);
-    }
-
-    /* Wait for all tasks AND all in-flight worker drains to finish */
-    pthread_mutex_lock(&pool->lock);
-    while (atomic_load_explicit(&pool->batch.completed_tasks, memory_order_acquire) < count ||
-           pool->active_workers > 0) {
-        pthread_cond_wait(&pool->done_cond, &pool->lock);
-    }
-    pool->has_batch = false;
-    pthread_cond_broadcast(&pool->done_cond);
-    pthread_mutex_unlock(&pool->lock);
-}
-
-void rcre_threadpool_parallel_for(RCRE_ThreadPool* pool, size_t count, rcre_task_fn task, void* arg) {
-    rcre_tp__dispatch_batch(pool, count, task, nullptr, arg);
-}
-
-void rcre_threadpool_parallel_for_indexed(RCRE_ThreadPool* pool, size_t count,
-                                          rcre_task_indexed_fn task, void* arg) {
-    rcre_tp__dispatch_batch(pool, count, nullptr, task, arg);
-}
-
-typedef struct {
-    rcre_tile_fn tile_fn;
-    void*        arg;
-    size_t       height;
-    size_t       width;
-    size_t       tile_h;
-    size_t       tile_w;
-    size_t       tiles_x;
-} TileAdapterArg;
-
-static void tile_task_adapter(void* arg, size_t task_id) {
-    TileAdapterArg* t = (TileAdapterArg*)arg;
-    size_t ty = task_id / t->tiles_x;
-    size_t tx = task_id % t->tiles_x;
-
-    size_t y_start = ty * t->tile_h;
-    size_t y_end = y_start + t->tile_h;
-    if (y_end > t->height) y_end = t->height;
-
-    size_t x_start = tx * t->tile_w;
-    size_t x_end = x_start + t->tile_w;
-    if (x_end > t->width) x_end = t->width;
-
-    t->tile_fn(t->arg, y_start, y_end, x_start, x_end);
-}
-
-void rcre_threadpool_parallel_for_2d(RCRE_ThreadPool* pool, size_t height, size_t width, 
-                                     size_t tile_h, size_t tile_w, 
-                                     rcre_tile_fn tile_fn, void* arg) {
-    if (height == 0 || width == 0 || tile_h == 0 || tile_w == 0 || !tile_fn) {
-        return;
-    }
-
-    size_t tiles_y = (height + tile_h - 1) / tile_h;
-    size_t tiles_x = (width + tile_w - 1) / tile_w;
-    size_t total_tiles = tiles_y * tiles_x;
-
-    TileAdapterArg adapt_arg = {
-        .tile_fn = tile_fn,
-        .arg = arg,
-        .height = height,
-        .width = width,
-        .tile_h = tile_h,
-        .tile_w = tile_w,
-        .tiles_x = tiles_x
-    };
-
-    rcre_threadpool_parallel_for(pool, total_tiles, tile_task_adapter, &adapt_arg);
-}
-
-void rcre_threadpool_destroy(RCRE_ThreadPool* pool) {
-    if (!pool) return;
-
-    pthread_mutex_lock(&pool->lock);
-    pool->stop = true;
-    pthread_cond_broadcast(&pool->work_cond);
-    pthread_mutex_unlock(&pool->lock);
-
-    for (size_t i = 0; i < pool->num_threads; ++i) {
-        pthread_join(pool->threads[i], NULL);
-    }
-
-    free(pool->threads);
-    free(pool->worker_args);
-    pthread_mutex_destroy(&pool->lock);
-    pthread_cond_destroy(&pool->work_cond);
-    pthread_cond_destroy(&pool->done_cond);
-    free(pool);
 }
 
 /* --- Source: prof.c --- */

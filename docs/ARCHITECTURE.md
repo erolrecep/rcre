@@ -14,17 +14,17 @@ RCRE adopts a radical-minimalism, compiler-inspired engineering model while keep
    All runtime buffers, scratchpads, and intermediate tensors are allocated from 64-byte aligned linear memory arenas (`RCRE_Arena`) with $\mathcal{O}(1)$ scoped rewinding (`rcre_arena_temp_begin` / `rcre_arena_temp_end`). Freestanding builds (`-DRCRE_FREESTANDING`) compile without `malloc`.
 
 2. **Radical Minimalism & Core LOC Ceiling**
-   - **Core Engine (Phases 2–4 target):** $\le 15{,}000$ lines of ISO C23 covering `RCRE_Arena`, multi-view `ShapeTracker`, `RCRE_Tensor`, minimal primitive `UOp` IR, lazy scheduler/fusion, reverse-mode autograd, and unified device execution.
+   - **Tiny Core Engine (`dist/rcre_core.h`, `lib/librcre_core.a`):** **13,021 lines** of ISO C23 (enforced `<= 15,000` lines by [`scripts/lint_core_budget.py`](../scripts/lint_core_budget.py) via `make core lint-core-budget`) covering `RCRE_Arena`, HAL dispatch (`scalar`/`NEON`/`AVX2`/`AVX-512`/`WASM`), `RCRE_Tensor`, linear algebra/reductions, thread pool, multi-view `RCRE_ShapeTracker`, 26-op `RCRE_UOp` IR, primitive reverse-mode autograd, lazy scheduler/fusion, zero-malloc SIMD CPU executor, 4-target source renderer, and unified `RCRE_Device`.
    - **Opt-In Domain Modules:** Computer vision, classical ML, NLP, HPC solvers, codecs, Zarr/NPY/SafeTensors I/O, transformers, and generative models live as cleanly separated modules built *on top of* the core — never bloating core invariants.
    - **Standalone Projects (`projects/`):** Turnkey applications live outside the core build matrix.
 
 3. **Single Tensor Type, Algebraic Views**
    There is exactly one tensor abstraction (`RCRE_Tensor`). Movement, slicing, transposition, padding, and broadcasting are zero-copy stride/view metadata operations.
 
-4. **Roadmap: Minimal Primitive Basis & Lazy Graph Fusion**
-   - **Phase 2:** Carve out the standalone `core/` target (`dist/rcre_core.h`, $\le 15\text{k}$ LOC) from domain modules.
-   - **Phase 3:** Upgrade single-view strides to a fixed-capacity multi-view `ShapeTracker` (`RCRE_MAX_VIEWS = 4`) and express differentiable ops over a compact `~26` primitive `UOp` basis with declarative pattern rewriting.
-   - **Phase 4:** Introduce a lazy `rcre_realize()` scheduler with producer-consumer fusion and unify CPU SIMD / native / GPU execution behind a single `RCRE_Device` contract.
+4. **Minimal Primitive Basis & Lazy Graph Fusion (Phases 2–4 Complete)**
+   - **Phase 2 (Standalone Tiny Core):** Carved out `make core` (`lib/librcre_core.a` and standalone `dist/rcre_core.h`, **13,021 / 15,000 lines**, HAL decoupled from string utilities), gated in CI with `scripts/lint_core_budget.py`.
+   - **Phase 3 (ShapeTracker, 26-Op UOp IR & Primitive Autograd):** Implemented fixed-capacity multi-view `RCRE_ShapeTracker` (`RCRE_MAX_VIEWS = 4`, `src/ir/shapetracker.c`), a 26-op `RCRE_UOp` IR with declarative algebraic rewriting and CSE (`src/ir/uop.c`), and primitive reverse-mode autograd (`src/ir/autograd_ir.c`) declared in [`include/rcre_ir.h`](../include/rcre_ir.h).
+   - **Phase 4 (Lazy Scheduler, Fusion, 4-Target Renderer & Unified Device):** Implemented lazy `rcre_ir_realize()` scheduling with producer-consumer fusion, 2D GEMM fast-path matching, and arena liveness slot reuse (`src/ir/schedule.c`), a zero-malloc SIMD CPU executor (`src/ir/exec_cpu.c`), a 4-target kernel source renderer (`C`, `MSL`, `CUDA`, `WGSL`) with POSIX `dlopen` C-JIT (`src/ir/renderer.c`), and the unified `RCRE_Device` interface (`src/ir/device.c`).
 
 5. **Deterministic, Reproducible Execution**
    Fixed seed streams (`PCG64-DXSM`, `Philox-4x32-10`), Kahan–Neumaier compensated reductions, fixed reduction ordering across thread-pool slabs, and `-ffp-contract=off` guarantee repeatable numerical results.

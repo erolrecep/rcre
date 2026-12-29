@@ -2960,291 +2960,7 @@ RCRE_NODISCARD int rcre_rng_philox4x32_fill(uint32_t* out, size_t n,
 /* Safe, Zero-Malloc, SIMD-Accelerated C23 String Library (rcre_str)         */
 /* ========================================================================= */
 #ifndef RCRE_NO_STR
-/**
- * @file rcre_str.h
- * @brief RCRE Safe, Zero-Malloc, SIMD-Accelerated C23 String Library
- *
- * Satisfies STR-REQ-01 through STR-REQ-06:
- *   - STR-REQ-01: Length-prefixed zero-copy views (RCRE_Slice / RCRE_StrView)
- *                 and compile-time literal macros (zero strlen on literals).
- *   - STR-REQ-02: Fixed-capacity stack/struct bounded buffer (RCRE_StrBuf) —
- *                 the direct, always-NUL-terminated, UTF-8-safe replacement
- *                 for strcpy / strncpy / strlcpy / sprintf.
- *   - STR-REQ-03: Rich slice comparison, search, trimming, pull-based splitting
- *                 (replaces strtok), strict numeric parsing, and freestanding
- *                 arena-backed RCRE_StrBuilder formatting & escaping.
- *   - STR-REQ-04: Strict RFC 3629 UTF-8 validation, decoding, encoding,
- *                 counting, and codepoint-boundary-safe truncation.
- *   - STR-REQ-05: Dynamic HAL SIMD acceleration (utf8_validate, find_substr,
- *                 ascii_to_lower, ascii_to_upper across NEON/AVX2/WASM/Scalar).
- *   - STR-REQ-06: Arena-backed string interning pool (RCRE_StrPool) and safe
- *                 path manipulation (rcre_path_*).
- *
- * Architectural guarantees:
- *   - Zero malloc/calloc/realloc/free anywhere in this module.
- *   - Pure, re-entrant, lock-free kernels safe for RCRE_ThreadPool slabs.
- *   - Compiles cleanly under -DRCRE_FREESTANDING (no <stdio.h> or <stdlib.h>).
- *   - Opt-in compile-time poisoning of legacy unsafe <string.h> functions via
- *     #define RCRE_BAN_UNSAFE_CSTR before including this header.
- */
-
-#ifndef RCRE_STR_H
-#define RCRE_STR_H
-
-#include <stdarg.h>
-#include <limits.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/* ========================================================================= */
-/* 1. Ergonomic Types & C23 Compile-Time Macros (STR-REQ-01)                 */
-/* ========================================================================= */
-
-/** Semantic alias for read-only non-owning string views (identical ABI to RCRE_Slice). */
-typedef RCRE_Slice RCRE_StrView;
-
-/**
- * @brief Constructs a zero-cost RCRE_Slice from a C string literal at compile time.
- *        Zero strlen() overhead; empty literal "" yields rcre_slice_empty().
- */
-#define RCRE_STR(lit) RCRE_SLICE_LIT(lit)
-
-/**
- * @brief printf-family format specifier & argument pair for non-NUL slices.
- *        Example: printf("key=" RCRE_STR_FMT "\n", RCRE_STR_ARG(slice));
- */
-#define RCRE_STR_FMT "%.*s"
-#define RCRE_STR_ARG(s)                                                      \
-    (int)((s).len > (size_t)INT_MAX ? (size_t)INT_MAX : (s).len),            \
-    ((s).data ? (const char*)(s).data : "")
-
-/* ========================================================================= */
-/* 2. Fixed-Capacity Stack/Struct Bounded Buffer (STR-REQ-02)                */
-/*    Direct replacement for strcpy / strncpy / strlcpy / snprintf.          */
-/* ========================================================================= */
-
-typedef struct RCRE_StrBuf {
-    uint8_t* data;      /* Caller-owned backing storage                      */
-    size_t   len;       /* Active byte length (strictly < cap when cap > 0)  */
-    size_t   cap;       /* Total capacity in bytes including trailing NUL    */
-    bool     truncated; /* Sticky flag: true if any write exceeded capacity  */
-} RCRE_StrBuf;
-
-/** Wraps a fixed-size char/uint8_t array into an initialized RCRE_StrBuf. */
-#define RCRE_STRBUF_WRAP(arr) rcre_strbuf_init((arr), sizeof(arr))
-
-/** Declares a stack-allocated backing buffer and its RCRE_StrBuf wrapper. */
-#define RCRE_STRBUF_STACK(name, N)                                           \
-    uint8_t name##_rcre_storage_[(N)];                                       \
-    RCRE_StrBuf name = rcre_strbuf_init(name##_rcre_storage_, sizeof(name##_rcre_storage_))
-
-RCRE_NODISCARD RCRE_StrBuf rcre_strbuf_init(void* backing, size_t cap);
-void rcre_strbuf_reset(RCRE_StrBuf* sb);
-
-RCRE_NODISCARD bool rcre_strbuf_copy(RCRE_StrBuf* sb, RCRE_Slice src);
-RCRE_NODISCARD bool rcre_strbuf_copy_cstr(RCRE_StrBuf* sb, const char* cstr);
-RCRE_NODISCARD bool rcre_strbuf_copy_utf8(RCRE_StrBuf* sb, RCRE_Slice src);
-
-RCRE_NODISCARD bool rcre_strbuf_append(RCRE_StrBuf* sb, RCRE_Slice src);
-RCRE_NODISCARD bool rcre_strbuf_append_cstr(RCRE_StrBuf* sb, const char* cstr);
-RCRE_NODISCARD bool rcre_strbuf_append_utf8(RCRE_StrBuf* sb, RCRE_Slice src);
-RCRE_NODISCARD bool rcre_strbuf_append_byte(RCRE_StrBuf* sb, uint8_t b);
-RCRE_NODISCARD bool rcre_strbuf_append_cp(RCRE_StrBuf* sb, uint32_t cp);
-RCRE_NODISCARD bool rcre_strbuf_append_u64(RCRE_StrBuf* sb, uint64_t val);
-RCRE_NODISCARD bool rcre_strbuf_append_i64(RCRE_StrBuf* sb, int64_t val);
-RCRE_NODISCARD bool rcre_strbuf_append_hex(RCRE_StrBuf* sb, uint64_t val, bool uppercase);
-RCRE_NODISCARD bool rcre_strbuf_append_f64(RCRE_StrBuf* sb, double val, int precision);
-RCRE_NODISCARD bool rcre_strbuf_vfmt(RCRE_StrBuf* sb, const char* fmt, va_list ap);
-RCRE_NODISCARD bool rcre_strbuf_fmt(RCRE_StrBuf* sb, const char* fmt, ...);
-
-RCRE_NODISCARD RCRE_Slice rcre_strbuf_as_slice(const RCRE_StrBuf* sb);
-RCRE_NODISCARD const char* rcre_strbuf_cstr(const RCRE_StrBuf* sb);
-
-/**
- * @brief One-call UTF-8-safe bounded copy into a legacy char[N] struct field.
- *        Always NUL-terminates when dst && dst_cap > 0; never reads past src.len;
- *        never shears multi-byte UTF-8 codepoints. Returns false if truncated or invalid.
- */
-RCRE_NODISCARD bool rcre_cstr_copy_bounded(char* dst, size_t dst_cap, RCRE_Slice src);
-
-/* ========================================================================= */
-/* 3. Expanded Zero-Copy Slice Operations & Pull Iterators (STR-REQ-03)      */
-/* ========================================================================= */
-
-typedef struct RCRE_SplitIter {
-    RCRE_Slice rest;
-    RCRE_Slice delim;
-    uint8_t    delim_byte;
-    bool       use_byte;
-    bool       done;
-} RCRE_SplitIter;
-
-/* Comparison & Hashing */
-RCRE_NODISCARD int rcre_slice_cmp(RCRE_Slice a, RCRE_Slice b);
-RCRE_NODISCARD bool rcre_slice_eq_ascii_ci(RCRE_Slice a, RCRE_Slice b);
-RCRE_NODISCARD int rcre_slice_cmp_ascii_ci(RCRE_Slice a, RCRE_Slice b);
-RCRE_NODISCARD uint64_t rcre_slice_hash64(RCRE_Slice s);
-RCRE_NODISCARD uint64_t rcre_slice_hash64_seeded(RCRE_Slice s, uint64_t seed);
-
-/* SIMD-Accelerated Substring & Charset Search */
-RCRE_NODISCARD size_t rcre_slice_find(RCRE_Slice hay, RCRE_Slice needle);
-RCRE_NODISCARD size_t rcre_slice_rfind(RCRE_Slice hay, RCRE_Slice needle);
-RCRE_NODISCARD bool rcre_slice_contains(RCRE_Slice hay, RCRE_Slice needle);
-RCRE_NODISCARD size_t rcre_slice_find_any_byte(RCRE_Slice s, RCRE_Slice charset);
-RCRE_NODISCARD size_t rcre_slice_span_bytes(RCRE_Slice s, RCRE_Slice charset);
-
-/* Trimming & Prefix/Suffix Stripping */
-RCRE_NODISCARD RCRE_Slice rcre_slice_trim_left_ascii(RCRE_Slice s);
-RCRE_NODISCARD RCRE_Slice rcre_slice_trim_right_ascii(RCRE_Slice s);
-RCRE_NODISCARD RCRE_Slice rcre_slice_trim_chars(RCRE_Slice s, RCRE_Slice charset);
-RCRE_NODISCARD RCRE_Slice rcre_slice_strip_prefix(RCRE_Slice s, RCRE_Slice prefix, bool* stripped);
-RCRE_NODISCARD RCRE_Slice rcre_slice_strip_suffix(RCRE_Slice s, RCRE_Slice suffix, bool* stripped);
-
-/* Zero-Copy Re-Entrant Splitting (replaces strtok) */
-RCRE_NODISCARD RCRE_SplitIter rcre_split_byte_init(RCRE_Slice s, uint8_t delim);
-RCRE_NODISCARD RCRE_SplitIter rcre_split_slice_init(RCRE_Slice s, RCRE_Slice delim);
-RCRE_NODISCARD bool rcre_split_next(RCRE_SplitIter* it, RCRE_Slice* out_token);
-RCRE_NODISCARD bool rcre_split_line_next(RCRE_Slice* cursor, RCRE_Slice* out_line);
-
-/* Strict Zero-Allocation Parsers (freestanding, overflow-checked) */
-RCRE_NODISCARD bool rcre_slice_parse_hex_u64(RCRE_Slice s, uint64_t* out_val);
-RCRE_NODISCARD bool rcre_slice_parse_bool(RCRE_Slice s, bool* out_val);
-RCRE_NODISCARD bool rcre_slice_parse_f64(RCRE_Slice s, double* out_val);
-
-/* ========================================================================= */
-/* 4. Expanded Arena String Builder & Transforms (STR-REQ-03)                */
-/* ========================================================================= */
-
-void rcre_sb_reset(RCRE_StrBuilder* sb);
-bool rcre_sb_append_hex(RCRE_StrBuilder* sb, uint64_t val, bool uppercase);
-bool rcre_sb_append_f64(RCRE_StrBuilder* sb, double val, int precision);
-bool rcre_sb_append_cp(RCRE_StrBuilder* sb, uint32_t cp);
-bool rcre_sb_append_repeat(RCRE_StrBuilder* sb, RCRE_Slice unit, size_t count);
-bool rcre_sb_append_vfmt(RCRE_StrBuilder* sb, const char* fmt, va_list ap);
-bool rcre_sb_append_fmt(RCRE_StrBuilder* sb, const char* fmt, ...);
-bool rcre_sb_append_escape_json(RCRE_StrBuilder* sb, RCRE_Slice s);
-bool rcre_sb_append_escape_csv(RCRE_StrBuilder* sb, RCRE_Slice s, uint8_t delim);
-
-/* Arena-backed functional transforms (always NUL-terminated at data[len]) */
-RCRE_NODISCARD RCRE_Slice rcre_str_dup(RCRE_Arena* arena, RCRE_Slice s);
-RCRE_NODISCARD RCRE_Slice rcre_str_concat(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b);
-RCRE_NODISCARD RCRE_Slice rcre_str_join(RCRE_Arena* arena, const RCRE_Slice* parts, size_t count, RCRE_Slice sep);
-RCRE_NODISCARD RCRE_Slice rcre_str_replace_all(RCRE_Arena* arena, RCRE_Slice s, RCRE_Slice old_sub, RCRE_Slice new_sub);
-RCRE_NODISCARD RCRE_Slice rcre_str_to_lower_ascii(RCRE_Arena* arena, RCRE_Slice s);
-RCRE_NODISCARD RCRE_Slice rcre_str_to_upper_ascii(RCRE_Arena* arena, RCRE_Slice s);
-RCRE_NODISCARD RCRE_Slice rcre_str_fmt(RCRE_Arena* arena, const char* fmt, ...);
-
-/* ========================================================================= */
-/* 5. Strict RFC 3629 UTF-8 Layer (STR-REQ-04)                               */
-/* ========================================================================= */
-
-#define RCRE_UTF8_REPLACEMENT_CP 0xFFFDu
-
-/**
- * @brief Validates strict RFC 3629 UTF-8 (rejects overlongs, UTF-16 surrogates,
- *        codepoints > U+10FFFF, and truncated sequences).
- *        Uses rcre_hal.utf8_validate SIMD fast path. If invalid and
- *        out_err_offset != nullptr, writes the exact failing byte index.
- */
-RCRE_NODISCARD bool rcre_utf8_validate(RCRE_Slice s, size_t* out_err_offset);
-RCRE_NODISCARD bool rcre_utf8_is_ascii(RCRE_Slice s);
-
-/** Returns codepoint count, or RCRE_NPOS if s contains invalid UTF-8. */
-RCRE_NODISCARD size_t rcre_utf8_count(RCRE_Slice s);
-
-/**
- * @brief Decodes next UTF-8 codepoint from *cursor and advances *cursor.
- * @return 1..4 (bytes consumed) on valid codepoint, 0 on empty cursor,
- *         -1 on invalid UTF-8 (leaves cursor untouched; *out_cp = 0xFFFD).
- */
-RCRE_NODISCARD int rcre_utf8_decode_next(RCRE_Slice* cursor, uint32_t* out_cp);
-
-/**
- * @brief Decodes last UTF-8 codepoint from *cursor and shrinks cursor->len.
- * @return 1..4 (bytes consumed) on valid codepoint, 0 on empty cursor,
- *         -1 on invalid UTF-8 (leaves cursor untouched; *out_cp = 0xFFFD).
- */
-RCRE_NODISCARD int rcre_utf8_decode_prev(RCRE_Slice* cursor, uint32_t* out_cp);
-
-/** Encodes Unicode scalar value cp into out[4]. Returns 1..4, or 0 if invalid. */
-RCRE_NODISCARD size_t rcre_utf8_encode(uint32_t cp, uint8_t out[4]);
-
-/** Returns longest valid UTF-8 prefix of s whose byte length <= max_bytes. */
-RCRE_NODISCARD RCRE_Slice rcre_utf8_truncate_bytes(RCRE_Slice s, size_t max_bytes);
-
-/** Extracts [start_cp, start_cp + count_cp) codepoints as a zero-copy slice. */
-RCRE_NODISCARD RCRE_Slice rcre_utf8_sub_codepoints(RCRE_Slice s, size_t start_cp, size_t count_cp);
-
-/* ========================================================================= */
-/* 6. Arena String Interning Pool (STR-REQ-06)                               */
-/* ========================================================================= */
-
-typedef uint32_t RCRE_StrId;
-#define RCRE_STR_ID_INVALID ((RCRE_StrId)0xFFFFFFFFu)
-
-typedef struct RCRE_StrPoolEntry {
-    uint64_t   hash;
-    RCRE_Slice slice;
-    RCRE_StrId id;
-} RCRE_StrPoolEntry;
-
-typedef struct RCRE_StrPool {
-    RCRE_Arena*        arena;
-    RCRE_StrPoolEntry* slots;    /* Power-of-two open-addressed hash table */
-    size_t             slot_cap;
-    RCRE_Slice*        by_id;    /* Dense id -> interned slice table       */
-    size_t             id_cap;
-    size_t             count;
-    uint64_t           seed;
-} RCRE_StrPool;
-
-RCRE_NODISCARD int rcre_strpool_init(RCRE_StrPool* pool, RCRE_Arena* arena, size_t initial_cap);
-RCRE_NODISCARD RCRE_StrId rcre_strpool_intern(RCRE_StrPool* pool, RCRE_Slice s);
-RCRE_NODISCARD RCRE_StrId rcre_strpool_find(const RCRE_StrPool* pool, RCRE_Slice s);
-RCRE_NODISCARD RCRE_Slice rcre_strpool_get(const RCRE_StrPool* pool, RCRE_StrId id);
-RCRE_NODISCARD const char* rcre_strpool_cstr(const RCRE_StrPool* pool, RCRE_StrId id);
-RCRE_NODISCARD size_t rcre_strpool_count(const RCRE_StrPool* pool);
-
-/* ========================================================================= */
-/* 7. Safe Path Manipulation (STR-REQ-06)                                    */
-/* ========================================================================= */
-
-RCRE_NODISCARD RCRE_Slice rcre_path_basename(RCRE_Slice path);
-RCRE_NODISCARD RCRE_Slice rcre_path_dirname(RCRE_Slice path);
-RCRE_NODISCARD RCRE_Slice rcre_path_ext(RCRE_Slice path);
-RCRE_NODISCARD RCRE_Slice rcre_path_stem(RCRE_Slice path);
-RCRE_NODISCARD RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b);
-
-#ifdef __cplusplus
-}
-#endif
-
-/* ========================================================================= */
-/* Optional Compile-Time Guardrail: Poison Legacy Unsafe <string.h> APIs     */
-/* Define RCRE_BAN_UNSAFE_CSTR before including rcre_str.h to enforce at     */
-/* compile time that strcpy/strcat/sprintf/gets/strncpy/strtok cannot build. */
-/* ========================================================================= */
-#ifdef RCRE_BAN_UNSAFE_CSTR
-  #include <string.h>
-  #ifndef RCRE_FREESTANDING
-    #include <stdio.h>
-  #endif
-  #undef strcpy
-  #undef strncpy
-  #undef strcat
-  #undef strncat
-  #undef sprintf
-  #undef vsprintf
-  #undef gets
-  #undef strtok
-  #if defined(__GNUC__) || defined(__clang__)
-    #pragma GCC poison strcpy strncpy strcat strncat sprintf vsprintf gets strtok
-  #endif
-#endif
-
-#endif /* RCRE_STR_H */
+/* [rcre_str.h omitted in --profile=core] */
 #endif
 
 /* ========================================================================= */
@@ -3346,210 +3062,345 @@ RCRE_NODISCARD RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_S
 
 #endif /* RCRE_H */
 
-/* --- Profiling & Telemetry Subsystem (rcre_prof) --- */
+/* --- Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device (rcre_ir) --- */
 /**
- * @file rcre_prof.h
- * @brief RCRE Native Profiling & Telemetry Subsystem (ISO C23, zero-dependency)
+ * @file rcre_ir.h
+ * @brief RCRE Minimal IR, Multi-View ShapeTracker, Lazy Fusion & Unified Device
  *
- * Implements the architecture from rcre_profiling_task.md:
- *   Pillar 1 — CPU timing: hardware cycle counter for durations (ARM64
- *              cntvct_el0, x86-64 RDTSC, CLOCK_MONOTONIC fallback);
- *              CLOCK_MONOTONIC for timeline timestamps (epoch-safe:
- *              ts = now - dur, computed at scope end).
- *   Pillar 2 — RAM: dual layer: RCRE_Arena watermarks (byte-exact) + OS RSS/peak.
- *   Pillar 3 — Storage: application-level I/O ledger (exact, cross-platform) +
- *              OS-level bytes where the platform exposes them (Linux /proc/self/io).
- *   Pillar 4 — Export: ANSI terminal summary, Chrome Tracing/Perfetto JSON,
- *              and a self-contained HTML dashboard (CPU / RAM / Storage totals).
+ * Strict ISO C23 compliant, zero external dependencies, zero malloc in hot paths.
  *
- * Design rules (validated in the apps/c-performance Stage-1 sandbox):
- *   - Scope names are POINTERS (callers pass string literals). Copying the
- *     name into the zone struct costs ~12 ns and breaks the < 25 ns per-scope
- *     overhead budget; pointer indirection keeps total overhead at ~7 ns.
- *   - The cycle counter and CLOCK_MONOTONIC have DIFFERENT epochs on Apple
- *     Silicon (virtualized virtual timer). Durations always come from one
- *     timer; timestamps always from CLOCK_MONOTONIC. Never mix them.
- *   - Explicit begin/end (no C23 `auto` / RAII): compiles under clang AND gcc
- *     (the CI matrix builds Linux with GCC, which lacks C23 type inference).
- *   - Passing NULL as the context disables recording with ~1 cycle-read
- *     overhead (safe default for #ifdef-free call sites).
+ * Composes 4 cohesive subsystems:
+ *   1. Multi-view RCRE_ShapeTracker (up to RCRE_MAX_VIEWS chained views with masks)
+ *   2. Minimal 26-primitive RCRE_UOp IR & declarative pattern rewriter
+ *   3. Primitive reverse-mode autograd & composite NN ops built purely on the 26 UOps
+ *   4. Lazy kernel scheduler, arena liveness planner, 4-target renderer & RCRE_Device
  */
 
-#ifndef RCRE_PROF_H
-#define RCRE_PROF_H
+#ifndef RCRE_IR_H
+#define RCRE_IR_H
 
-#include <stdio.h>
-#include <stdint.h>
-#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-struct RCRE_Arena;
-
 /* ========================================================================= */
-/* Timing primitives                                                          */
+/* 1. Multi-View ShapeTracker                                                */
 /* ========================================================================= */
 
-/** Monotonic wall clock in nanoseconds (CLOCK_MONOTONIC epoch). */
-uint64_t rcre_prof_now_ns(void);
+#define RCRE_MAX_VIEWS 4U
+#define RCRE_IR_MAX_FUSED 128U
+#define RCRE_IR_MAX_INPUTS 16U
 
-/** Hardware cycle counter (0 = unsupported platform). */
-uint64_t rcre_prof_cycles(void);
+typedef struct RCRE_View {
+    size_t    shape[RCRE_MAX_DIMS];
+    ptrdiff_t strides[RCRE_MAX_DIMS];
+    ptrdiff_t offset;
+    size_t    mask_start[RCRE_MAX_DIMS];
+    size_t    mask_end[RCRE_MAX_DIMS];
+    uint8_t   ndim;
+    bool      has_mask;
+    bool      contiguous;
+} RCRE_View;
 
-/** Cycle counter frequency in Hz (0 = unsupported/unknown). */
-uint64_t rcre_prof_cycles_freq(void);
+typedef struct RCRE_ShapeTracker {
+    RCRE_View views[RCRE_MAX_VIEWS];
+    uint8_t   num_views;
+} RCRE_ShapeTracker;
 
-/* ---- OS probes (public for tests and for host-side dashboards) ---- */
+RCRE_NODISCARD int    rcre_st_from_shape(RCRE_ShapeTracker* st, const size_t* shape, uint8_t ndim);
+RCRE_NODISCARD int    rcre_st_from_tensor(RCRE_ShapeTracker* st, const RCRE_Tensor* t);
+RCRE_NODISCARD uint8_t rcre_st_ndim(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD size_t rcre_st_numel(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD const size_t* rcre_st_shape(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD bool   rcre_st_is_contiguous(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD bool   rcre_st_has_mask(const RCRE_ShapeTracker* st);
+RCRE_NODISCARD bool   rcre_st_equal(const RCRE_ShapeTracker* a, const RCRE_ShapeTracker* b);
 
-/** Process CPU time (user + system) in nanoseconds (getrusage). */
-void rcre_prof_cpu_time_ns(uint64_t* user_ns, uint64_t* sys_ns);
+RCRE_NODISCARD int rcre_st_reshape(const RCRE_ShapeTracker* src, const size_t* new_shape,
+                                   uint8_t new_ndim, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_permute(const RCRE_ShapeTracker* src, const uint8_t* order,
+                                   RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_expand(const RCRE_ShapeTracker* src, const size_t* target_shape,
+                                  uint8_t target_ndim, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_shrink(const RCRE_ShapeTracker* src, const size_t* starts,
+                                  const size_t* ends, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_pad(const RCRE_ShapeTracker* src, const size_t* pad_before,
+                               const size_t* pad_after, RCRE_ShapeTracker* dst);
+RCRE_NODISCARD int rcre_st_flip(const RCRE_ShapeTracker* src, const bool* axes,
+                                RCRE_ShapeTracker* dst);
+void rcre_st_simplify(RCRE_ShapeTracker* st);
 
-/** Process disk I/O bytes since start; returns 0 where the OS hides them
- *  (macOS under strict C23 — use rcre_prof_io_record for engine I/O). */
-int  rcre_prof_disk_io_bytes(uint64_t* read_bytes, uint64_t* write_bytes);
-
-/** Process resident set size in bytes. */
-uint64_t rcre_prof_rss_bytes(void);
-
-/* ========================================================================= */
-/* Scoped zones (handle-based: balance every begin with an end)               */
-/* ========================================================================= */
-
-typedef struct {
-    struct RCRE_ProfContext* ctx;  /* NULL = timing-only, no recording */
-    uint64_t   begin;              /* timer ticks at begin */
-    const char* name;              /* pointer; literal must outlive scope end */
-    int        active;
-} RCRE_ProfScope;
-
-/** Starts a zone. Cost: one cycle-counter read (~0.4 ns on ARM64). */
-RCRE_ProfScope rcre_prof_scope_begin(struct RCRE_ProfContext* ctx, const char* name);
-
-/** Ends a zone; returns duration in nanoseconds (emits the X event if ctx). */
-uint64_t rcre_prof_scope_end(RCRE_ProfScope* scope);
-
-/** Converts a duration in the active timer unit to nanoseconds. */
-double rcre_prof_to_ns(uint64_t duration);
-
-/* ========================================================================= */
-/* Profiler context (event ring + live counters)                              */
-/* ========================================================================= */
-
-typedef struct RCRE_ProfEvent {
-    uint8_t  kind;          /* 0 = scope (X), 1 = counter (C) */
-    uint8_t  depth;
-    uint16_t _pad;
-    char     name[48];
-    uint64_t ts_ns;         /* timeline timestamp (CLOCK_MONOTONIC epoch) */
-    uint64_t dur_ns;        /* scope duration (0 for counters) */
-    double   value;         /* counter value */
-} RCRE_ProfEvent;           /* 80 bytes */
-
-typedef struct RCRE_ProfContext {
-    RCRE_ProfEvent* ring;
-    size_t  cap;
-    size_t  count;
-    size_t  dropped;
-    int     depth;
-    uint64_t t0_ns;
-
-    /* OS baselines captured at init (for delta totals) */
-    uint64_t rss_start;
-    uint64_t rss_peak;
-    uint64_t cpu_user_start;
-    uint64_t cpu_sys_start;
-    uint64_t io_read_start;
-    uint64_t io_write_start;
-    int      os_io_available;
-
-    /* application-level I/O ledger (engine file ops — exact) */
-    uint64_t io_read_app;
-    uint64_t io_write_app;
-
-    /* last sampled arena telemetry (byte-exact) */
-    size_t   arena_hwm;
-    size_t   arena_allocs;
-    size_t   arena_rewinds;
-} RCRE_ProfContext;
-
-/** Creates a profiler with a ring buffer of `capacity` events (power of 2). */
-RCRE_ProfContext* rcre_prof_init(size_t capacity);
-void rcre_prof_free(RCRE_ProfContext* ctx);
-
-/** Optional process-wide context so engine-internal call sites (guarded by
- *  RCRE_ENABLE_PROFILING) can record without API changes. NULL by default. */
-RCRE_ProfContext* rcre_prof_global(void);
-void rcre_prof_set_global(RCRE_ProfContext* ctx);
-
-/** Records a counter (C) event, e.g. GFLOPS, RSS_KB, ARENA_HWM_KB. */
-void rcre_prof_mark(RCRE_ProfContext* ctx, const char* name, double value);
-
-/** Samples OS memory (RSS); updates ctx->rss_peak; emits an RSS_KB counter. */
-void rcre_prof_sample_rss(RCRE_ProfContext* ctx);
-
-/** Samples arena telemetry (byte-exact watermarks); emits ARENA_HWM_KB. */
-void rcre_prof_sample_arena(RCRE_ProfContext* ctx, struct RCRE_Arena* arena);
-
-/** Records engine file I/O (application layer, exact, cross-platform). */
-void rcre_prof_io_record(RCRE_ProfContext* ctx, bool is_write, uint64_t bytes);
-
-/** Samples OS-level disk I/O (Linux: /proc/self/io; macOS strict C23: none). */
-void rcre_prof_sample_io(RCRE_ProfContext* ctx);
+/** Maps logical coordinates to flat buffer index; returns false if masked out (value 0). */
+RCRE_NODISCARD bool rcre_st_eval_coords(const RCRE_ShapeTracker* st,
+                                        const size_t coords[RCRE_MAX_DIMS],
+                                        ptrdiff_t* out_idx);
+/** Maps linear logical index [0, numel) to flat buffer index; returns false if masked out. */
+RCRE_NODISCARD bool rcre_st_eval_index(const RCRE_ShapeTracker* st, size_t linear_idx,
+                                       ptrdiff_t* out_idx);
 
 /* ========================================================================= */
-/* Exporters                                                                  */
+/* 2. Minimal 26-Primitive RCRE_UOp IR & Declarative Pattern Rewriter        */
 /* ========================================================================= */
 
-/** ANSI terminal report: per-scope aggregates + TOTAL CPU / RAM / Storage. */
-void rcre_prof_print_summary(RCRE_ProfContext* ctx, FILE* out);
+typedef enum : uint8_t {
+    /* Leaf / Boundary (3) */
+    RCRE_UOP_CONST = 0,
+    RCRE_UOP_BUFFER,
+    RCRE_UOP_CONTIGUOUS,
+    /* Unary (7) */
+    RCRE_UOP_NEG,
+    RCRE_UOP_EXP2,
+    RCRE_UOP_LOG2,
+    RCRE_UOP_SIN,
+    RCRE_UOP_SQRT,
+    RCRE_UOP_RECIP,
+    RCRE_UOP_CAST,
+    /* Binary / Ternary (8) */
+    RCRE_UOP_ADD,
+    RCRE_UOP_MUL,
+    RCRE_UOP_IDIV,
+    RCRE_UOP_MOD,
+    RCRE_UOP_MAX,
+    RCRE_UOP_CMPLT,
+    RCRE_UOP_CMPEQ,
+    RCRE_UOP_WHERE,
+    /* Reduce (2) */
+    RCRE_UOP_REDUCE_SUM,
+    RCRE_UOP_REDUCE_MAX,
+    /* Movement (6) */
+    RCRE_UOP_RESHAPE,
+    RCRE_UOP_PERMUTE,
+    RCRE_UOP_EXPAND,
+    RCRE_UOP_PAD,
+    RCRE_UOP_SHRINK,
+    RCRE_UOP_FLIP,
+    RCRE_UOP_COUNT
+} RCRE_UOpKind;
 
-/** Chrome Tracing / Perfetto JSON (ui.perfetto.dev compatible). */
-bool rcre_prof_export_perfetto_json(RCRE_ProfContext* ctx, const char* filepath);
+typedef struct RCRE_UOp {
+    int32_t           id;
+    RCRE_UOpKind      op;
+    RCRE_DType        dtype;
+    uint8_t           num_src;
+    uint8_t           reduce_axis;
+    int32_t           src[3];
+    size_t            pad_before[RCRE_MAX_DIMS];
+    size_t            shrink_start[RCRE_MAX_DIMS];
+    uint8_t           perm_order[RCRE_MAX_DIMS];
+    bool              flip_axes[RCRE_MAX_DIMS];
+    double            const_val;
+    RCRE_ShapeTracker st;
+    void*             buf_data;
+    float*            grad_data;
+    bool              requires_grad;
+    bool              realized;
+    bool              eliminated;
+    int32_t           alias_of; /* >= 0 if rewritten/folded to another node */
+    const char*       name;
+} RCRE_UOp;
 
-/** Self-contained HTML dashboard (CPU / RAM / Storage cards + scope bars). */
-bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath);
+typedef struct RCRE_IROptStats {
+    size_t rewrites_applied;
+    size_t nodes_eliminated;
+    size_t cse_hits;
+    size_t views_collapsed;
+} RCRE_IROptStats;
+
+typedef struct RCRE_IRGraph {
+    RCRE_UOp*       nodes;
+    size_t          count;
+    size_t          capacity;
+    RCRE_Arena*     arena;
+    RCRE_IROptStats stats;
+} RCRE_IRGraph;
+
+/** Declarative rewrite hook: return replacement node id >= 0 if matched, else -1. */
+typedef int32_t (*RCRE_RewriteFn)(RCRE_IRGraph* g, int32_t node_id, void* user);
+
+typedef struct RCRE_PatternRule {
+    const char*    name;
+    RCRE_UOpKind   match_op;
+    RCRE_RewriteFn rewrite;
+    void*          user;
+} RCRE_PatternRule;
+
+RCRE_NODISCARD RCRE_IRGraph* rcre_ir_graph_create(RCRE_Arena* arena, size_t capacity);
+RCRE_NODISCARD int32_t       rcre_ir_resolve(const RCRE_IRGraph* g, int32_t id);
+RCRE_NODISCARD const RCRE_UOp* rcre_ir_node(const RCRE_IRGraph* g, int32_t id);
+RCRE_NODISCARD float*        rcre_ir_data_f32(const RCRE_IRGraph* g, int32_t id);
+RCRE_NODISCARD const char*   rcre_uop_name(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_unary(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_binary(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_elementwise(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_reduce(RCRE_UOpKind op);
+RCRE_NODISCARD bool          rcre_uop_is_movement(RCRE_UOpKind op);
+
+/* Primitive Constructors (return node id >= 0, or -1 on error) */
+RCRE_NODISCARD int32_t rcre_ir_const(RCRE_IRGraph* g, double val, RCRE_DType dtype,
+                                     const size_t* shape, uint8_t ndim);
+RCRE_NODISCARD int32_t rcre_ir_const_scalar(RCRE_IRGraph* g, float val);
+RCRE_NODISCARD int32_t rcre_ir_buffer(RCRE_IRGraph* g, void* data, const size_t* shape,
+                                      uint8_t ndim, RCRE_DType dtype, bool requires_grad,
+                                      const char* name);
+RCRE_NODISCARD int32_t rcre_ir_buffer_from_tensor(RCRE_IRGraph* g, const RCRE_Tensor* t,
+                                                  bool requires_grad);
+RCRE_NODISCARD int32_t rcre_ir_contiguous(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_unary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_cast(RCRE_IRGraph* g, int32_t x, RCRE_DType dst_dtype);
+RCRE_NODISCARD int32_t rcre_ir_broadcast_pair(RCRE_IRGraph* g, int32_t a, int32_t b,
+                                              int32_t* out_a, int32_t* out_b);
+RCRE_NODISCARD int32_t rcre_ir_binary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_where(RCRE_IRGraph* g, int32_t cond, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_reduce(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x,
+                                      uint8_t axis, bool keepdim);
+RCRE_NODISCARD int32_t rcre_ir_reshape(RCRE_IRGraph* g, int32_t x, const size_t* new_shape,
+                                       uint8_t new_ndim);
+RCRE_NODISCARD int32_t rcre_ir_permute(RCRE_IRGraph* g, int32_t x, const uint8_t* order);
+RCRE_NODISCARD int32_t rcre_ir_expand(RCRE_IRGraph* g, int32_t x, const size_t* target_shape,
+                                      uint8_t target_ndim);
+RCRE_NODISCARD int32_t rcre_ir_shrink(RCRE_IRGraph* g, int32_t x, const size_t* starts,
+                                      const size_t* ends);
+RCRE_NODISCARD int32_t rcre_ir_pad(RCRE_IRGraph* g, int32_t x, const size_t* pad_before,
+                                   const size_t* pad_after);
+RCRE_NODISCARD int32_t rcre_ir_flip(RCRE_IRGraph* g, int32_t x, const bool* axes);
+
+/* Pattern Rewriter & Optimizer */
+size_t rcre_ir_apply_patterns(RCRE_IRGraph* g, const RCRE_PatternRule* rules, size_t n_rules);
+size_t rcre_ir_optimize(RCRE_IRGraph* g);
 
 /* ========================================================================= */
-/* Ergonomic macros (GCC-safe: no `auto`, no C23 attributes)                  */
+/* 3. Primitive Reverse-Mode Autograd & Composite NN Ops                     */
 /* ========================================================================= */
 
-#define RCRE_PROF_PASTE_(a, b) a ## b
-#define RCRE_PROF_PASTE(a, b) RCRE_PROF_PASTE_(a, b)
+/** Appends backward pass for `loss_node` purely as lazy RCRE_UOp nodes.
+ *  out_grad_nodes[i] receives the gradient node id for graph node i (or -1). */
+RCRE_NODISCARD int rcre_ir_backward(RCRE_IRGraph* g, int32_t loss_node,
+                                    int32_t* out_grad_nodes, size_t max_nodes);
 
-/**
- * Usage (explicit handle — nestable, GCC-safe, no C23 auto):
- *   RCRE_PROFILE_SCOPE(ctx, "gemm", z);
- *   ... work ...
- *   RCRE_PROFILE_END(z);
- *
- * No-op recording when ctx is NULL (timing stays available via z).
- */
-#define RCRE_PROFILE_SCOPE(ctx_, name_, var_) \
-    RCRE_ProfScope var_ = rcre_prof_scope_begin((ctx_), (name_))
-#define RCRE_PROFILE_END(var_) \
-    rcre_prof_scope_end(&(var_))
+/* Composite Math & NN Ops (all lowered directly to the 26 primitive UOps) */
+RCRE_NODISCARD int32_t rcre_ir_sub(RCRE_IRGraph* g, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_div(RCRE_IRGraph* g, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_exp(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_log(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_relu(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_sigmoid(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_tanh(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_silu(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_gelu(RCRE_IRGraph* g, int32_t x);
+RCRE_NODISCARD int32_t rcre_ir_mean(RCRE_IRGraph* g, int32_t x, uint8_t axis, bool keepdim);
+RCRE_NODISCARD int32_t rcre_ir_softmax(RCRE_IRGraph* g, int32_t x, uint8_t axis);
+RCRE_NODISCARD int32_t rcre_ir_layernorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, float eps);
+RCRE_NODISCARD int32_t rcre_ir_groupnorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, size_t num_groups, float eps);
+RCRE_NODISCARD int32_t rcre_ir_film_4d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift);
+RCRE_NODISCARD int32_t rcre_ir_adaln_3d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift);
+RCRE_NODISCARD int32_t rcre_ir_matmul(RCRE_IRGraph* g, int32_t a, int32_t b);
+RCRE_NODISCARD int32_t rcre_ir_conv2d(RCRE_IRGraph* g, int32_t x, int32_t w,
+                                      size_t stride, size_t pad);
+RCRE_NODISCARD int32_t rcre_ir_attention(RCRE_IRGraph* g, int32_t q, int32_t k, int32_t v);
+RCRE_NODISCARD int32_t rcre_ir_mse_loss(RCRE_IRGraph* g, int32_t pred, int32_t target);
+RCRE_NODISCARD int32_t rcre_ir_cross_entropy_loss(RCRE_IRGraph* g, int32_t logits,
+                                                  int32_t onehot_targets);
 
-/* Compile-out global engine profiling macros (0 instructions when disabled) */
-#ifdef RCRE_ENABLE_PROFILING
-  #define RCRE_PROF_GLOBAL_BEGIN(name_, var_) \
-      RCRE_ProfScope var_ = rcre_prof_scope_begin(rcre_prof_global(), (name_))
-  #define RCRE_PROF_GLOBAL_END(var_) \
-      rcre_prof_scope_end(&(var_))
-  #define RCRE_PROF_GLOBAL_IO(is_write_, bytes_) \
-      rcre_prof_io_record(rcre_prof_global(), (is_write_), (bytes_))
-#else
-  #define RCRE_PROF_GLOBAL_BEGIN(name_, var_)    ((void)0)
-  #define RCRE_PROF_GLOBAL_END(var_)             ((void)0)
-  #define RCRE_PROF_GLOBAL_IO(is_write_, bytes_) ((void)0)
-#endif
+/* ========================================================================= */
+/* 4. Lazy Scheduler, Source Renderer & Unified RCRE_Device                  */
+/* ========================================================================= */
+
+typedef enum : uint8_t {
+    RCRE_KERN_ELEMENTWISE = 0,
+    RCRE_KERN_REDUCE,
+    RCRE_KERN_GEMM_FASTPATH
+} RCRE_KernelKind;
+
+typedef struct RCRE_Kernel {
+    RCRE_KernelKind kind;
+    int32_t         root_id;
+    int32_t         fused_ids[RCRE_IR_MAX_FUSED];
+    uint8_t         num_fused;
+    int32_t         input_ids[RCRE_IR_MAX_INPUTS];
+    uint8_t         num_inputs;
+    size_t          out_shape[RCRE_MAX_DIMS];
+    uint8_t         out_ndim;
+    size_t          out_numel;
+    uint8_t         reduce_axis;
+    size_t          reduce_len;
+    RCRE_UOpKind    reduce_op;
+    int32_t         slot_id;
+    /* GEMM fast-path metadata: C[M,N] = A[M,K] * B[K,N] */
+    size_t          gemm_m;
+    size_t          gemm_n;
+    size_t          gemm_k;
+    int32_t         gemm_a_id;
+    int32_t         gemm_b_id;
+} RCRE_Kernel;
+
+typedef struct RCRE_MemPlan {
+    size_t num_slots;
+    size_t slot_bytes[64];
+    size_t peak_bytes;
+    size_t eager_bytes;
+} RCRE_MemPlan;
+
+typedef struct RCRE_Schedule {
+    RCRE_Kernel* kernels;
+    size_t       num_kernels;
+    size_t       fused_ops;
+    RCRE_MemPlan mem;
+} RCRE_Schedule;
+
+RCRE_NODISCARD int rcre_ir_schedule(RCRE_IRGraph* g, const int32_t* roots, size_t n_roots,
+                                    RCRE_Arena* sched_arena, RCRE_Schedule* out_sched);
+
+typedef enum : uint8_t {
+    RCRE_TARGET_C = 0,
+    RCRE_TARGET_MSL,
+    RCRE_TARGET_CUDA,
+    RCRE_TARGET_WGSL
+} RCRE_RenderTarget;
+
+RCRE_NODISCARD int rcre_ir_render_kernel(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                         RCRE_RenderTarget target,
+                                         char* out_buf, size_t cap, size_t* out_len);
+
+typedef enum : uint8_t {
+    RCRE_DEV_CPU_SIMD = 0,
+    RCRE_DEV_CPU_C_JIT,
+    RCRE_DEV_METAL,
+    RCRE_DEV_CUDA,
+    RCRE_DEV_WGSL
+} RCRE_DeviceKind;
+
+typedef struct RCRE_Device {
+    RCRE_DeviceKind  kind;
+    const char*      name;
+    RCRE_ThreadPool* pool;
+    void*            jit_cache;
+} RCRE_Device;
+
+typedef struct RCRE_RealizeStats {
+    size_t num_kernels;
+    size_t fused_ops;
+    size_t peak_arena_bytes;
+    size_t eager_equiv_bytes;
+    double elapsed_ms;
+} RCRE_RealizeStats;
+
+RCRE_NODISCARD int         rcre_device_open(RCRE_Device* dev, RCRE_DeviceKind kind,
+                                            RCRE_ThreadPool* pool);
+void                       rcre_device_close(RCRE_Device* dev);
+RCRE_NODISCARD const char* rcre_device_name(const RCRE_Device* dev);
+
+RCRE_NODISCARD int rcre_ir_realize(RCRE_Device* dev, RCRE_IRGraph* g,
+                                   const int32_t* roots, size_t n_roots,
+                                   RCRE_Arena* exec_arena, RCRE_RealizeStats* out_stats);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* RCRE_PROF_H */
+#endif /* RCRE_IR_H */
 
 
 #ifdef RCRE_IMPLEMENTATION
@@ -4644,157 +4495,6 @@ static inline void rcre_blis_gemm_f64_driver(
 }
 
 #endif /* RCRE_GEMM_BLIS_H */
-
-/* --- Internal Random Number Generation --- */
-/**
- * @file rcre_rng.h
- * @brief RCRE Unified Random Number Generation (internal header)
- *
- * Single source of truth for PRNG state and distributions across RCRE
- * (tensor init, data ingestion, sampling). All code that needs randomness
- * MUST use these routines instead of local static copies.
- *
- * Algorithm: XorShift64* (Marsaglia, 2003) — 64-bit state, fast,
- * reproducible across platforms. Seed with a non-zero constant.
- */
-
-#ifndef RCRE_RNG_H
-#define RCRE_RNG_H
-
-#include <stdint.h>
-#include <math.h>
-
-static inline uint64_t rcre_rng_next(uint64_t* state) {
-    uint64_t x = *state;
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    *state = x;
-    return x * 0x2545F4914F6CDD1DULL;
-}
-
-/** Uniform float in [lo, hi). */
-static inline float rcre_rng_uniform_f32(uint64_t* state, float lo, float hi) {
-    uint64_t r = rcre_rng_next(state);
-    double u = (double)(r >> 11) * (1.0 / 9007199254740992.0); /* [0,1) */
-    return lo + (float)(u * (hi - lo));
-}
-
-/** Standard-normal float (Box–Muller), scaled by `std` and shifted by `mean`. */
-static inline float rcre_rng_gaussian_f32(uint64_t* state, float mean, float std) {
-    float u1 = rcre_rng_uniform_f32(state, 1e-7f, 1.0f);
-    float u2 = rcre_rng_uniform_f32(state, 0.0f, 1.0f);
-    float z = sqrtf(-2.0f * logf(u1)) * cosf(2.0f * 3.14159265358979323846f * u2);
-    return mean + z * std;
-}
-
-#endif /* RCRE_RNG_H */
-
-/* --- PCG64 Skip-Ahead Jump Table (H1) --- */
-#ifndef RCRE_RNG_PCG_TABLE_H
-#define RCRE_RNG_PCG_TABLE_H
-/* Generated: PCG64 skip-ahead table (Python-verified homomorphism + brute).
-   J[b] = (A_b, S_b): A_b = M^(2^b) mod 2^128, S_b = sum_{k<2^b} M^k mod 2^128. */
-typedef struct { uint64_t ah, al, sh, sl; } RCRE_RNG_PCG_Jump;
-static const RCRE_RNG_PCG_Jump RCRE_RNG_PCG_JUMP[64] = {
-    {0x2360ed051fc65da4ull, 0x4385df649fccf645ull, 0x0000000000000000ull, 0x0000000000000001ull},
-    {0x17bce35bdf69743cull, 0x529ed9eb20e0ae99ull, 0x2360ed051fc65da4ull, 0x4385df649fccf646ull},
-    {0xf4dd417327db7a9bull, 0xd194dfbe42d45771ull, 0x610e11a14b07e063ull, 0x817fa187adefba1cull},
-    {0x6347af777a7898f6ull, 0xd1a2d6f33505ffe1ull, 0x22ab9b110b39425cull, 0x292967d144306478ull},
-    {0xb6a4239f3b315f84ull, 0xf6ef6d3d288c03c1ull, 0x6ed699db168fb143ull, 0xa9072151352439f0ull},
-    {0x2c82901ad1cb0cd1ull, 0x82b631ba6b261781ull, 0x8b144946fe438d94ull, 0xe2deea36e161b7e0ull},
-    {0xdab03f988288676eull, 0xe49e66c4d2746f01ull, 0xdb8761d6953b44b4ull, 0xdf08a33a26647fc0ull},
-    {0x602167331d86cf56ull, 0x84fe009a6d09de01ull, 0x8c092058667b980dull, 0x6f07a26f432d3f80ull},
-    {0x61ecb5c24d95b058ull, 0xf04c80a23697bc01ull, 0x199cae2243bd8562ull, 0xfca794c07eeb7f00ull},
-    {0x4a5c31e0654c28aaull, 0x60474e83bf3f7801ull, 0x87d1e4ce03f09acaull, 0x27636e67d81afe00ull},
-    {0xae4f079d54fbece1ull, 0x478331d3c6bef001ull, 0x81417387e08bb69aull, 0xd185d642d945fc00ull},
-    {0x101b8cb830c7cb92ull, 0x7ff1ed50ae7de001ull, 0xe093f57a0dda0f13ull, 0x437e6f1056cbf800ull},
-    {0xf54a27fc056b00e7ull, 0x563f3505e0fbc001ull, 0x3a0ec29f30ee08f0ull, 0xea79ae3b3e97f000ull},
-    {0xdf8a6fc1a833d201ull, 0xf98d719dd1f78001ull, 0xb3716586d218cca0ull, 0x8022cc60c12fe000ull},
-    {0x5480a5015f101a4eull, 0xa7e3f183e3ef0001ull, 0x25e1de6cc7a9c89bull, 0x91c4d46a925fc000ull},
-    {0xa498509e76e5d792ull, 0x5f539c28c7de0001ull, 0x4bc96ebfe12bf7d0ull, 0x3d92777964bf8000ull},
-    {0x0798a3d8b10dc72eull, 0x60121cd58fbc0001ull, 0x5d57b94afaf08e76ull, 0x63a72983c97f0000ull},
-    {0x1647d1e78ec02e66ull, 0x5fafcbbb1f780001ull, 0x26d2394f2dc26b7eull, 0x6c4f3d4b92fe0000ull},
-    {0xa7c982285e72bf8cull, 0x0c8ddfb63ef00001ull, 0x092acaf128cba5f3ull, 0x846223a725fc0000ull},
-    {0x3eb78ee8fb8c56dbull, 0xc5d4e06c7de00001ull, 0xb9ff6d21bd6edb42ull, 0x75d2eb8e4bf80000ull},
-    {0x72d03b6f4681f2f9ull, 0xfe8e44d8fbc00001ull, 0x72f64944eb196ff8ull, 0x8fe0681c97f00000ull},
-    {0xea85f81e4f502c9bull, 0xc8ae99b1f7800001ull, 0xd2a8477e4dbba5efull, 0x30ab14392fe00000ull},
-    {0x629c320db08b00c6ull, 0xbfa57363ef000001ull, 0x3fee0d4f29496552ull, 0xa4ff38725fc00000ull},
-    {0xc5c4b9ce268d074aull, 0x386be6c7de000001ull, 0x90c0589db5533c56ull, 0x58a2b0e4bf800000ull},
-    {0xf30bbbbed1596187ull, 0x555bcd8fbc000001ull, 0xc96ad9dd31689e70ull, 0xebd661c97f000000ull},
-    {0x4a1000fb26c9eedaull, 0x3cc79b1f78000001ull, 0x8eb88b115bdccbf2ull, 0xc1f0c392fe000000ull},
-    {0x89fb5307f6bf8ce2ull, 0xc1cf363ef0000001ull, 0xe5d914dd8bff9429ull, 0x2cf18725fc000000ull},
-    {0x830b7b3358a5d67eull, 0xa49e6c7de0000001ull, 0x24e6dd9de9d51960ull, 0xfe230e4bf8000000ull},
-    {0xfd8a51da91a69fe1ull, 0xcd3cd8fbc0000001ull, 0x7641328320f1f6fcull, 0x8d461c97f0000000ull},
-    {0x901a48b642b90b55ull, 0xaa79b1f780000001ull, 0x8b038003a682fee3ull, 0x5e8c392fe0000000ull},
-    {0x118cdefdf32144f3ull, 0x94f363ef00000001ull, 0xf0855afe5b82416full, 0xcd18725fc0000000ull},
-    {0x0a88c0a91cff4308ull, 0x29e6c7de00000001ull, 0xfcd399e4d0f59183ull, 0xda30e4bf80000000ull},
-    {0x433bef4314f16a94ull, 0x53cd8fbc00000001ull, 0xd74683c909af5d98ull, 0xb461c97f00000000ull},
-    {0xc294b02995ae6738ull, 0xa79b1f7800000001ull, 0x98e84a87b26fa575ull, 0x68c392fe00000000ull},
-    {0x913575e0da8b16b1ull, 0x4f363ef000000001ull, 0x7a2db8a5e122f3faull, 0xd18725fc00000000ull},
-    {0x2f61b9f871cf4e62ull, 0x9e6c7de000000001ull, 0x0d50bda5b3548c35ull, 0xa30e4bf800000000ull},
-    {0x78d26ccbd68320c5ull, 0x3cd8fbc000000001ull, 0x3a7c9cb32ae3a96bull, 0x461c97f000000000ull},
-    {0x8b7ebd037898518aull, 0x79b1f78000000001ull, 0xd4953f0566b196d6ull, 0x8c392fe000000000ull},
-    {0x0b5507b61f78e314ull, 0xf363ef0000000001ull, 0x29169487110c3dadull, 0x18725fc000000000ull},
-    {0x4f884628f812c629ull, 0xe6c7de0000000001ull, 0x5dbd82ff30bcbb5aull, 0x30e4bf8000000000ull},
-    {0xbe896744d4a98c53ull, 0xcd8fbc0000000001ull, 0x48bc6dc29c0a76b4ull, 0x61c97f0000000000ull},
-    {0xdaf63a553b6318a7ull, 0x9b1f780000000001ull, 0xbe7e7a962258ed68ull, 0xc392fe0000000000ull},
-    {0x2d7a23d8bf06314full, 0x363ef00000000001ull, 0xf113716fedc1dad1ull, 0x8725fc0000000000ull},
-    {0x392b046a9f0c629eull, 0x6c7de00000000001ull, 0xb280d3ee7fc3b5a3ull, 0x0e4bf80000000000ull},
-    {0xeb30fbb9c218c53cull, 0xd8fbc00000000001ull, 0xa6696c1790876b46ull, 0x1c97f00000000000ull},
-    {0xb9cdc30594318a79ull, 0xb1f7800000000001ull, 0x5271e919650ed68cull, 0x392fe00000000000ull},
-    {0x014ab453686314f3ull, 0x63ef000000000001ull, 0xbb6015dbda1dad18ull, 0x725fc00000000000ull},
-    {0x395221c7d0c629e6ull, 0xc7de000000000001ull, 0xd0b13a5bf43b5a30ull, 0xe4bf800000000000ull},
-    {0x4d972813a18c53cdull, 0x8fbc000000000001ull, 0x0926af48e876b461ull, 0xc97f000000000000ull},
-    {0x06f9e2374318a79bull, 0x1f78000000000001ull, 0xb15e48d5d0ed68c3ull, 0x92fe000000000000ull},
-    {0xbd220cae86314f36ull, 0x3ef0000000000001ull, 0xdf003abba1dad187ull, 0x25fc000000000000ull},
-    {0x36fd3a5d0c629e6cull, 0x7de0000000000001ull, 0xaf0f19b743b5a30eull, 0x4bf8000000000000ull},
-    {0x60def8ba18c53cd8ull, 0xfbc0000000000001ull, 0x2258c46e876b461cull, 0x97f0000000000000ull},
-    {0x8d500174318a79b1ull, 0xf780000000000001ull, 0x559bccdd0ed68c39ull, 0x2fe0000000000000ull},
-    {0x48e842e86314f363ull, 0xef00000000000001ull, 0xeee0a9ba1dad1872ull, 0x5fc0000000000000ull},
-    {0x4af185d0c629e6c7ull, 0xde00000000000001ull, 0xec6593743b5a30e4ull, 0xbf80000000000000ull},
-    {0x7a670ba18c53cd8full, 0xbc00000000000001ull, 0x135c26e876b461c9ull, 0x7f00000000000000ull},
-    {0x86de174318a79b1full, 0x7800000000000001ull, 0x10fc4dd0ed68c392ull, 0xfe00000000000000ull},
-    {0x55fc2e86314f363eull, 0xf000000000000001ull, 0xcb089ba1dad18725ull, 0xfc00000000000000ull},
-    {0xccf85d0c629e6c7dull, 0xe000000000000001ull, 0x3a513743b5a30e4bull, 0xf800000000000000ull},
-    {0x1df0ba18c53cd8fbull, 0xc000000000000001ull, 0x05a26e876b461c97ull, 0xf000000000000000ull},
-    {0x4be174318a79b1f7ull, 0x8000000000000001ull, 0x4f44dd0ed68c392full, 0xe000000000000000ull},
-    {0xd7c2e86314f363efull, 0x0000000000000001ull, 0xae89ba1dad18725full, 0xc000000000000000ull},
-    {0xaf85d0c629e6c7deull, 0x0000000000000001ull, 0x9d13743b5a30e4bfull, 0x8000000000000000ull},
-};
-
-#endif /* RCRE_RNG_PCG_TABLE_H */
-
-/* --- Sobol' Direction Numbers (H1) --- */
-#ifndef RCRE_RNG_SOBOL_TABLE_H
-#define RCRE_RNG_SOBOL_TABLE_H
-/* Generated: Sobol' direction numbers (new Joe-Kuo set, d = 1..20), 64-bit fixed-point
-   words: word_j = v_{k,j} * 2^64 (exact). Joe & Kuo direction-number table (unscrambled)
-   qmc.Sobol(scramble=False); conformance stream in tests/rng_fixtures/. */
-static const uint64_t RCRE_SOBOL_V[21][20] = {
-    /* d= 1 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0x3000000000000000ull, 0x1800000000000000ull, 0x0c00000000000000ull, 0x0600000000000000ull, 0x0300000000000000ull, 0x0180000000000000ull, 0x00c0000000000000ull, 0x0060000000000000ull, 0x0030000000000000ull, 0x0018000000000000ull, 0x000c000000000000ull, 0x0006000000000000ull, 0x0003000000000000ull, 0x0001800000000000ull, 0x0000c00000000000ull, 0x0000600000000000ull, 0x0000300000000000ull },
-    /* d= 2 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0x6000000000000000ull, 0x5000000000000000ull, 0x7800000000000000ull, 0x4400000000000000ull, 0x6600000000000000ull, 0x5500000000000000ull, 0x7f80000000000000ull, 0x4040000000000000ull, 0x6060000000000000ull, 0x5050000000000000ull, 0x7878000000000000ull, 0x4444000000000000ull, 0x6666000000000000ull, 0x5555000000000000ull, 0x7fff800000000000ull, 0x4000400000000000ull, 0x6000600000000000ull, 0x5000500000000000ull },
-    /* d= 3 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0xa000000000000000ull, 0xf000000000000000ull, 0x7800000000000000ull, 0xb400000000000000ull, 0xd200000000000000ull, 0x4b00000000000000ull, 0xad80000000000000ull, 0xf440000000000000ull, 0x72a0000000000000ull, 0xbbf0000000000000ull, 0xd5f8000000000000ull, 0x40f4000000000000ull, 0xa072000000000000ull, 0xf0bb000000000000ull, 0x78d5800000000000ull, 0xb440400000000000ull, 0xd2a0a00000000000ull, 0x4bf0f00000000000ull },
-    /* d= 4 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0xe000000000000000ull, 0x7000000000000000ull, 0xa800000000000000ull, 0x8c00000000000000ull, 0xd600000000000000ull, 0x3100000000000000ull, 0x4b80000000000000ull, 0xfdc0000000000000ull, 0x7ca0000000000000ull, 0xbf30000000000000ull, 0x9ed8000000000000ull, 0xcc04000000000000ull, 0x360e000000000000ull, 0x4107000000000000ull, 0xe38a800000000000ull, 0x71c8c00000000000ull, 0xaaad600000000000ull, 0x8e33100000000000ull },
-    /* d= 5 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0x9000000000000000ull, 0x4800000000000000ull, 0x2400000000000000ull, 0xa600000000000000ull, 0xe700000000000000ull, 0xc780000000000000ull, 0x7540000000000000ull, 0x8ea0000000000000ull, 0x51d0000000000000ull, 0x2a38000000000000ull, 0xb54c000000000000ull, 0xeea6000000000000ull, 0xc1d9000000000000ull, 0x623c800000000000ull, 0x914e400000000000ull, 0x48ac600000000000ull, 0x26d7700000000000ull },
-    /* d= 6 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x2000000000000000ull, 0x5000000000000000ull, 0xf800000000000000ull, 0xec00000000000000ull, 0x7200000000000000ull, 0xad00000000000000ull, 0x1b80000000000000ull, 0x90c0000000000000ull, 0xd820000000000000ull, 0xbc50000000000000ull, 0x8af8000000000000ull, 0x41ec000000000000ull, 0x69f2000000000000ull, 0x3d6d000000000000ull, 0xc3bb800000000000ull, 0x2c00c00000000000ull, 0x5200200000000000ull, 0xfd00500000000000ull },
-    /* d= 7 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0x6000000000000000ull, 0x7000000000000000ull, 0x8800000000000000ull, 0xcc00000000000000ull, 0xaa00000000000000ull, 0xdd00000000000000ull, 0x5d80000000000000ull, 0x9d40000000000000ull, 0x3de0000000000000ull, 0xed30000000000000ull, 0xb568000000000000ull, 0x21fc000000000000ull, 0x1fc2000000000000ull, 0xfc21000000000000ull, 0x421f800000000000ull, 0x61fc400000000000ull, 0x7fc2600000000000ull, 0x8c21700000000000ull },
-    /* d= 8 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0xe000000000000000ull, 0xf000000000000000ull, 0xd800000000000000ull, 0xac00000000000000ull, 0x3600000000000000ull, 0x3f00000000000000ull, 0x5b80000000000000ull, 0xe8c0000000000000ull, 0x9660000000000000ull, 0x6c30000000000000ull, 0xd638000000000000ull, 0xcf3c000000000000ull, 0x83b6000000000000ull, 0x44eb000000000000ull, 0xa06d800000000000ull, 0x533fc00000000000ull, 0x8daee00000000000ull, 0x27c6300000000000ull },
-    /* d= 9 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0xe000000000000000ull, 0xf000000000000000ull, 0x7800000000000000ull, 0xfc00000000000000ull, 0xbe00000000000000ull, 0x1b00000000000000ull, 0x4980000000000000ull, 0x60c0000000000000ull, 0xb260000000000000ull, 0xdb30000000000000ull, 0xa9b8000000000000ull, 0x90fc000000000000ull, 0xca7e000000000000ull, 0x270f000000000000ull, 0x1797800000000000ull, 0x8bfac00000000000ull, 0x83ec600000000000ull, 0x47d7300000000000ull },
-    /* d=10 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0xa000000000000000ull, 0x5000000000000000ull, 0x2800000000000000ull, 0x0c00000000000000ull, 0x1e00000000000000ull, 0xd100000000000000ull, 0x6880000000000000ull, 0xea40000000000000ull, 0xabe0000000000000ull, 0x4d30000000000000ull, 0xfea8000000000000ull, 0x6754000000000000ull, 0xf56a000000000000ull, 0x7a73000000000000ull, 0x23cf800000000000ull, 0x1110400000000000ull, 0xc8b8200000000000ull, 0xba6d900000000000ull },
-    /* d=11 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0xe000000000000000ull, 0xb000000000000000ull, 0x1800000000000000ull, 0x6400000000000000ull, 0xf200000000000000ull, 0xbd00000000000000ull, 0x7480000000000000ull, 0xfa40000000000000ull, 0xd260000000000000ull, 0xee70000000000000ull, 0xd858000000000000ull, 0x875c000000000000ull, 0x46de000000000000ull, 0xa405000000000000ull, 0x1202800000000000ull, 0x0d1a400000000000ull, 0x6ca7a00000000000ull, 0x9e48d00000000000ull },
-    /* d=12 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0x1000000000000000ull, 0x6800000000000000ull, 0xf400000000000000ull, 0x3a00000000000000ull, 0xbd00000000000000ull, 0xff80000000000000ull, 0xddc0000000000000ull, 0xebe0000000000000ull, 0xb0f0000000000000ull, 0x1c78000000000000ull, 0x8934000000000000ull, 0xa582000000000000ull, 0x70f9000000000000ull, 0x7c74800000000000ull, 0x9922400000000000ull, 0xcda9600000000000ull, 0x84dc300000000000ull },
-    /* d=13 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0x6000000000000000ull, 0xf000000000000000ull, 0xa800000000000000ull, 0x7400000000000000ull, 0x6e00000000000000ull, 0xd100000000000000ull, 0x3c80000000000000ull, 0x2ec0000000000000ull, 0xb4e0000000000000ull, 0xcbd0000000000000ull, 0x8678000000000000ull, 0xc42c000000000000ull, 0xa632000000000000ull, 0x5521000000000000ull, 0xfab1800000000000ull, 0x8be9400000000000ull, 0xe674a00000000000ull, 0x342ff00000000000ull },
-    /* d=14 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0xa000000000000000ull, 0xf000000000000000ull, 0xa800000000000000ull, 0xfc00000000000000ull, 0x8600000000000000ull, 0xe100000000000000ull, 0x5280000000000000ull, 0x5bc0000000000000ull, 0x56a0000000000000ull, 0x79f0000000000000ull, 0x6518000000000000ull, 0xb004000000000000ull, 0x080a000000000000ull, 0x0c0f000000000000ull, 0x2e0a800000000000ull, 0x1d0fc00000000000ull, 0xd488600000000000ull, 0xbace100000000000ull },
-    /* d=15 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0xd000000000000000ull, 0x5800000000000000ull, 0xfc00000000000000ull, 0xce00000000000000ull, 0x0700000000000000ull, 0x8380000000000000ull, 0x4240000000000000ull, 0x21e0000000000000ull, 0xf030000000000000ull, 0xa998000000000000ull, 0x554c000000000000ull, 0x9a66000000000000ull, 0x9e7d000000000000ull, 0x1e7d800000000000ull, 0x5e73c00000000000ull, 0x7e72e00000000000ull, 0x8e71700000000000ull },
-    /* d=16 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0xe000000000000000ull, 0xf000000000000000ull, 0x0800000000000000ull, 0x1c00000000000000ull, 0x8200000000000000ull, 0xc300000000000000ull, 0x2080000000000000ull, 0xd340000000000000ull, 0xdb60000000000000ull, 0xc710000000000000ull, 0x4718000000000000ull, 0x8714000000000000ull, 0xa716000000000000ull, 0x771b000000000000ull, 0xaf16800000000000ull, 0x6b1ac00000000000ull, 0x2d1ea00000000000ull, 0xa816f00000000000ull },
-    /* d=17 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0xd000000000000000ull, 0xc800000000000000ull, 0x2c00000000000000ull, 0xe200000000000000ull, 0x9100000000000000ull, 0xe880000000000000ull, 0xdfc0000000000000ull, 0xdae0000000000000ull, 0x8550000000000000ull, 0x1d58000000000000ull, 0xb95c000000000000ull, 0x575e000000000000ull, 0xd451000000000000ull, 0x95d2800000000000ull, 0xb693c00000000000ull, 0x45bca00000000000ull, 0x7d0ad00000000000ull },
-    /* d=18 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0xe000000000000000ull, 0xd000000000000000ull, 0x9800000000000000ull, 0x0c00000000000000ull, 0x5200000000000000ull, 0x5b00000000000000ull, 0x2c80000000000000ull, 0xa1c0000000000000ull, 0x32a0000000000000ull, 0x4910000000000000ull, 0x9718000000000000ull, 0x5e14000000000000ull, 0x0996000000000000ull, 0x74d9000000000000ull, 0x8fbf800000000000ull, 0x9009c00000000000ull, 0x7802a00000000000ull, 0xdc08700000000000ull },
-    /* d=19 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0xe000000000000000ull, 0xf000000000000000ull, 0xc800000000000000ull, 0x6c00000000000000ull, 0x5a00000000000000ull, 0x1500000000000000ull, 0x5c80000000000000ull, 0x7240000000000000ull, 0x89e0000000000000ull, 0xcc10000000000000ull, 0x0b98000000000000ull, 0x8e5c000000000000ull, 0xaa76000000000000ull, 0xde43000000000000ull, 0x33e2800000000000ull, 0x2919c00000000000ull, 0x9f11200000000000ull, 0x901b900000000000ull },
-    /* d=20 */ { 0x8000000000000000ull, 0x4000000000000000ull, 0x2000000000000000ull, 0x5000000000000000ull, 0x0800000000000000ull, 0x8400000000000000ull, 0xf200000000000000ull, 0x8f00000000000000ull, 0x6080000000000000ull, 0x7040000000000000ull, 0x58a0000000000000ull, 0x8c10000000000000ull, 0x7708000000000000ull, 0x7ce4000000000000ull, 0xee9e000000000000ull, 0x1001000000000000ull, 0x2800800000000000ull, 0xd401400000000000ull, 0xfa00200000000000ull, 0x0b02100000000000ull },
-};
-
-#endif /* RCRE_RNG_SOBOL_TABLE_H */
 
 /* --- Source: kernels_scalar.c --- */
 /**
@@ -9072,7 +8772,7 @@ static void probe_cpu(void) {
 #if defined(__APPLE__)
     size_t len = sizeof(s_brand);
     if (sysctlbyname("machdep.cpu.brand_string", s_brand, &len, NULL, 0) != 0) {
-        (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("Apple Silicon"));
+        (void)snprintf(s_brand, sizeof(s_brand), "%s", "Apple Silicon");
     }
 #elif (defined(__x86_64__) || defined(_M_X64) || defined(__i386__)) && !defined(_MSC_VER)
     /* x86 CPUID feature detection */
@@ -9106,12 +8806,12 @@ static void probe_cpu(void) {
         memcpy(s_brand, brand_regs, sizeof(brand_regs));
         s_brand[sizeof(s_brand) - 1] = '\0';
     } else {
-        (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("Generic x86 CPU"));
+        (void)snprintf(s_brand, sizeof(s_brand), "%s", "Generic x86 CPU");
     }
 #elif defined(__EMSCRIPTEN__)
-    (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("WebAssembly Runtime"));
+    (void)snprintf(s_brand, sizeof(s_brand), "%s", "WebAssembly Runtime");
 #else
-    (void)rcre_cstr_copy_bounded(s_brand, sizeof(s_brand), RCRE_STR("Generic Host CPU"));
+    (void)snprintf(s_brand, sizeof(s_brand), "%s", "Generic Host CPU");
 #endif
 
     probe_topology();
@@ -9668,2178 +9368,6 @@ void rcre_graph_ctx_destroy(RCRE_GraphCtx* ctx) {
     }
 }
 #endif /* !RCRE_FREESTANDING */
-
-/* --- Source: slice.c --- */
-/**
- * @file slice.c
- * @brief Zero-Copy Fat-Pointer Byte Slices & Arena-Backed String Builder
- *
- * Satisfies SLC-REQ-01, SLC-REQ-02, and SLC-REQ-03.
- * Pure ISO C23, zero heap allocations, UBSan-clean on empty/NULL views,
- * and accelerated by rcre_hal SIMD byte-stream scanners.
- */
-
-#include <string.h>
-#include <limits.h>
-
-RCRE_ENFORCE_NO_HEAP_ALLOC()
-
-static inline bool slice_is_ascii_space(uint8_t c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
-}
-
-RCRE_Slice rcre_slice_empty(void) {
-    RCRE_Slice s = { .data = nullptr, .len = 0 };
-    return s;
-}
-
-RCRE_Slice rcre_slice_from_parts(const void* data, size_t len) {
-    if (!data || len == 0) {
-        return rcre_slice_empty();
-    }
-    RCRE_Slice s = { .data = (const uint8_t*)data, .len = len };
-    return s;
-}
-
-RCRE_Slice rcre_slice_from_cstr(const char* cstr) {
-    if (!cstr) {
-        return rcre_slice_empty();
-    }
-    size_t n = strlen(cstr);
-    if (n == 0) {
-        return rcre_slice_empty();
-    }
-    RCRE_Slice s = { .data = (const uint8_t*)cstr, .len = n };
-    return s;
-}
-
-RCRE_Slice rcre_slice_sub(RCRE_Slice s, size_t start, size_t end) {
-    if (!s.data || s.len == 0 || start >= s.len || start >= end) {
-        return rcre_slice_empty();
-    }
-    if (end > s.len) {
-        end = s.len;
-    }
-    RCRE_Slice out = { .data = s.data + start, .len = end - start };
-    return out;
-}
-
-bool rcre_slice_eq(RCRE_Slice a, RCRE_Slice b) {
-    if (a.len != b.len) {
-        return false;
-    }
-    if (a.len == 0) {
-        return true;
-    }
-    if (a.data == b.data) {
-        return true;
-    }
-    return memcmp(a.data, b.data, a.len) == 0;
-}
-
-bool rcre_slice_eq_cstr(RCRE_Slice a, const char* cstr) {
-    return rcre_slice_eq(a, rcre_slice_from_cstr(cstr));
-}
-
-bool rcre_slice_starts_with(RCRE_Slice s, RCRE_Slice prefix) {
-    if (prefix.len == 0) {
-        return true;
-    }
-    if (prefix.len > s.len) {
-        return false;
-    }
-    return memcmp(s.data, prefix.data, prefix.len) == 0;
-}
-
-bool rcre_slice_ends_with(RCRE_Slice s, RCRE_Slice suffix) {
-    if (suffix.len == 0) {
-        return true;
-    }
-    if (suffix.len > s.len) {
-        return false;
-    }
-    return memcmp(s.data + (s.len - suffix.len), suffix.data, suffix.len) == 0;
-}
-
-RCRE_Slice rcre_slice_trim_ascii(RCRE_Slice s) {
-    if (!s.data || s.len == 0) {
-        return rcre_slice_empty();
-    }
-    size_t start = 0;
-    size_t end = s.len;
-    while (start < end && slice_is_ascii_space(s.data[start])) {
-        start++;
-    }
-    while (end > start && slice_is_ascii_space(s.data[end - 1])) {
-        end--;
-    }
-    return rcre_slice_sub(s, start, end);
-}
-
-size_t rcre_slice_find_byte(RCRE_Slice s, uint8_t needle) {
-    if (!s.data || s.len == 0) {
-        return RCRE_NPOS;
-    }
-    return rcre_hal.find_byte(s.data, s.len, needle);
-}
-
-size_t rcre_slice_rfind_byte(RCRE_Slice s, uint8_t needle) {
-    if (!s.data || s.len == 0) {
-        return RCRE_NPOS;
-    }
-    size_t i = s.len;
-    while (i > 0) {
-        i--;
-        if (s.data[i] == needle) {
-            return i;
-        }
-    }
-    return RCRE_NPOS;
-}
-
-size_t rcre_slice_count_byte(RCRE_Slice s, uint8_t needle) {
-    if (!s.data || s.len == 0) {
-        return 0;
-    }
-    return rcre_hal.count_byte(s.data, s.len, needle);
-}
-
-RCRE_SlicePair rcre_slice_split_once_byte(RCRE_Slice s, uint8_t delim) {
-    size_t pos = rcre_slice_find_byte(s, delim);
-    if (pos == RCRE_NPOS) {
-        RCRE_SlicePair p = { .head = s, .tail = rcre_slice_empty(), .found = false };
-        return p;
-    }
-    RCRE_SlicePair p = {
-        .head  = rcre_slice_sub(s, 0, pos),
-        .tail  = rcre_slice_sub(s, pos + 1, s.len),
-        .found = true
-    };
-    return p;
-}
-
-RCRE_SlicePair rcre_slice_split_once(RCRE_Slice s, RCRE_Slice delim) {
-    if (delim.len == 0) {
-        RCRE_SlicePair p = { .head = rcre_slice_empty(), .tail = s, .found = true };
-        return p;
-    }
-    if (delim.len == 1) {
-        return rcre_slice_split_once_byte(s, delim.data[0]);
-    }
-    if (!s.data || s.len < delim.len) {
-        RCRE_SlicePair p = { .head = s, .tail = rcre_slice_empty(), .found = false };
-        return p;
-    }
-
-    uint8_t first = delim.data[0];
-    size_t search_limit = s.len - delim.len + 1;
-    size_t offset = 0;
-
-    while (offset < search_limit) {
-        size_t rel = rcre_hal.find_byte(s.data + offset, search_limit - offset, first);
-        if (rel == RCRE_NPOS) {
-            break;
-        }
-        size_t candidate = offset + rel;
-        if (memcmp(s.data + candidate + 1, delim.data + 1, delim.len - 1) == 0) {
-            RCRE_SlicePair p = {
-                .head  = rcre_slice_sub(s, 0, candidate),
-                .tail  = rcre_slice_sub(s, candidate + delim.len, s.len),
-                .found = true
-            };
-            return p;
-        }
-        offset = candidate + 1;
-    }
-
-    RCRE_SlicePair p = { .head = s, .tail = rcre_slice_empty(), .found = false };
-    return p;
-}
-
-bool rcre_slice_parse_u64(RCRE_Slice s, uint64_t* out_val) {
-    if (!out_val || !s.data || s.len == 0) {
-        return false;
-    }
-    size_t idx = 0;
-    if (s.data[0] == '+') {
-        idx++;
-        if (idx == s.len) return false;
-    }
-    uint64_t acc = 0;
-    for (; idx < s.len; ++idx) {
-        uint8_t c = s.data[idx];
-        if (c < '0' || c > '9') {
-            return false;
-        }
-        uint64_t digit = (uint64_t)(c - '0');
-        if (acc > (UINT64_MAX - digit) / 10ULL) {
-            return false; /* Overflow */
-        }
-        acc = acc * 10ULL + digit;
-    }
-    *out_val = acc;
-    return true;
-}
-
-bool rcre_slice_parse_i64(RCRE_Slice s, int64_t* out_val) {
-    if (!out_val || !s.data || s.len == 0) {
-        return false;
-    }
-    bool neg = false;
-    size_t idx = 0;
-    if (s.data[0] == '-') {
-        neg = true;
-        idx++;
-    } else if (s.data[0] == '+') {
-        idx++;
-    }
-    if (idx >= s.len) {
-        return false;
-    }
-    uint64_t mag = 0;
-    if (!rcre_slice_parse_u64(rcre_slice_sub(s, idx, s.len), &mag)) {
-        return false;
-    }
-    if (neg) {
-        const uint64_t max_neg = (uint64_t)INT64_MAX + 1ULL;
-        if (mag > max_neg) return false;
-        if (mag == max_neg) {
-            *out_val = INT64_MIN;
-        } else {
-            *out_val = -(int64_t)mag;
-        }
-    } else {
-        if (mag > (uint64_t)INT64_MAX) return false;
-        *out_val = (int64_t)mag;
-    }
-    return true;
-}
-
-char* rcre_arena_cstr_dup(RCRE_Arena* arena, RCRE_Slice s) {
-    if (!arena) {
-        return nullptr;
-    }
-    char* out = (char*)rcre_arena_alloc(arena, s.len + 1, 8);
-    if (!out) {
-        return nullptr;
-    }
-    if (s.len > 0 && s.data) {
-        memcpy(out, s.data, s.len);
-    }
-    out[s.len] = '\0';
-    return out;
-}
-
-/* ========================================================================= */
-/* Arena-Backed String Builder                                               */
-/* ========================================================================= */
-
-static bool slice_sb_reserve(RCRE_StrBuilder* sb, size_t extra) {
-    if (!sb || sb->overflow) {
-        return false;
-    }
-    if (extra > SIZE_MAX - sb->len - 1) {
-        sb->overflow = true;
-        return false;
-    }
-    size_t needed = sb->len + extra + 1; /* Always keep room for trailing NUL */
-    if (needed <= sb->cap) {
-        return true;
-    }
-    if (!sb->arena) {
-        sb->overflow = true;
-        return false;
-    }
-
-    size_t new_cap = (sb->cap == 0) ? 64 : sb->cap;
-    while (new_cap < needed) {
-        if (new_cap > SIZE_MAX / 2) {
-            new_cap = needed;
-            break;
-        }
-        new_cap *= 2;
-    }
-
-    /* Fast path: extend in-place if this builder sits at the tip of the arena */
-    if (sb->buf && (sb->buf + sb->cap == sb->arena->buffer + sb->arena->offset)) {
-        size_t delta = new_cap - sb->cap;
-        if (sb->arena->offset + delta <= sb->arena->capacity) {
-            sb->arena->offset += delta;
-            if (sb->arena->offset > sb->arena->high_watermark) {
-                sb->arena->high_watermark = sb->arena->offset;
-            }
-            sb->cap = new_cap;
-            return true;
-        }
-    }
-
-    uint8_t* next_buf = (uint8_t*)rcre_arena_alloc(sb->arena, new_cap, 8);
-    if (!next_buf) {
-        sb->overflow = true;
-        return false;
-    }
-    if (sb->len > 0 && sb->buf) {
-        memcpy(next_buf, sb->buf, sb->len);
-    }
-    next_buf[sb->len] = '\0';
-    sb->buf = next_buf;
-    sb->cap = new_cap;
-    return true;
-}
-
-RCRE_StrBuilder rcre_sb_init(RCRE_Arena* arena, size_t initial_cap) {
-    RCRE_StrBuilder sb = {
-        .buf      = nullptr,
-        .len      = 0,
-        .cap      = 0,
-        .arena    = arena,
-        .overflow = (arena == nullptr)
-    };
-    if (arena && initial_cap > 0) {
-        size_t alloc_cap = initial_cap + 1;
-        uint8_t* mem = (uint8_t*)rcre_arena_alloc(arena, alloc_cap, 8);
-        if (mem) {
-            mem[0] = '\0';
-            sb.buf = mem;
-            sb.cap = alloc_cap;
-        } else {
-            sb.overflow = true;
-        }
-    }
-    return sb;
-}
-
-bool rcre_sb_append_slice(RCRE_StrBuilder* sb, RCRE_Slice s) {
-    if (!sb || sb->overflow) {
-        return false;
-    }
-    if (s.len == 0) {
-        return true;
-    }
-    if (!s.data) {
-        sb->overflow = true;
-        return false;
-    }
-    if (!slice_sb_reserve(sb, s.len)) {
-        return false;
-    }
-    memcpy(sb->buf + sb->len, s.data, s.len);
-    sb->len += s.len;
-    sb->buf[sb->len] = '\0';
-    return true;
-}
-
-bool rcre_sb_append_cstr(RCRE_StrBuilder* sb, const char* cstr) {
-    if (!cstr) {
-        return sb && !sb->overflow;
-    }
-    return rcre_sb_append_slice(sb, rcre_slice_from_cstr(cstr));
-}
-
-bool rcre_sb_append_byte(RCRE_StrBuilder* sb, uint8_t b) {
-    if (!slice_sb_reserve(sb, 1)) {
-        return false;
-    }
-    sb->buf[sb->len++] = b;
-    sb->buf[sb->len] = '\0';
-    return true;
-}
-
-bool rcre_sb_append_u64(RCRE_StrBuilder* sb, uint64_t val) {
-    uint8_t tmp[24];
-    size_t n = 0;
-    do {
-        tmp[n++] = (uint8_t)('0' + (val % 10ULL));
-        val /= 10ULL;
-    } while (val > 0);
-
-    if (!slice_sb_reserve(sb, n)) {
-        return false;
-    }
-    for (size_t i = 0; i < n; ++i) {
-        sb->buf[sb->len++] = tmp[n - 1 - i];
-    }
-    sb->buf[sb->len] = '\0';
-    return true;
-}
-
-bool rcre_sb_append_i64(RCRE_StrBuilder* sb, int64_t val) {
-    if (val < 0) {
-        if (!rcre_sb_append_byte(sb, '-')) {
-            return false;
-        }
-        uint64_t mag = (val == INT64_MIN) ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)(-val);
-        return rcre_sb_append_u64(sb, mag);
-    }
-    return rcre_sb_append_u64(sb, (uint64_t)val);
-}
-
-RCRE_Slice rcre_sb_to_slice(const RCRE_StrBuilder* sb) {
-    if (!sb || sb->overflow || !sb->buf || sb->len == 0) {
-        return rcre_slice_empty();
-    }
-    RCRE_Slice s = { .data = sb->buf, .len = sb->len };
-    return s;
-}
-
-char* rcre_sb_to_cstr(RCRE_StrBuilder* sb) {
-    if (!sb || sb->overflow) {
-        return nullptr;
-    }
-    if (!sb->buf) {
-        if (!slice_sb_reserve(sb, 0)) {
-            return nullptr;
-        }
-    }
-    sb->buf[sb->len] = '\0';
-    return (char*)sb->buf;
-}
-
-/* --- Source: str.c --- */
-/**
- * @file str.c
- * @brief RCRE Safe, Zero-Malloc, SIMD-Accelerated C23 String Library
- *
- * Satisfies STR-REQ-01 through STR-REQ-06.
- * Pure ISO C23, zero heap allocations, freestanding-clean (-DRCRE_FREESTANDING),
- * UBSan/ASan-clean on empty/NULL/unaligned slices, and HAL-SIMD accelerated.
- */
-
-#include <string.h>
-
-RCRE_ENFORCE_NO_HEAP_ALLOC()
-
-/* ========================================================================= */
-/* Internal Helpers (namespaced with rcre_str__ for amalgamation uniqueness) */
-/* ========================================================================= */
-
-static inline uint64_t rcre_str__f64_to_bits(double v) {
-    uint64_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    return bits;
-}
-
-static inline double rcre_str__bits_to_f64(uint64_t bits) {
-    double v = 0.0;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
-static inline bool rcre_str__f64_isnan(double v) {
-    uint64_t b = rcre_str__f64_to_bits(v);
-    return ((b >> 52) & 0x7FFULL) == 0x7FFULL && (b & 0x000FFFFFFFFFFFFFULL) != 0ULL;
-}
-
-static inline bool rcre_str__f64_isinf(double v) {
-    uint64_t b = rcre_str__f64_to_bits(v);
-    return ((b >> 52) & 0x7FFULL) == 0x7FFULL && (b & 0x000FFFFFFFFFFFFFULL) == 0ULL;
-}
-
-static inline bool rcre_str__f64_signbit(double v) {
-    return (rcre_str__f64_to_bits(v) >> 63) != 0ULL;
-}
-
-static double rcre_str__pow10_u32(unsigned int exp) {
-    double res = 1.0;
-    double base = 10.0;
-    while (exp > 0U) {
-        if (exp & 1U) res *= base;
-        base *= base;
-        exp >>= 1;
-    }
-    return res;
-}
-
-static inline bool rcre_str__is_ascii_space(uint8_t c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
-}
-
-static inline uint8_t rcre_str__to_lower_byte(uint8_t c) {
-    return (c >= 'A' && c <= 'Z') ? (uint8_t)(c + 32U) : c;
-}
-
-static inline bool rcre_str__is_path_sep(uint8_t c) {
-    return c == '/' || c == '\\';
-}
-
-static inline size_t rcre_str__next_pow2(size_t v) {
-    if (v <= 16U) return 16U;
-    v--;
-    v |= v >> 1;
-    v |= v >> 2;
-    v |= v >> 4;
-    v |= v >> 8;
-    v |= v >> 16;
-#if SIZE_MAX > 0xFFFFFFFFULL
-    v |= v >> 32;
-#endif
-    return (v == SIZE_MAX) ? 0U : (v + 1U);
-}
-
-/* SplitMix64-inspired finalizer over fast 64-bit mixing (deterministic, zero-dep) */
-static inline uint64_t rcre_str__mix64(uint64_t x) {
-    x ^= x >> 30;
-    x *= 0xbf58476d1ce4e5b9ULL;
-    x ^= x >> 27;
-    x *= 0x94d049bb133111ebULL;
-    x ^= x >> 31;
-    return x;
-}
-
-static inline uint64_t rcre_str__load_u64_le(const uint8_t* p) {
-    uint64_t v = 0;
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-/* Sink abstraction for freestanding formatting into either RCRE_StrBuf or RCRE_StrBuilder */
-typedef struct {
-    RCRE_StrBuf*     strbuf;
-    RCRE_StrBuilder* builder;
-} rcre_str__sink;
-
-static bool rcre_str__sink_write(rcre_str__sink* sink, const uint8_t* bytes, size_t n) {
-    if (n == 0) {
-        return true;
-    }
-    if (sink->strbuf) {
-        return rcre_strbuf_append(sink->strbuf, rcre_slice_from_parts(bytes, n));
-    }
-    return rcre_sb_append_slice(sink->builder, rcre_slice_from_parts(bytes, n));
-}
-
-static bool rcre_str__sink_byte(rcre_str__sink* sink, uint8_t b) {
-    return rcre_str__sink_write(sink, &b, 1);
-}
-
-static bool rcre_str__sink_pad(rcre_str__sink* sink, uint8_t ch, size_t count) {
-    uint8_t chunk[32];
-    memset(chunk, ch, sizeof(chunk));
-    while (count > 0) {
-        size_t step = (count < sizeof(chunk)) ? count : sizeof(chunk);
-        if (!rcre_str__sink_write(sink, chunk, step)) {
-            return false;
-        }
-        count -= step;
-    }
-    return true;
-}
-
-static bool rcre_str__sink_write_aligned(
-    rcre_str__sink* sink,
-    const uint8_t* bytes,
-    size_t len,
-    size_t width,
-    bool left_align,
-    uint8_t pad_ch
-) {
-    size_t pad = (width > len) ? (width - len) : 0U;
-    if (!left_align && pad > 0) {
-        if (!rcre_str__sink_pad(sink, pad_ch, pad)) return false;
-    }
-    if (!rcre_str__sink_write(sink, bytes, len)) return false;
-    if (left_align && pad > 0) {
-        if (!rcre_str__sink_pad(sink, ' ', pad)) return false;
-    }
-    return true;
-}
-
-static size_t rcre_str__u64_to_dec(uint64_t val, uint8_t out[24]) {
-    uint8_t rev[24];
-    size_t n = 0;
-    do {
-        rev[n++] = (uint8_t)('0' + (val % 10ULL));
-        val /= 10ULL;
-    } while (val > 0);
-    for (size_t i = 0; i < n; ++i) {
-        out[i] = rev[n - 1U - i];
-    }
-    return n;
-}
-
-static size_t rcre_str__u64_to_hex(uint64_t val, bool uppercase, uint8_t out[24]) {
-    const char* digits = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
-    uint8_t rev[24];
-    size_t n = 0;
-    do {
-        rev[n++] = (uint8_t)digits[val & 0xFULL];
-        val >>= 4;
-    } while (val > 0);
-    for (size_t i = 0; i < n; ++i) {
-        out[i] = rev[n - 1U - i];
-    }
-    return n;
-}
-
-static bool rcre_str__sink_f64(rcre_str__sink* sink, double val, int precision) {
-    if (precision < 0) precision = 6;
-    if (precision > 15) precision = 15;
-
-    if (rcre_str__f64_isnan(val)) {
-        return rcre_str__sink_write(sink, (const uint8_t*)"nan", 3);
-    }
-    if (rcre_str__f64_signbit(val)) {
-        if (!rcre_str__sink_byte(sink, '-')) return false;
-        val = -val;
-    }
-    if (rcre_str__f64_isinf(val)) {
-        return rcre_str__sink_write(sink, (const uint8_t*)"inf", 3);
-    }
-
-    /* Fall back to scientific notation for huge magnitudes that overflow uint64 */
-    if (val >= 1e18) {
-        int exp10 = 0;
-        double m = val;
-        while (m >= 10.0) { m /= 10.0; exp10++; }
-        if (!rcre_str__sink_f64(sink, m, precision)) return false;
-        if (!rcre_str__sink_byte(sink, 'e')) return false;
-        if (!rcre_str__sink_byte(sink, '+')) return false;
-        uint8_t ebuf[24];
-        size_t elen = rcre_str__u64_to_dec((uint64_t)exp10, ebuf);
-        if (elen < 2) {
-            if (!rcre_str__sink_byte(sink, '0')) return false;
-        }
-        return rcre_str__sink_write(sink, ebuf, elen);
-    }
-
-    static const double pow10_tbl[16] = {
-        1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
-        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
-    };
-    double scale = pow10_tbl[precision];
-
-    uint64_t whole = (uint64_t)val;
-    double frac_d = (val - (double)whole) * scale + 0.5;
-    uint64_t frac = (uint64_t)frac_d;
-    uint64_t scale_u = (uint64_t)scale;
-    if (precision == 0) {
-        if (frac >= 1ULL) {
-            whole += 1ULL;
-        }
-    } else if (frac >= scale_u) {
-        whole += 1ULL;
-        frac -= scale_u;
-    }
-
-    uint8_t wbuf[24];
-    size_t wlen = rcre_str__u64_to_dec(whole, wbuf);
-    if (!rcre_str__sink_write(sink, wbuf, wlen)) return false;
-
-    if (precision > 0) {
-        if (!rcre_str__sink_byte(sink, '.')) return false;
-        uint8_t fbuf[24];
-        size_t flen = rcre_str__u64_to_dec(frac, fbuf);
-        if ((size_t)precision > flen) {
-            if (!rcre_str__sink_pad(sink, '0', (size_t)precision - flen)) return false;
-        }
-        if (!rcre_str__sink_write(sink, fbuf, flen)) return false;
-    }
-    return true;
-}
-
-static bool rcre_str__sink_vfmt(rcre_str__sink* sink, const char* fmt, va_list ap) {
-    if (!fmt) {
-        return true;
-    }
-    bool ok = true;
-    const uint8_t* p = (const uint8_t*)fmt;
-
-    while (*p != '\0') {
-        const uint8_t* lit_start = p;
-        while (*p != '\0' && *p != '%') {
-            p++;
-        }
-        if (p > lit_start) {
-            if (!rcre_str__sink_write(sink, lit_start, (size_t)(p - lit_start))) {
-                ok = false;
-            }
-        }
-        if (*p == '\0') break;
-        p++; /* skip '%' */
-
-        if (*p == '%') {
-            if (!rcre_str__sink_byte(sink, '%')) ok = false;
-            p++;
-            continue;
-        }
-
-        /* Flags */
-        bool left_align = false;
-        bool zero_pad = false;
-        while (*p == '-' || *p == '0') {
-            if (*p == '-') left_align = true;
-            if (*p == '0') zero_pad = true;
-            p++;
-        }
-        if (left_align) zero_pad = false;
-
-        /* Width (supports numeric literal or dynamic '*') */
-        size_t width = 0;
-        if (*p == '*') {
-            p++;
-            int dyn_w = va_arg(ap, int);
-            if (dyn_w < 0) {
-                left_align = true;
-                zero_pad = false;
-                uint64_t mag = (uint64_t)(-(int64_t)dyn_w);
-                width = (mag > 4096U) ? 4096U : (size_t)mag;
-            } else {
-                width = ((size_t)dyn_w > 4096U) ? 4096U : (size_t)dyn_w;
-            }
-        } else {
-            while (*p >= '0' && *p <= '9') {
-                if (width < 4096U) {
-                    width = width * 10U + (size_t)(*p - '0');
-                }
-                p++;
-            }
-        }
-
-        /* Precision (supports numeric literal or dynamic '.*') */
-        int precision = -1;
-        if (*p == '.') {
-            p++;
-            if (*p == '*') {
-                p++;
-                int dyn_p = va_arg(ap, int);
-                precision = (dyn_p < 0) ? -1 : dyn_p;
-            } else {
-                precision = 0;
-                while (*p >= '0' && *p <= '9') {
-                    if (precision < 1000) {
-                        precision = precision * 10 + (int)(*p - '0');
-                    }
-                    p++;
-                }
-            }
-        }
-
-        /* Length modifier: l, ll, z */
-        int len_mod = 0; /* 0=default, 1=l, 2=ll, 3=z */
-        if (*p == 'l') {
-            p++;
-            if (*p == 'l') { len_mod = 2; p++; }
-            else           { len_mod = 1; }
-        } else if (*p == 'z') {
-            len_mod = 3;
-            p++;
-        }
-
-        uint8_t spec = *p;
-        if (spec == '\0') break;
-        p++;
-
-        uint8_t pad_ch = zero_pad ? (uint8_t)'0' : (uint8_t)' ';
-
-        switch (spec) {
-            case 'c': {
-                uint8_t ch = (uint8_t)va_arg(ap, int);
-                if (!rcre_str__sink_write_aligned(sink, &ch, 1, width, left_align, ' ')) ok = false;
-                break;
-            }
-            case 's': {
-                const char* cs = va_arg(ap, const char*);
-                RCRE_Slice s;
-                if (!cs) {
-                    s = RCRE_STR("(null)");
-                    if (precision >= 0 && (size_t)precision < s.len) {
-                        s.len = (size_t)precision;
-                    }
-                } else if (precision >= 0) {
-                    /* Bounded scan: never reads past precision bytes (ASan-safe for non-NUL slices) */
-                    size_t limit = (size_t)precision;
-                    size_t n = 0;
-                    while (n < limit && cs[n] != '\0') {
-                        n++;
-                    }
-                    s = (RCRE_Slice){ .data = (const uint8_t*)cs, .len = n };
-                } else {
-                    s = rcre_slice_from_cstr(cs);
-                }
-                if (!rcre_str__sink_write_aligned(sink, s.data, s.len, width, left_align, ' ')) ok = false;
-                break;
-            }
-            case 'S': {
-                RCRE_Slice s = va_arg(ap, RCRE_Slice);
-                if (precision >= 0 && (size_t)precision < s.len) {
-                    s.len = (size_t)precision;
-                }
-                if (!rcre_str__sink_write_aligned(sink, s.data, s.len, width, left_align, ' ')) ok = false;
-                break;
-            }
-            case 'd':
-            case 'i': {
-                int64_t val = 0;
-                if (len_mod == 2)      val = (int64_t)va_arg(ap, long long);
-                else if (len_mod == 1) val = (int64_t)va_arg(ap, long);
-                else if (len_mod == 3) val = (int64_t)va_arg(ap, ptrdiff_t);
-                else                   val = (int64_t)va_arg(ap, int);
-
-                uint8_t num[32];
-                size_t n = 0;
-                uint64_t mag = 0;
-                bool neg = (val < 0);
-                if (neg) {
-                    mag = (val == INT64_MIN) ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)(-val);
-                } else {
-                    mag = (uint64_t)val;
-                }
-                if (neg && !zero_pad) {
-                    num[n++] = '-';
-                }
-                n += rcre_str__u64_to_dec(mag, num + n);
-                if (neg && zero_pad) {
-                    if (!rcre_str__sink_byte(sink, '-')) ok = false;
-                    size_t adj_w = (width > 0) ? (width - 1U) : 0U;
-                    if (!rcre_str__sink_write_aligned(sink, num, n, adj_w, false, '0')) ok = false;
-                } else {
-                    if (!rcre_str__sink_write_aligned(sink, num, n, width, left_align, pad_ch)) ok = false;
-                }
-                break;
-            }
-            case 'u': {
-                uint64_t val = 0;
-                if (len_mod == 2)      val = (uint64_t)va_arg(ap, unsigned long long);
-                else if (len_mod == 1) val = (uint64_t)va_arg(ap, unsigned long);
-                else if (len_mod == 3) val = (uint64_t)va_arg(ap, size_t);
-                else                   val = (uint64_t)va_arg(ap, unsigned int);
-
-                uint8_t num[24];
-                size_t n = rcre_str__u64_to_dec(val, num);
-                if (!rcre_str__sink_write_aligned(sink, num, n, width, left_align, pad_ch)) ok = false;
-                break;
-            }
-            case 'x':
-            case 'X': {
-                uint64_t val = 0;
-                if (len_mod == 2)      val = (uint64_t)va_arg(ap, unsigned long long);
-                else if (len_mod == 1) val = (uint64_t)va_arg(ap, unsigned long);
-                else if (len_mod == 3) val = (uint64_t)va_arg(ap, size_t);
-                else                   val = (uint64_t)va_arg(ap, unsigned int);
-
-                uint8_t num[24];
-                size_t n = rcre_str__u64_to_hex(val, spec == 'X', num);
-                if (!rcre_str__sink_write_aligned(sink, num, n, width, left_align, pad_ch)) ok = false;
-                break;
-            }
-            case 'p': {
-                uintptr_t ptr = (uintptr_t)va_arg(ap, const void*);
-                uint8_t num[26];
-                num[0] = '0';
-                num[1] = 'x';
-                size_t n = 2U + rcre_str__u64_to_hex((uint64_t)ptr, false, num + 2);
-                if (!rcre_str__sink_write_aligned(sink, num, n, width, left_align, ' ')) ok = false;
-                break;
-            }
-            case 'f':
-            case 'F': {
-                double val = va_arg(ap, double);
-                uint8_t tmp[96];
-                RCRE_StrBuf local = rcre_strbuf_init(tmp, sizeof(tmp));
-                rcre_str__sink local_sink = { .strbuf = &local, .builder = nullptr };
-                (void)rcre_str__sink_f64(&local_sink, val, precision);
-                if (!rcre_str__sink_write_aligned(sink, local.data, local.len, width, left_align, pad_ch)) {
-                    ok = false;
-                }
-                break;
-            }
-            default: {
-                uint8_t raw[2] = { '%', spec };
-                if (!rcre_str__sink_write(sink, raw, 2)) ok = false;
-                break;
-            }
-        }
-    }
-    return ok;
-}
-
-/* ========================================================================= */
-/* 1. RCRE_StrBuf — Fixed-Capacity Bounded Buffer (STR-REQ-02)               */
-/* ========================================================================= */
-
-RCRE_StrBuf rcre_strbuf_init(void* backing, size_t cap) {
-    RCRE_StrBuf sb = {
-        .data      = (backing && cap > 0) ? (uint8_t*)backing : nullptr,
-        .len       = 0,
-        .cap       = (backing && cap > 0) ? cap : 0,
-        .truncated = false
-    };
-    if (sb.data) {
-        sb.data[0] = '\0';
-    }
-    return sb;
-}
-
-void rcre_strbuf_reset(RCRE_StrBuf* sb) {
-    if (!sb) return;
-    sb->len = 0;
-    sb->truncated = false;
-    if (sb->data && sb->cap > 0) {
-        sb->data[0] = '\0';
-    }
-}
-
-bool rcre_strbuf_copy(RCRE_StrBuf* sb, RCRE_Slice src) {
-    if (!sb) return false;
-    rcre_strbuf_reset(sb);
-    return rcre_strbuf_append(sb, src);
-}
-
-bool rcre_strbuf_copy_cstr(RCRE_StrBuf* sb, const char* cstr) {
-    return rcre_strbuf_copy(sb, rcre_slice_from_cstr(cstr));
-}
-
-bool rcre_strbuf_copy_utf8(RCRE_StrBuf* sb, RCRE_Slice src) {
-    if (!sb) return false;
-    rcre_strbuf_reset(sb);
-    return rcre_strbuf_append_utf8(sb, src);
-}
-
-bool rcre_strbuf_append(RCRE_StrBuf* sb, RCRE_Slice src) {
-    if (!sb) return false;
-    if (src.len == 0) {
-        return !sb->truncated;
-    }
-    if (!src.data) {
-        sb->truncated = true;
-        return false;
-    }
-    if (!sb->data || sb->cap == 0) {
-        sb->truncated = true;
-        return false;
-    }
-    size_t max_payload = sb->cap - 1U;
-    size_t avail = (sb->len < max_payload) ? (max_payload - sb->len) : 0U;
-    size_t to_copy = (src.len <= avail) ? src.len : avail;
-    if (to_copy > 0) {
-        memmove(sb->data + sb->len, src.data, to_copy);
-        sb->len += to_copy;
-    }
-    sb->data[sb->len] = '\0';
-    if (to_copy < src.len) {
-        sb->truncated = true;
-        return false;
-    }
-    return !sb->truncated;
-}
-
-bool rcre_strbuf_append_cstr(RCRE_StrBuf* sb, const char* cstr) {
-    return rcre_strbuf_append(sb, rcre_slice_from_cstr(cstr));
-}
-
-bool rcre_strbuf_append_utf8(RCRE_StrBuf* sb, RCRE_Slice src) {
-    if (!sb) return false;
-    if (src.len == 0) return !sb->truncated;
-    if (!src.data || !sb->data || sb->cap == 0) {
-        sb->truncated = true;
-        return false;
-    }
-    size_t max_payload = sb->cap - 1U;
-    size_t avail = (sb->len < max_payload) ? (max_payload - sb->len) : 0U;
-    RCRE_Slice fit = rcre_utf8_truncate_bytes(src, avail);
-    if (fit.len > 0) {
-        memmove(sb->data + sb->len, fit.data, fit.len);
-        sb->len += fit.len;
-    }
-    sb->data[sb->len] = '\0';
-    if (fit.len < src.len) {
-        sb->truncated = true;
-        return false;
-    }
-    return !sb->truncated;
-}
-
-bool rcre_strbuf_append_byte(RCRE_StrBuf* sb, uint8_t b) {
-    return rcre_strbuf_append(sb, rcre_slice_from_parts(&b, 1));
-}
-
-bool rcre_strbuf_append_cp(RCRE_StrBuf* sb, uint32_t cp) {
-    uint8_t enc[4];
-    size_t n = rcre_utf8_encode(cp, enc);
-    if (n == 0) {
-        return false;
-    }
-    return rcre_strbuf_append(sb, rcre_slice_from_parts(enc, n));
-}
-
-bool rcre_strbuf_append_u64(RCRE_StrBuf* sb, uint64_t val) {
-    uint8_t buf[24];
-    size_t n = rcre_str__u64_to_dec(val, buf);
-    return rcre_strbuf_append(sb, rcre_slice_from_parts(buf, n));
-}
-
-bool rcre_strbuf_append_i64(RCRE_StrBuf* sb, int64_t val) {
-    if (val < 0) {
-        if (!rcre_strbuf_append_byte(sb, '-')) return false;
-        uint64_t mag = (val == INT64_MIN) ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)(-val);
-        return rcre_strbuf_append_u64(sb, mag);
-    }
-    return rcre_strbuf_append_u64(sb, (uint64_t)val);
-}
-
-bool rcre_strbuf_append_hex(RCRE_StrBuf* sb, uint64_t val, bool uppercase) {
-    uint8_t buf[24];
-    size_t n = rcre_str__u64_to_hex(val, uppercase, buf);
-    return rcre_strbuf_append(sb, rcre_slice_from_parts(buf, n));
-}
-
-bool rcre_strbuf_append_f64(RCRE_StrBuf* sb, double val, int precision) {
-    if (!sb) return false;
-    rcre_str__sink sink = { .strbuf = sb, .builder = nullptr };
-    return rcre_str__sink_f64(&sink, val, precision);
-}
-
-bool rcre_strbuf_vfmt(RCRE_StrBuf* sb, const char* fmt, va_list ap) {
-    if (!sb) return false;
-    rcre_str__sink sink = { .strbuf = sb, .builder = nullptr };
-    return rcre_str__sink_vfmt(&sink, fmt, ap);
-}
-
-bool rcre_strbuf_fmt(RCRE_StrBuf* sb, const char* fmt, ...) {
-    if (!sb) return false;
-    va_list ap;
-    va_start(ap, fmt);
-    bool ok = rcre_strbuf_vfmt(sb, fmt, ap);
-    va_end(ap);
-    return ok;
-}
-
-RCRE_Slice rcre_strbuf_as_slice(const RCRE_StrBuf* sb) {
-    if (!sb || !sb->data || sb->len == 0) {
-        return rcre_slice_empty();
-    }
-    return rcre_slice_from_parts(sb->data, sb->len);
-}
-
-const char* rcre_strbuf_cstr(const RCRE_StrBuf* sb) {
-    if (!sb || !sb->data || sb->cap == 0) {
-        return "";
-    }
-    return (const char*)sb->data;
-}
-
-bool rcre_cstr_copy_bounded(char* dst, size_t dst_cap, RCRE_Slice src) {
-    if (!dst || dst_cap == 0) {
-        return false;
-    }
-    RCRE_StrBuf sb = rcre_strbuf_init(dst, dst_cap);
-    return rcre_strbuf_copy_utf8(&sb, src);
-}
-
-/* ========================================================================= */
-/* 2. Expanded Zero-Copy Slice Operations (STR-REQ-03)                       */
-/* ========================================================================= */
-
-int rcre_slice_cmp(RCRE_Slice a, RCRE_Slice b) {
-    size_t min_len = (a.len < b.len) ? a.len : b.len;
-    if (min_len > 0 && a.data != b.data) {
-        int c = memcmp(a.data, b.data, min_len);
-        if (c != 0) return (c < 0) ? -1 : 1;
-    }
-    if (a.len < b.len) return -1;
-    if (a.len > b.len) return 1;
-    return 0;
-}
-
-bool rcre_slice_eq_ascii_ci(RCRE_Slice a, RCRE_Slice b) {
-    if (a.len != b.len) return false;
-    if (a.len == 0 || a.data == b.data) return true;
-    for (size_t i = 0; i < a.len; ++i) {
-        if (rcre_str__to_lower_byte(a.data[i]) != rcre_str__to_lower_byte(b.data[i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-int rcre_slice_cmp_ascii_ci(RCRE_Slice a, RCRE_Slice b) {
-    size_t min_len = (a.len < b.len) ? a.len : b.len;
-    for (size_t i = 0; i < min_len; ++i) {
-        uint8_t ca = rcre_str__to_lower_byte(a.data[i]);
-        uint8_t cb = rcre_str__to_lower_byte(b.data[i]);
-        if (ca != cb) return (ca < cb) ? -1 : 1;
-    }
-    if (a.len < b.len) return -1;
-    if (a.len > b.len) return 1;
-    return 0;
-}
-
-uint64_t rcre_slice_hash64_seeded(RCRE_Slice s, uint64_t seed) {
-    uint64_t h = seed ^ (0x9e3779b97f4a7c15ULL * ((uint64_t)s.len + 1ULL));
-    if (!s.data || s.len == 0) {
-        return rcre_str__mix64(h);
-    }
-    size_t i = 0;
-    for (; i + 8U <= s.len; i += 8U) {
-        uint64_t k = rcre_str__load_u64_le(s.data + i);
-        h = rcre_str__mix64(h ^ k);
-    }
-    if (i < s.len) {
-        uint64_t tail = 0;
-        size_t rem = s.len - i;
-        for (size_t b = 0; b < rem; ++b) {
-            tail |= ((uint64_t)s.data[i + b]) << (b * 8U);
-        }
-        h = rcre_str__mix64(h ^ tail);
-    }
-    return rcre_str__mix64(h);
-}
-
-uint64_t rcre_slice_hash64(RCRE_Slice s) {
-    return rcre_slice_hash64_seeded(s, 0xcbf29ce484222325ULL);
-}
-
-size_t rcre_slice_find(RCRE_Slice hay, RCRE_Slice needle) {
-    if (needle.len == 0) {
-        return 0;
-    }
-    if (!hay.data || !needle.data || needle.len > hay.len) {
-        return RCRE_NPOS;
-    }
-    if (needle.len == 1) {
-        return rcre_hal.find_byte(hay.data, hay.len, needle.data[0]);
-    }
-    return rcre_hal.find_substr(hay.data, hay.len, needle.data, needle.len);
-}
-
-size_t rcre_slice_rfind(RCRE_Slice hay, RCRE_Slice needle) {
-    if (needle.len == 0) {
-        return hay.len;
-    }
-    if (!hay.data || !needle.data || needle.len > hay.len) {
-        return RCRE_NPOS;
-    }
-    if (needle.len == 1) {
-        return rcre_slice_rfind_byte(hay, needle.data[0]);
-    }
-    uint8_t first = needle.data[0];
-    uint8_t last = needle.data[needle.len - 1U];
-    size_t i = hay.len - needle.len + 1U;
-    while (i > 0) {
-        i--;
-        if (hay.data[i] == first && hay.data[i + needle.len - 1U] == last) {
-            if (needle.len == 2 || memcmp(hay.data + i + 1, needle.data + 1, needle.len - 2U) == 0) {
-                return i;
-            }
-        }
-    }
-    return RCRE_NPOS;
-}
-
-bool rcre_slice_contains(RCRE_Slice hay, RCRE_Slice needle) {
-    return rcre_slice_find(hay, needle) != RCRE_NPOS;
-}
-
-size_t rcre_slice_find_any_byte(RCRE_Slice s, RCRE_Slice charset) {
-    if (!s.data || s.len == 0 || !charset.data || charset.len == 0) {
-        return RCRE_NPOS;
-    }
-    uint8_t lut[256];
-    memset(lut, 0, sizeof(lut));
-    for (size_t j = 0; j < charset.len; ++j) {
-        lut[charset.data[j]] = 1U;
-    }
-    for (size_t i = 0; i < s.len; ++i) {
-        if (lut[s.data[i]]) return i;
-    }
-    return RCRE_NPOS;
-}
-
-size_t rcre_slice_span_bytes(RCRE_Slice s, RCRE_Slice charset) {
-    if (!s.data || s.len == 0 || !charset.data || charset.len == 0) {
-        return 0;
-    }
-    uint8_t lut[256];
-    memset(lut, 0, sizeof(lut));
-    for (size_t j = 0; j < charset.len; ++j) {
-        lut[charset.data[j]] = 1U;
-    }
-    size_t i = 0;
-    while (i < s.len && lut[s.data[i]]) {
-        i++;
-    }
-    return i;
-}
-
-RCRE_Slice rcre_slice_trim_left_ascii(RCRE_Slice s) {
-    if (!s.data || s.len == 0) return rcre_slice_empty();
-    size_t start = 0;
-    while (start < s.len && rcre_str__is_ascii_space(s.data[start])) {
-        start++;
-    }
-    return rcre_slice_sub(s, start, s.len);
-}
-
-RCRE_Slice rcre_slice_trim_right_ascii(RCRE_Slice s) {
-    if (!s.data || s.len == 0) return rcre_slice_empty();
-    size_t end = s.len;
-    while (end > 0 && rcre_str__is_ascii_space(s.data[end - 1U])) {
-        end--;
-    }
-    return rcre_slice_sub(s, 0, end);
-}
-
-RCRE_Slice rcre_slice_trim_chars(RCRE_Slice s, RCRE_Slice charset) {
-    if (!s.data || s.len == 0 || !charset.data || charset.len == 0) {
-        return s;
-    }
-    uint8_t lut[256];
-    memset(lut, 0, sizeof(lut));
-    for (size_t j = 0; j < charset.len; ++j) {
-        lut[charset.data[j]] = 1U;
-    }
-    size_t start = 0;
-    size_t end = s.len;
-    while (start < end && lut[s.data[start]]) start++;
-    while (end > start && lut[s.data[end - 1U]]) end--;
-    return rcre_slice_sub(s, start, end);
-}
-
-RCRE_Slice rcre_slice_strip_prefix(RCRE_Slice s, RCRE_Slice prefix, bool* stripped) {
-    if (rcre_slice_starts_with(s, prefix)) {
-        if (stripped) *stripped = true;
-        return rcre_slice_sub(s, prefix.len, s.len);
-    }
-    if (stripped) *stripped = false;
-    return s;
-}
-
-RCRE_Slice rcre_slice_strip_suffix(RCRE_Slice s, RCRE_Slice suffix, bool* stripped) {
-    if (rcre_slice_ends_with(s, suffix)) {
-        if (stripped) *stripped = true;
-        return rcre_slice_sub(s, 0, s.len - suffix.len);
-    }
-    if (stripped) *stripped = false;
-    return s;
-}
-
-RCRE_SplitIter rcre_split_byte_init(RCRE_Slice s, uint8_t delim) {
-    RCRE_SplitIter it = {
-        .rest       = s,
-        .delim      = rcre_slice_empty(),
-        .delim_byte = delim,
-        .use_byte   = true,
-        .done       = false
-    };
-    return it;
-}
-
-RCRE_SplitIter rcre_split_slice_init(RCRE_Slice s, RCRE_Slice delim) {
-    RCRE_SplitIter it = {
-        .rest       = s,
-        .delim      = delim,
-        .delim_byte = (delim.len == 1 && delim.data) ? delim.data[0] : 0,
-        .use_byte   = (delim.len == 1 && delim.data != nullptr),
-        .done       = false
-    };
-    return it;
-}
-
-bool rcre_split_next(RCRE_SplitIter* it, RCRE_Slice* out_token) {
-    if (!it || !out_token || it->done) {
-        return false;
-    }
-    if (it->use_byte) {
-        RCRE_SlicePair p = rcre_slice_split_once_byte(it->rest, it->delim_byte);
-        *out_token = p.head;
-        if (p.found) {
-            it->rest = p.tail;
-        } else {
-            it->rest = rcre_slice_empty();
-            it->done = true;
-        }
-        return true;
-    }
-    if (it->delim.len == 0) {
-        /* Empty delimiter yields the whole remaining slice once to avoid infinite loop */
-        *out_token = it->rest;
-        it->rest = rcre_slice_empty();
-        it->done = true;
-        return true;
-    }
-    size_t pos = rcre_slice_find(it->rest, it->delim);
-    if (pos == RCRE_NPOS) {
-        *out_token = it->rest;
-        it->rest = rcre_slice_empty();
-        it->done = true;
-        return true;
-    }
-    *out_token = rcre_slice_sub(it->rest, 0, pos);
-    it->rest = rcre_slice_sub(it->rest, pos + it->delim.len, it->rest.len);
-    return true;
-}
-
-bool rcre_split_line_next(RCRE_Slice* cursor, RCRE_Slice* out_line) {
-    if (!cursor || !out_line || !cursor->data || cursor->len == 0) {
-        return false;
-    }
-    size_t nl = rcre_slice_find_byte(*cursor, '\n');
-    RCRE_Slice line;
-    if (nl == RCRE_NPOS) {
-        line = *cursor;
-        *cursor = rcre_slice_empty();
-    } else {
-        line = rcre_slice_sub(*cursor, 0, nl);
-        *cursor = rcre_slice_sub(*cursor, nl + 1U, cursor->len);
-    }
-    if (line.len > 0 && line.data[line.len - 1U] == '\r') {
-        line = rcre_slice_sub(line, 0, line.len - 1U);
-    }
-    *out_line = line;
-    return true;
-}
-
-bool rcre_slice_parse_hex_u64(RCRE_Slice s, uint64_t* out_val) {
-    if (!out_val || !s.data || s.len == 0) return false;
-    size_t idx = 0;
-    if (s.len >= 2 && s.data[0] == '0' && (s.data[1] == 'x' || s.data[1] == 'X')) {
-        idx = 2;
-    }
-    if (idx >= s.len) return false;
-
-    uint64_t acc = 0;
-    for (; idx < s.len; ++idx) {
-        uint8_t c = s.data[idx];
-        uint64_t d = 0;
-        if (c >= '0' && c <= '9')      d = (uint64_t)(c - '0');
-        else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
-        else return false;
-
-        if (acc > (UINT64_MAX >> 4)) return false;
-        acc = (acc << 4) | d;
-    }
-    *out_val = acc;
-    return true;
-}
-
-bool rcre_slice_parse_bool(RCRE_Slice s, bool* out_val) {
-    if (!out_val) return false;
-    s = rcre_slice_trim_ascii(s);
-    if (rcre_slice_eq_ascii_ci(s, RCRE_STR("true")) ||
-        rcre_slice_eq_ascii_ci(s, RCRE_STR("1")) ||
-        rcre_slice_eq_ascii_ci(s, RCRE_STR("yes")) ||
-        rcre_slice_eq_ascii_ci(s, RCRE_STR("on"))) {
-        *out_val = true;
-        return true;
-    }
-    if (rcre_slice_eq_ascii_ci(s, RCRE_STR("false")) ||
-        rcre_slice_eq_ascii_ci(s, RCRE_STR("0")) ||
-        rcre_slice_eq_ascii_ci(s, RCRE_STR("no")) ||
-        rcre_slice_eq_ascii_ci(s, RCRE_STR("off"))) {
-        *out_val = false;
-        return true;
-    }
-    return false;
-}
-
-bool rcre_slice_parse_f64(RCRE_Slice s, double* out_val) {
-    if (!out_val) return false;
-    s = rcre_slice_trim_ascii(s);
-    if (!s.data || s.len == 0) return false;
-
-    size_t idx = 0;
-    bool neg = false;
-    if (s.data[idx] == '-') {
-        neg = true;
-        idx++;
-    } else if (s.data[idx] == '+') {
-        idx++;
-    }
-    if (idx >= s.len) return false;
-
-    RCRE_Slice rem = rcre_slice_sub(s, idx, s.len);
-    if (rcre_slice_eq_ascii_ci(rem, RCRE_STR("nan"))) {
-        uint64_t qnan = neg ? 0xFFF8000000000000ULL : 0x7FF8000000000000ULL;
-        *out_val = rcre_str__bits_to_f64(qnan);
-        return true;
-    }
-    if (rcre_slice_eq_ascii_ci(rem, RCRE_STR("inf")) ||
-        rcre_slice_eq_ascii_ci(rem, RCRE_STR("infinity"))) {
-        uint64_t infb = neg ? 0xFFF0000000000000ULL : 0x7FF0000000000000ULL;
-        *out_val = rcre_str__bits_to_f64(infb);
-        return true;
-    }
-
-    uint64_t mant = 0;
-    int digits = 0;
-    int sig_digits = 0;
-    int exp_adj = 0;
-    bool seen_dot = false;
-
-    while (idx < s.len) {
-        uint8_t c = s.data[idx];
-        if (c >= '0' && c <= '9') {
-            digits++;
-            if (sig_digits < 19) {
-                if (mant != 0 || c != '0') {
-                    mant = mant * 10ULL + (uint64_t)(c - '0');
-                    sig_digits++;
-                }
-                if (seen_dot) exp_adj--;
-            } else {
-                if (!seen_dot) exp_adj++;
-            }
-            idx++;
-        } else if (c == '.' && !seen_dot) {
-            seen_dot = true;
-            idx++;
-        } else {
-            break;
-        }
-    }
-
-    if (digits == 0) return false;
-
-    int exp10 = 0;
-    if (idx < s.len && (s.data[idx] == 'e' || s.data[idx] == 'E')) {
-        idx++;
-        bool eneg = false;
-        if (idx < s.len && (s.data[idx] == '-' || s.data[idx] == '+')) {
-            eneg = (s.data[idx] == '-');
-            idx++;
-        }
-        int edigits = 0;
-        int eval = 0;
-        while (idx < s.len && s.data[idx] >= '0' && s.data[idx] <= '9') {
-            edigits++;
-            if (eval < 10000) {
-                eval = eval * 10 + (int)(s.data[idx] - '0');
-            }
-            idx++;
-        }
-        if (edigits == 0) return false;
-        exp10 = eneg ? -eval : eval;
-    }
-
-    if (idx != s.len) return false;
-
-    int total_exp = exp10 + exp_adj;
-    if (mant == 0) {
-        *out_val = neg ? -0.0 : 0.0;
-        return true;
-    }
-    if (total_exp > 309) {
-        *out_val = rcre_str__bits_to_f64(neg ? 0xFFF0000000000000ULL : 0x7FF0000000000000ULL);
-        return true;
-    }
-    if (total_exp < -340) {
-        *out_val = neg ? -0.0 : 0.0;
-        return true;
-    }
-
-    /* Exact IEEE-754 double scaling for small exponents, binary exponentiation for large */
-    static const double exact_pow10[23] = {
-        1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
-        1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
-        1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
-    };
-    double res = (double)mant;
-    if (total_exp >= 0 && total_exp <= 22) {
-        res *= exact_pow10[total_exp];
-    } else if (total_exp < 0 && total_exp >= -22) {
-        res /= exact_pow10[-total_exp];
-    } else if (total_exp > 22) {
-        if (total_exp > 300) {
-            res *= 1e300;
-            res *= rcre_str__pow10_u32((unsigned int)(total_exp - 300));
-        } else {
-            res *= rcre_str__pow10_u32((unsigned int)total_exp);
-        }
-    } else {
-        /* Split negative exponents past -300 to avoid intermediate 1e309 Inf */
-        if (total_exp < -300) {
-            res /= 1e300;
-            res /= rcre_str__pow10_u32((unsigned int)(-total_exp - 300));
-        } else {
-            res /= rcre_str__pow10_u32((unsigned int)(-total_exp));
-        }
-    }
-
-    *out_val = neg ? -res : res;
-    return true;
-}
-
-/* ========================================================================= */
-/* 3. Expanded Arena String Builder & Transforms (STR-REQ-03)                */
-/* ========================================================================= */
-
-void rcre_sb_reset(RCRE_StrBuilder* sb) {
-    if (!sb) return;
-    sb->len = 0;
-    sb->overflow = (sb->arena == nullptr);
-    if (sb->buf && sb->cap > 0) {
-        sb->buf[0] = '\0';
-    }
-}
-
-bool rcre_sb_append_hex(RCRE_StrBuilder* sb, uint64_t val, bool uppercase) {
-    uint8_t buf[24];
-    size_t n = rcre_str__u64_to_hex(val, uppercase, buf);
-    return rcre_sb_append_slice(sb, rcre_slice_from_parts(buf, n));
-}
-
-bool rcre_sb_append_f64(RCRE_StrBuilder* sb, double val, int precision) {
-    if (!sb || sb->overflow) return false;
-    rcre_str__sink sink = { .strbuf = nullptr, .builder = sb };
-    return rcre_str__sink_f64(&sink, val, precision);
-}
-
-bool rcre_sb_append_cp(RCRE_StrBuilder* sb, uint32_t cp) {
-    uint8_t enc[4];
-    size_t n = rcre_utf8_encode(cp, enc);
-    if (n == 0) return false;
-    return rcre_sb_append_slice(sb, rcre_slice_from_parts(enc, n));
-}
-
-bool rcre_sb_append_repeat(RCRE_StrBuilder* sb, RCRE_Slice unit, size_t count) {
-    if (!sb || sb->overflow) return false;
-    if (unit.len == 0 || count == 0) return true;
-    for (size_t i = 0; i < count; ++i) {
-        if (!rcre_sb_append_slice(sb, unit)) return false;
-    }
-    return true;
-}
-
-bool rcre_sb_append_vfmt(RCRE_StrBuilder* sb, const char* fmt, va_list ap) {
-    if (!sb || sb->overflow) return false;
-    rcre_str__sink sink = { .strbuf = nullptr, .builder = sb };
-    return rcre_str__sink_vfmt(&sink, fmt, ap);
-}
-
-bool rcre_sb_append_fmt(RCRE_StrBuilder* sb, const char* fmt, ...) {
-    if (!sb || sb->overflow) return false;
-    va_list ap;
-    va_start(ap, fmt);
-    bool ok = rcre_sb_append_vfmt(sb, fmt, ap);
-    va_end(ap);
-    return ok;
-}
-
-bool rcre_sb_append_escape_json(RCRE_StrBuilder* sb, RCRE_Slice s) {
-    if (!sb || sb->overflow) return false;
-    static const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < s.len; ++i) {
-        uint8_t c = s.data[i];
-        switch (c) {
-            case '"':  if (!rcre_sb_append_slice(sb, RCRE_STR("\\\""))) return false; break;
-            case '\\': if (!rcre_sb_append_slice(sb, RCRE_STR("\\\\"))) return false; break;
-            case '\b': if (!rcre_sb_append_slice(sb, RCRE_STR("\\b")))  return false; break;
-            case '\f': if (!rcre_sb_append_slice(sb, RCRE_STR("\\f")))  return false; break;
-            case '\n': if (!rcre_sb_append_slice(sb, RCRE_STR("\\n")))  return false; break;
-            case '\r': if (!rcre_sb_append_slice(sb, RCRE_STR("\\r")))  return false; break;
-            case '\t': if (!rcre_sb_append_slice(sb, RCRE_STR("\\t")))  return false; break;
-            default:
-                if (c < 0x20U) {
-                    uint8_t esc[6] = { '\\', 'u', '0', '0', (uint8_t)hex[c >> 4], (uint8_t)hex[c & 0xFU] };
-                    if (!rcre_sb_append_slice(sb, rcre_slice_from_parts(esc, 6))) return false;
-                } else {
-                    if (!rcre_sb_append_byte(sb, c)) return false;
-                }
-                break;
-        }
-    }
-    return true;
-}
-
-bool rcre_sb_append_escape_csv(RCRE_StrBuilder* sb, RCRE_Slice s, uint8_t delim) {
-    if (!sb || sb->overflow) return false;
-    bool needs_quote = false;
-    for (size_t i = 0; i < s.len; ++i) {
-        uint8_t c = s.data[i];
-        if (c == delim || c == '"' || c == '\n' || c == '\r') {
-            needs_quote = true;
-            break;
-        }
-    }
-    if (!needs_quote) {
-        return rcre_sb_append_slice(sb, s);
-    }
-    if (!rcre_sb_append_byte(sb, '"')) return false;
-    for (size_t i = 0; i < s.len; ++i) {
-        if (s.data[i] == '"') {
-            if (!rcre_sb_append_slice(sb, RCRE_STR("\"\""))) return false;
-        } else {
-            if (!rcre_sb_append_byte(sb, s.data[i])) return false;
-        }
-    }
-    return rcre_sb_append_byte(sb, '"');
-}
-
-RCRE_Slice rcre_str_dup(RCRE_Arena* arena, RCRE_Slice s) {
-    if (!arena || s.len == 0 || !s.data) {
-        return rcre_slice_empty();
-    }
-    if (s.len > SIZE_MAX - 1U) {
-        return rcre_slice_empty();
-    }
-    uint8_t* dst = (uint8_t*)rcre_arena_alloc(arena, s.len + 1U, 8);
-    if (!dst) {
-        return rcre_slice_empty();
-    }
-    memcpy(dst, s.data, s.len);
-    dst[s.len] = '\0';
-    return rcre_slice_from_parts(dst, s.len);
-}
-
-RCRE_Slice rcre_str_concat(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b) {
-    if (!arena) return rcre_slice_empty();
-    if (a.len > SIZE_MAX - b.len - 1U) return rcre_slice_empty();
-    size_t total = a.len + b.len;
-    if (total == 0) return rcre_slice_empty();
-    uint8_t* dst = (uint8_t*)rcre_arena_alloc(arena, total + 1U, 8);
-    if (!dst) return rcre_slice_empty();
-    if (a.len > 0 && a.data) memcpy(dst, a.data, a.len);
-    if (b.len > 0 && b.data) memcpy(dst + a.len, b.data, b.len);
-    dst[total] = '\0';
-    return rcre_slice_from_parts(dst, total);
-}
-
-RCRE_Slice rcre_str_join(RCRE_Arena* arena, const RCRE_Slice* parts, size_t count, RCRE_Slice sep) {
-    if (!arena || !parts || count == 0) return rcre_slice_empty();
-    size_t total = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (parts[i].len > SIZE_MAX - total) return rcre_slice_empty();
-        total += parts[i].len;
-        if (i + 1U < count) {
-            if (sep.len > SIZE_MAX - total) return rcre_slice_empty();
-            total += sep.len;
-        }
-    }
-    if (total == 0 || total > SIZE_MAX - 1U) return rcre_slice_empty();
-    uint8_t* dst = (uint8_t*)rcre_arena_alloc(arena, total + 1U, 8);
-    if (!dst) return rcre_slice_empty();
-
-    size_t pos = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (parts[i].len > 0 && parts[i].data) {
-            memcpy(dst + pos, parts[i].data, parts[i].len);
-            pos += parts[i].len;
-        }
-        if (i + 1U < count && sep.len > 0 && sep.data) {
-            memcpy(dst + pos, sep.data, sep.len);
-            pos += sep.len;
-        }
-    }
-    dst[pos] = '\0';
-    return rcre_slice_from_parts(dst, pos);
-}
-
-RCRE_Slice rcre_str_replace_all(RCRE_Arena* arena, RCRE_Slice s, RCRE_Slice old_sub, RCRE_Slice new_sub) {
-    if (!arena || s.len == 0 || !s.data) return rcre_slice_empty();
-    if (old_sub.len == 0 || !old_sub.data) {
-        return rcre_str_dup(arena, s);
-    }
-
-    RCRE_StrBuilder sb = rcre_sb_init(arena, s.len);
-    RCRE_Slice cur = s;
-    while (cur.len > 0) {
-        size_t pos = rcre_slice_find(cur, old_sub);
-        if (pos == RCRE_NPOS) {
-            if (!rcre_sb_append_slice(&sb, cur)) return rcre_slice_empty();
-            break;
-        }
-        if (pos > 0) {
-            if (!rcre_sb_append_slice(&sb, rcre_slice_sub(cur, 0, pos))) return rcre_slice_empty();
-        }
-        if (new_sub.len > 0) {
-            if (!rcre_sb_append_slice(&sb, new_sub)) return rcre_slice_empty();
-        }
-        cur = rcre_slice_sub(cur, pos + old_sub.len, cur.len);
-    }
-    return rcre_sb_to_slice(&sb);
-}
-
-RCRE_Slice rcre_str_to_lower_ascii(RCRE_Arena* arena, RCRE_Slice s) {
-    if (!arena || s.len == 0 || !s.data || s.len > SIZE_MAX - 1U) {
-        return rcre_slice_empty();
-    }
-    uint8_t* dst = (uint8_t*)rcre_arena_alloc(arena, s.len + 1U, 64);
-    if (!dst) return rcre_slice_empty();
-    rcre_hal.ascii_to_lower(s.data, dst, s.len);
-    dst[s.len] = '\0';
-    return rcre_slice_from_parts(dst, s.len);
-}
-
-RCRE_Slice rcre_str_to_upper_ascii(RCRE_Arena* arena, RCRE_Slice s) {
-    if (!arena || s.len == 0 || !s.data || s.len > SIZE_MAX - 1U) {
-        return rcre_slice_empty();
-    }
-    uint8_t* dst = (uint8_t*)rcre_arena_alloc(arena, s.len + 1U, 64);
-    if (!dst) return rcre_slice_empty();
-    rcre_hal.ascii_to_upper(s.data, dst, s.len);
-    dst[s.len] = '\0';
-    return rcre_slice_from_parts(dst, s.len);
-}
-
-RCRE_Slice rcre_str_fmt(RCRE_Arena* arena, const char* fmt, ...) {
-    if (!arena || !fmt) return rcre_slice_empty();
-    RCRE_StrBuilder sb = rcre_sb_init(arena, 64);
-    va_list ap;
-    va_start(ap, fmt);
-    bool ok = rcre_sb_append_vfmt(&sb, fmt, ap);
-    va_end(ap);
-    if (!ok || sb.overflow) return rcre_slice_empty();
-    return rcre_sb_to_slice(&sb);
-}
-
-/* ========================================================================= */
-/* 4. Strict RFC 3629 UTF-8 Layer (STR-REQ-04)                               */
-/* ========================================================================= */
-
-static int rcre_str__utf8_decode_at(const uint8_t* p, size_t len, uint32_t* out_cp) {
-    if (len == 0) return 0;
-    uint8_t b0 = p[0];
-    if (b0 < 0x80U) {
-        if (out_cp) *out_cp = (uint32_t)b0;
-        return 1;
-    }
-    if (b0 >= 0xC2U && b0 <= 0xDFU) {
-        if (len < 2U) goto invalid;
-        uint8_t b1 = p[1];
-        if ((b1 & 0xC0U) != 0x80U) goto invalid;
-        if (out_cp) *out_cp = ((uint32_t)(b0 & 0x1FU) << 6) | (uint32_t)(b1 & 0x3FU);
-        return 2;
-    }
-    if (b0 >= 0xE0U && b0 <= 0xEFU) {
-        if (len < 3U) goto invalid;
-        uint8_t b1 = p[1];
-        uint8_t b2 = p[2];
-        if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) goto invalid;
-        if (b0 == 0xE0U && b1 < 0xA0U) goto invalid; /* Overlong 3-byte */
-        if (b0 == 0xEDU && b1 >= 0xA0U) goto invalid; /* UTF-16 surrogates U+D800..U+DFFF */
-        if (out_cp) {
-            *out_cp = ((uint32_t)(b0 & 0x0FU) << 12) |
-                      ((uint32_t)(b1 & 0x3FU) << 6)  |
-                      (uint32_t)(b2 & 0x3FU);
-        }
-        return 3;
-    }
-    if (b0 >= 0xF0U && b0 <= 0xF4U) {
-        if (len < 4U) goto invalid;
-        uint8_t b1 = p[1];
-        uint8_t b2 = p[2];
-        uint8_t b3 = p[3];
-        if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) goto invalid;
-        if (b0 == 0xF0U && b1 < 0x90U) goto invalid;  /* Overlong 4-byte */
-        if (b0 == 0xF4U && b1 >= 0x90U) goto invalid; /* > U+10FFFF */
-        if (out_cp) {
-            *out_cp = ((uint32_t)(b0 & 0x07U) << 18) |
-                      ((uint32_t)(b1 & 0x3FU) << 12) |
-                      ((uint32_t)(b2 & 0x3FU) << 6)  |
-                      (uint32_t)(b3 & 0x3FU);
-        }
-        return 4;
-    }
-
-invalid:
-    if (out_cp) *out_cp = RCRE_UTF8_REPLACEMENT_CP;
-    return -1;
-}
-
-bool rcre_utf8_validate(RCRE_Slice s, size_t* out_err_offset) {
-    if (!s.data || s.len == 0) {
-        return true;
-    }
-    if (rcre_hal.utf8_validate(s.data, s.len)) {
-        return true;
-    }
-    if (out_err_offset) {
-        size_t i = 0;
-        while (i < s.len) {
-            int step = rcre_str__utf8_decode_at(s.data + i, s.len - i, nullptr);
-            if (step <= 0) {
-                *out_err_offset = i;
-                return false;
-            }
-            i += (size_t)step;
-        }
-        *out_err_offset = s.len;
-    }
-    return false;
-}
-
-bool rcre_utf8_is_ascii(RCRE_Slice s) {
-    if (!s.data || s.len == 0) return true;
-    size_t i = 0;
-    uint64_t acc = 0;
-    for (; i + 8U <= s.len; i += 8U) {
-        acc |= rcre_str__load_u64_le(s.data + i);
-    }
-    if ((acc & 0x8080808080808080ULL) != 0ULL) return false;
-    for (; i < s.len; ++i) {
-        if ((s.data[i] & 0x80U) != 0U) return false;
-    }
-    return true;
-}
-
-size_t rcre_utf8_count(RCRE_Slice s) {
-    if (!s.data || s.len == 0) return 0;
-    if (!rcre_hal.utf8_validate(s.data, s.len)) {
-        return RCRE_NPOS;
-    }
-    /* For validated UTF-8, codepoint count == bytes where (b & 0xC0) != 0x80 */
-    size_t count = 0;
-    for (size_t i = 0; i < s.len; ++i) {
-        count += (size_t)((s.data[i] & 0xC0U) != 0x80U);
-    }
-    return count;
-}
-
-int rcre_utf8_decode_next(RCRE_Slice* cursor, uint32_t* out_cp) {
-    if (!cursor || !cursor->data || cursor->len == 0) {
-        if (out_cp) *out_cp = 0;
-        return 0;
-    }
-    int step = rcre_str__utf8_decode_at(cursor->data, cursor->len, out_cp);
-    if (step > 0) {
-        cursor->data += (size_t)step;
-        cursor->len -= (size_t)step;
-        if (cursor->len == 0) cursor->data = nullptr;
-    }
-    return step;
-}
-
-int rcre_utf8_decode_prev(RCRE_Slice* cursor, uint32_t* out_cp) {
-    if (!cursor || !cursor->data || cursor->len == 0) {
-        if (out_cp) *out_cp = 0;
-        return 0;
-    }
-    size_t end = cursor->len;
-    size_t start = end - 1U;
-    size_t backtrack = 0;
-    while (start > 0 && ((cursor->data[start] & 0xC0U) == 0x80U) && backtrack < 3U) {
-        start--;
-        backtrack++;
-    }
-    size_t seq_len = end - start;
-    int step = rcre_str__utf8_decode_at(cursor->data + start, seq_len, out_cp);
-    if (step != (int)seq_len) {
-        if (out_cp) *out_cp = RCRE_UTF8_REPLACEMENT_CP;
-        return -1;
-    }
-    cursor->len = start;
-    if (cursor->len == 0) cursor->data = nullptr;
-    return step;
-}
-
-size_t rcre_utf8_encode(uint32_t cp, uint8_t out[4]) {
-    if (!out) return 0;
-    if (cp <= 0x7FU) {
-        out[0] = (uint8_t)cp;
-        return 1;
-    }
-    if (cp <= 0x7FFU) {
-        out[0] = (uint8_t)(0xC0U | (cp >> 6));
-        out[1] = (uint8_t)(0x80U | (cp & 0x3FU));
-        return 2;
-    }
-    if (cp >= 0xD800U && cp <= 0xDFFFU) {
-        return 0; /* Reject UTF-16 surrogates */
-    }
-    if (cp <= 0xFFFFU) {
-        out[0] = (uint8_t)(0xE0U | (cp >> 12));
-        out[1] = (uint8_t)(0x80U | ((cp >> 6) & 0x3FU));
-        out[2] = (uint8_t)(0x80U | (cp & 0x3FU));
-        return 3;
-    }
-    if (cp <= 0x10FFFFU) {
-        out[0] = (uint8_t)(0xF0U | (cp >> 18));
-        out[1] = (uint8_t)(0x80U | ((cp >> 12) & 0x3FU));
-        out[2] = (uint8_t)(0x80U | ((cp >> 6) & 0x3FU));
-        out[3] = (uint8_t)(0x80U | (cp & 0x3FU));
-        return 4;
-    }
-    return 0;
-}
-
-RCRE_Slice rcre_utf8_truncate_bytes(RCRE_Slice s, size_t max_bytes) {
-    if (!s.data || s.len == 0 || max_bytes == 0) {
-        return rcre_slice_empty();
-    }
-    size_t limit = (max_bytes < s.len) ? max_bytes : s.len;
-    /* Fast path when the entire input is already valid UTF-8 and fits */
-    if (limit == s.len && rcre_hal.utf8_validate(s.data, s.len)) {
-        return s;
-    }
-    size_t i = 0;
-    while (i < limit) {
-        int step = rcre_str__utf8_decode_at(s.data + i, s.len - i, nullptr);
-        if (step <= 0 || i + (size_t)step > limit) {
-            break;
-        }
-        i += (size_t)step;
-    }
-    return rcre_slice_sub(s, 0, i);
-}
-
-RCRE_Slice rcre_utf8_sub_codepoints(RCRE_Slice s, size_t start_cp, size_t count_cp) {
-    if (!s.data || s.len == 0 || count_cp == 0) {
-        return rcre_slice_empty();
-    }
-    RCRE_Slice cur = s;
-    size_t idx = 0;
-    while (idx < start_cp && cur.len > 0) {
-        int step = rcre_utf8_decode_next(&cur, nullptr);
-        if (step <= 0) return rcre_slice_empty();
-        idx++;
-    }
-    if (idx < start_cp || cur.len == 0) {
-        return rcre_slice_empty();
-    }
-    const uint8_t* start_ptr = cur.data;
-    size_t taken = 0;
-    while (taken < count_cp && cur.len > 0) {
-        int step = rcre_utf8_decode_next(&cur, nullptr);
-        if (step <= 0) break;
-        taken++;
-    }
-    size_t byte_len = (cur.data ? (size_t)(cur.data - start_ptr) : (size_t)((s.data + s.len) - start_ptr));
-    return rcre_slice_from_parts(start_ptr, byte_len);
-}
-
-/* ========================================================================= */
-/* 5. Arena String Interning Pool (STR-REQ-06)                               */
-/* ========================================================================= */
-
-static bool rcre_str__pool_grow(RCRE_StrPool* pool, size_t min_slot_cap, size_t min_id_cap) {
-    size_t new_slot_cap = rcre_str__next_pow2(min_slot_cap);
-    if (new_slot_cap == 0 || new_slot_cap > SIZE_MAX / sizeof(RCRE_StrPoolEntry)) {
-        return false;
-    }
-    if (min_id_cap > SIZE_MAX / sizeof(RCRE_Slice)) {
-        return false;
-    }
-
-    RCRE_StrPoolEntry* new_slots = (RCRE_StrPoolEntry*)rcre_arena_alloc(
-        pool->arena, new_slot_cap * sizeof(RCRE_StrPoolEntry), alignof(RCRE_StrPoolEntry));
-    if (!new_slots) return false;
-    for (size_t i = 0; i < new_slot_cap; ++i) {
-        new_slots[i].hash = 0;
-        new_slots[i].slice = rcre_slice_empty();
-        new_slots[i].id = RCRE_STR_ID_INVALID;
-    }
-
-    RCRE_Slice* new_by_id = pool->by_id;
-    size_t new_id_cap = pool->id_cap;
-    if (min_id_cap > pool->id_cap) {
-        new_id_cap = (pool->id_cap == 0) ? 16U : pool->id_cap;
-        while (new_id_cap < min_id_cap) {
-            if (new_id_cap > SIZE_MAX / 2U) { new_id_cap = min_id_cap; break; }
-            new_id_cap *= 2U;
-        }
-        new_by_id = (RCRE_Slice*)rcre_arena_alloc(
-            pool->arena, new_id_cap * sizeof(RCRE_Slice), alignof(RCRE_Slice));
-        if (!new_by_id) return false;
-        if (pool->count > 0 && pool->by_id) {
-            memcpy(new_by_id, pool->by_id, pool->count * sizeof(RCRE_Slice));
-        }
-    }
-
-    /* Reinsert existing entries */
-    size_t mask = new_slot_cap - 1U;
-    for (size_t i = 0; i < pool->slot_cap; ++i) {
-        if (pool->slots[i].id != RCRE_STR_ID_INVALID) {
-            size_t idx = (size_t)(pool->slots[i].hash & (uint64_t)mask);
-            while (new_slots[idx].id != RCRE_STR_ID_INVALID) {
-                idx = (idx + 1U) & mask;
-            }
-            new_slots[idx] = pool->slots[i];
-        }
-    }
-
-    pool->slots = new_slots;
-    pool->slot_cap = new_slot_cap;
-    pool->by_id = new_by_id;
-    pool->id_cap = new_id_cap;
-    return true;
-}
-
-int rcre_strpool_init(RCRE_StrPool* pool, RCRE_Arena* arena, size_t initial_cap) {
-    if (!pool || !arena) return RCRE_ERR_INVALID_ARG;
-    memset(pool, 0, sizeof(*pool));
-    pool->arena = arena;
-    pool->seed = 0x517cc1b727220a95ULL;
-
-    size_t id_cap = (initial_cap < 16U) ? 16U : initial_cap;
-    size_t slot_cap = rcre_str__next_pow2(id_cap * 2U);
-    if (!rcre_str__pool_grow(pool, slot_cap, id_cap)) {
-        return RCRE_ERR_OUT_OF_MEMORY;
-    }
-    return RCRE_OK;
-}
-
-RCRE_StrId rcre_strpool_find(const RCRE_StrPool* pool, RCRE_Slice s) {
-    if (!pool || !pool->slots || pool->slot_cap == 0) {
-        return RCRE_STR_ID_INVALID;
-    }
-    uint64_t h = rcre_slice_hash64_seeded(s, pool->seed);
-    size_t mask = pool->slot_cap - 1U;
-    size_t idx = (size_t)(h & (uint64_t)mask);
-    for (;;) {
-        const RCRE_StrPoolEntry* e = &pool->slots[idx];
-        if (e->id == RCRE_STR_ID_INVALID) {
-            return RCRE_STR_ID_INVALID;
-        }
-        if (e->hash == h && rcre_slice_eq(e->slice, s)) {
-            return e->id;
-        }
-        idx = (idx + 1U) & mask;
-    }
-}
-
-RCRE_StrId rcre_strpool_intern(RCRE_StrPool* pool, RCRE_Slice s) {
-    if (!pool || !pool->arena || !pool->slots || pool->slot_cap == 0) {
-        return RCRE_STR_ID_INVALID;
-    }
-    if (pool->count >= (size_t)RCRE_STR_ID_INVALID) {
-        return RCRE_STR_ID_INVALID;
-    }
-
-    RCRE_StrId existing = rcre_strpool_find(pool, s);
-    if (existing != RCRE_STR_ID_INVALID) {
-        return existing;
-    }
-
-    /* Keep load factor <= 70% */
-    if ((pool->count + 1U) * 10U >= pool->slot_cap * 7U || pool->count >= pool->id_cap) {
-        size_t next_slots = (pool->slot_cap <= SIZE_MAX / 2U) ? (pool->slot_cap * 2U) : 0U;
-        size_t next_ids = (pool->count + 1U > pool->id_cap) ? (pool->id_cap * 2U) : pool->id_cap;
-        if (next_slots == 0 || !rcre_str__pool_grow(pool, next_slots, next_ids)) {
-            return RCRE_STR_ID_INVALID;
-        }
-    }
-
-    /* Always store a NUL-terminated copy in the arena (even for empty slice) */
-    if (s.len > SIZE_MAX - 1U) return RCRE_STR_ID_INVALID;
-    uint8_t* copy = (uint8_t*)rcre_arena_alloc(pool->arena, s.len + 1U, 8);
-    if (!copy) return RCRE_STR_ID_INVALID;
-    if (s.len > 0 && s.data) {
-        memcpy(copy, s.data, s.len);
-    }
-    copy[s.len] = '\0';
-
-    RCRE_Slice stored = { .data = copy, .len = s.len };
-    uint64_t h = rcre_slice_hash64_seeded(stored, pool->seed);
-    RCRE_StrId id = (RCRE_StrId)pool->count;
-
-    size_t mask = pool->slot_cap - 1U;
-    size_t idx = (size_t)(h & (uint64_t)mask);
-    while (pool->slots[idx].id != RCRE_STR_ID_INVALID) {
-        idx = (idx + 1U) & mask;
-    }
-    pool->slots[idx].hash = h;
-    pool->slots[idx].slice = stored;
-    pool->slots[idx].id = id;
-    pool->by_id[id] = stored;
-    pool->count++;
-    return id;
-}
-
-RCRE_Slice rcre_strpool_get(const RCRE_StrPool* pool, RCRE_StrId id) {
-    if (!pool || !pool->by_id || (size_t)id >= pool->count) {
-        return rcre_slice_empty();
-    }
-    RCRE_Slice s = pool->by_id[id];
-    if (s.len == 0) {
-        return rcre_slice_empty();
-    }
-    return s;
-}
-
-const char* rcre_strpool_cstr(const RCRE_StrPool* pool, RCRE_StrId id) {
-    if (!pool || !pool->by_id || (size_t)id >= pool->count) {
-        return "";
-    }
-    return pool->by_id[id].data ? (const char*)pool->by_id[id].data : "";
-}
-
-size_t rcre_strpool_count(const RCRE_StrPool* pool) {
-    return pool ? pool->count : 0;
-}
-
-/* ========================================================================= */
-/* 6. Safe Path Manipulation (STR-REQ-06)                                    */
-/* ========================================================================= */
-
-static RCRE_Slice rcre_str__trim_trailing_seps(RCRE_Slice path) {
-    size_t end = path.len;
-    while (end > 1U && rcre_str__is_path_sep(path.data[end - 1U])) {
-        end--;
-    }
-    return rcre_slice_sub(path, 0, end);
-}
-
-RCRE_Slice rcre_path_basename(RCRE_Slice path) {
-    if (!path.data || path.len == 0) return rcre_slice_empty();
-    RCRE_Slice p = rcre_str__trim_trailing_seps(path);
-    if (p.len == 1U && rcre_str__is_path_sep(p.data[0])) {
-        return p;
-    }
-    size_t i = p.len;
-    while (i > 0) {
-        i--;
-        if (rcre_str__is_path_sep(p.data[i])) {
-            return rcre_slice_sub(p, i + 1U, p.len);
-        }
-    }
-    return p;
-}
-
-RCRE_Slice rcre_path_dirname(RCRE_Slice path) {
-    if (!path.data || path.len == 0) return RCRE_STR(".");
-    RCRE_Slice p = rcre_str__trim_trailing_seps(path);
-    if (p.len == 1U && rcre_str__is_path_sep(p.data[0])) {
-        return p;
-    }
-    size_t i = p.len;
-    while (i > 0) {
-        i--;
-        if (rcre_str__is_path_sep(p.data[i])) {
-            if (i == 0) return rcre_slice_sub(p, 0, 1);
-            return rcre_str__trim_trailing_seps(rcre_slice_sub(p, 0, i));
-        }
-    }
-    return RCRE_STR(".");
-}
-
-RCRE_Slice rcre_path_ext(RCRE_Slice path) {
-    RCRE_Slice base = rcre_path_basename(path);
-    if (base.len <= 1U) return rcre_slice_empty();
-    size_t dot = rcre_slice_rfind_byte(base, '.');
-    /* Hidden file like ".bashrc" (dot == 0) has no extension */
-    if (dot == RCRE_NPOS || dot == 0) {
-        return rcre_slice_empty();
-    }
-    return rcre_slice_sub(base, dot, base.len);
-}
-
-RCRE_Slice rcre_path_stem(RCRE_Slice path) {
-    RCRE_Slice base = rcre_path_basename(path);
-    RCRE_Slice ext = rcre_path_ext(base);
-    if (ext.len == 0) return base;
-    return rcre_slice_sub(base, 0, base.len - ext.len);
-}
-
-RCRE_Slice rcre_path_join(RCRE_Arena* arena, RCRE_Slice a, RCRE_Slice b) {
-    if (!arena) return rcre_slice_empty();
-    if (a.len == 0) return rcre_str_dup(arena, b);
-    if (b.len == 0) return rcre_str_dup(arena, a);
-    /* Absolute RHS overrides LHS (POSIX convention) */
-    if (rcre_str__is_path_sep(b.data[0])) {
-        return rcre_str_dup(arena, b);
-    }
-    size_t a_end = a.len;
-    while (a_end > 1U && rcre_str__is_path_sep(a.data[a_end - 1U])) {
-        a_end--;
-    }
-    RCRE_Slice a_trim = rcre_slice_sub(a, 0, a_end);
-    if (a_trim.len == 1U && rcre_str__is_path_sep(a_trim.data[0])) {
-        return rcre_str_concat(arena, a_trim, b);
-    }
-    RCRE_Slice parts[2] = { a_trim, b };
-    return rcre_str_join(arena, parts, 2, RCRE_STR("/"));
-}
 
 /* --- Source: tensor.c --- */
 /**
@@ -12445,784 +9973,6 @@ double rcre_sum_pairwise_f64(const double* x, size_t n) {
          + rcre_sum_pairwise_f64(x + half, n - half);
 }
 
-/* --- Source: sf.c --- */
-/**
- * @file sf.c
- * @brief Special functions for statistics & physics (H0, 2.1.0)
- *
- * Implementation notes and accuracy (gated in tests/test_linalg.c against
- * published values):
- *
- *  - erf/erfc:  series (2/sqrt(pi)) * sum (-1)^n x^(2n+1) / (n! (2n+1))
- *    for |x| <= 1 (25 terms reach the double floor), and the incomplete-
- *    incomplete-gamma continued fraction (DLMF 8.9.8, Lentz; a = 1/2,
- *    z = x^2, which converges to a scaled erfc) times the prefactor
- *    x * e^(-x^2) / sqrt(pi) — assembled as three correctly-rounded
- *    factors (no log-sum cancellation) for |x| > 1. Beyond |x| = 26.7,
- *    e^(-x^2) underflows to 0, which IS the correctly-rounded answer.
- *    Accuracy (measured, 1 < x <= 26.7): relative error <= 3e-15, the
- *    floor set by the Lentz product for z < ~2; the series side is
- *    ~1e-16.
- *
- *  - lgamma:  Lanczos approximation, g = 7, N = 9 (the standard published
- *    coefficient set), |err| ~ 1e-15 for x > 0.5; reflection
- *    lgamma(x) = ln(pi) - ln|sin(pi x)| - lgamma(1-x) below; poles at
- *    0, -1, -2, ... return +inf (|Gamma| -> 0 => ln|Gamma| -> -inf? no:
- *    Gamma has poles => |Gamma| -> inf => lgamma -> +inf).
- *
- *  - digamma:  recurrence psi(x) = psi(x+n) - sum_{i=0}^{n-1} 1/(x+i) to
- *    lift x into [8, inf), then the asymptotic series
- *    psi(x) ~ ln(x) - 1/(2x) - sum B_{2k} / (2k x^{2k})  (Bernoulli
- *    coefficients B2..B12) — ~1e-15 at x >= 8. Reflection
- *    psi(x) = psi(1-x) - pi*cot(pi*x) for the left half-plane.
- *
- *  - logsumexp:  max-shift (no overflow anywhere in the double range);
- *  - expit:  branch on the sign of x (no overflow for |x| > ~709);
- *  - norm_cdf:  0.5 * erfc(-x/sqrt(2)) — uses the tail-accurate erfc, so
- *    the far tails (|x| > 8) are NOT the 1-Phi(1-eps) catastrophe of a
- *    naive 0.5*(1+erf) form.
- *
- * All functions are deterministic and single-threaded by construction.
- */
-
-
-#include <math.h>
-
-#ifndef M_SQRTPI
-#define M_SQRTPI 0.56418958354775628695 /* 1/sqrt(pi) */
-#endif
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
-/* ------------------------------- erf / erfc ------------------------------ */
-
-/* Series for |x| <= 1: term_{n+1} = -term_n * x^2 * (2n+1) / ((n+1)(2n+3));
- * 25 terms: term_24 ~ 1/24! * ... < 1e-23, i.e. below the double floor. */
-static double erf_series(double x) {
-    const double x2 = x * x;
-    double term = x;            /* n = 0 */
-    double sum  = term;
-    for (int n = 0; n < 24; ++n) {
-        term *= -x2 * (double)(2 * n + 1) / ((double)(n + 1) * (double)(2 * n + 3));
-        sum += term;
-    }
-    return sum * (2.0 / sqrt(M_PI));
-}
-
-/* DLMF 8.9.8 / Numerical Recipes `gcf`: the upper incomplete-gamma
- * continued fraction, evaluated with the modified Lentz algorithm.
- * With a = 1/2, z = x^2: Gamma(1/2, x^2) = sqrt(pi) * erfc(x), and the
- * prefactor exp(-z + a*ln z - lgamma(a)) = e^(-x^2) * x / sqrt(pi), so the
- * composed result is erfc(x) itself — no extra constant. Converges for
- * all z > 0; used here for x > 1 where it is fast and unconditionally
- * stable (all terms positive for a = 1/2, z > 1). */
-static double erfc_cf(double x) {
-    const double z = x * x;
-    const double a = 0.5;
-    const double FPMIN = 1e-300;
-    double b = z + 1.0 - a;
-    double c = 1.0 / FPMIN;
-    double d = 1.0 / b;
-    double h = d;
-    for (int i = 1; i <= 200; ++i) {
-        const double an = -(double)i * ((double)i - a);
-        b += 2.0;
-        d = an * d + b;
-        if (fabs(d) < FPMIN) d = FPMIN;
-        c = b + an / c;
-        if (fabs(c) < FPMIN) c = FPMIN;
-        d = 1.0 / d;
-        const double del = d * c;
-        h *= del;
-        /* Stop only when the correction no longer changes h in double
-         * precision — a relative-epsilon stop leaves a residual of the
-         * order of the stopping tolerance (measured: 2.5e-15). */
-        if (del == 1.0) break;
-        if (i >= 200) break;   /* hard cap; unreachable for x >= 1 */
-    }
-    /* Prefactor e^(-z) * z^(1/2) / sqrt(pi) as three correctly-rounded
-     * factors (z^(1/2) = x, and 1/sqrt(pi) is a correctly rounded
-     * constant): no log-sum, so no O(1) argument cancellation — the
-     * previous log form lost ~1 ulp of the O(17) argument (measured
-     * 1.8e-15). Product of three <= 0.5-ulp roundings: ~2e-16. */
-    return h * x * exp(-x * x) * (1.0 / sqrt(M_PI));
-}
-
-static double erfc_pos(double x) {
-    if (x < 1.0) return 1.0 - erf_series(x);
-    if (x >= 26.7) return 0.0;            /* e^-x^2 underflows: exact in double */
-    return erfc_cf(x);
-}
-
-double rcre_sf_erf_f64(double x) {
-    if (x != x) return x;                 /* NaN in, NaN out */
-    const double t = fabs(x);
-    if (t < 1.0) {
-        double r = erf_series(t);
-        return (x < 0.0) ? -r : r;
-    }
-    /* for t >= 1 use 1 - erfc(t): erfc is computed in its own asymptotic
-     * domain, so the cancellation is controlled by the CF's own accuracy */
-    double r = 1.0 - erfc_pos(t);
-    if (t >= 26.7) r = 1.0;               /* erfc underflowed: erf = 1 exactly */
-    return (x < 0.0) ? -r : r;
-}
-
-double rcre_sf_erfc_f64(double x) {
-    if (x != x) return x;
-    if (x < 0.0) return 2.0 - erfc_pos(-x);
-    return erfc_pos(x);
-}
-
-float rcre_sf_erf_f32(float x) {
-    return (float)rcre_sf_erf_f64((double)x);
-}
-
-/* -------------------------------- lgamma --------------------------------- */
-
-/* Lanczos g = 7, N = 9 — the standard published coefficient set.
- * Valid for Re(x) > 0.5 after the x <- x-1 shift; the reflection formula
- * handles (0, 0.5) and the negative non-integers. */
-static const double LG_P[9] = {
-     0.99999999999980993,
-     676.5203681218851,
-   -1259.1392167224028,
-     771.32342877765313,
-    -176.61502916214059,
-      12.507343278686905,
-     -0.13857109526572012,
-       9.9843695780195716e-6,
-       1.5056327351493116e-7
-};
-
-double rcre_sf_lgamma_f64(double x) {
-    if (x != x) return x;
-    if (x == 0.0) return INFINITY;        /* pole */
-    /* negative integer or zero: pole */
-    if (x < 0.0 && x == floor(x)) return INFINITY;
-    if (x < 0.5) {
-        /* reflection: ln|Gamma(x) Gamma(1-x)| = ln(pi / sin(pi x)) */
-        const double s = sin(M_PI * x);
-        return log(M_PI / fabs(s)) - rcre_sf_lgamma_f64(1.0 - x);
-    }
-    x -= 1.0;
-    double a = LG_P[0];
-    for (int i = 1; i < 9; ++i) a += LG_P[i] / (x + (double)i);
-    const double t = x + 7.5;             /* g + 0.5 */
-    return 0.5 * log(2.0 * M_PI) + (x + 0.5) * log(t) - t + log(a);
-}
-
-/* ------------------------------- digamma --------------------------------- */
-
-static double digamma_pos(double x) {
-    /* Lift into [16, inf) via the recurrence psi(x) = psi(x+1) - 1/x —
-     * at 16 the 6-term asymptotic truncation error is ~1e-18. */
-    double s = 0.0;
-    while (x < 16.0) {
-        s -= 1.0 / x;
-        x += 1.0;
-    }
-    /* Asymptotic: ln(x) - 1/(2x) - sum_{k>=1} B_{2k} / (2k x^{2k}) */
-    const double xi = 1.0 / x;
-    const double x2 = xi * xi;
-    double poly = 0.0;                    /* sum of Bernoulli terms */
-    /* B2/2=1/12, B4/4=-1/120, B6/6=1/252, B8/8=-1/240, B10/10=1/132,
-     * B12/12=-691/32760 — signs carried in the constants below */
-    const double b[] = { 1.0 / 12.0, 1.0 / 120.0, 1.0 / 252.0,
-                         1.0 / 240.0, 1.0 / 132.0, 691.0 / 32760.0 };
-    /* psi(x) ~ ln(x) - 1/(2x) - 1/(12x^2) + 1/(120x^4) - 1/(252x^6)
-     *           + 1/(240x^8) - 1/(132x^10) + 691/(32760x^12)  */
-    const int sign[] = { -1, +1, -1, +1, -1, +1 };
-    double xk = x2;
-    for (int k = 0; k < 6; ++k) {
-        poly += sign[k] * b[k] * xk;
-        xk *= x2;
-    }
-    return log(x) - 0.5 * xi + poly + s;   /* +s = the recurrence shift */
-}
-
-double rcre_sf_digamma_f64(double x) {
-    if (x != x) return x;
-    if (x == 0.0) return INFINITY;        /* pole at 0 */
-    if (x < 0.0 && x == floor(x)) return INFINITY;
-    if (x < 0.5) {
-        /* reflection: psi(1-x) - psi(x) = pi * cot(pi x) */
-        return rcre_sf_digamma_f64(1.0 - x)
-             - M_PI / tan(M_PI * x);
-    }
-    return digamma_pos(x);
-}
-
-/* ------------------------- logsumexp / expit ----------------------------- */
-
-double rcre_sf_logsumexp_f64(const double* x, size_t n) {
-    if (n == 0) return -INFINITY;
-    double m = x[0];
-    for (size_t i = 1; i < n; ++i)
-        if (x[i] > m) m = x[i];
-    if (m == -INFINITY) return m;
-    double s = 0.0;
-    for (size_t i = 0; i < n; ++i) s += exp(x[i] - m);
-    return m + log(s);
-}
-
-float rcre_sf_logsumexp_f32(const float* x, size_t n) {
-    if (n == 0) return -INFINITY;
-    float m = x[0];
-    for (size_t i = 1; i < n; ++i)
-        if (x[i] > m) m = x[i];
-    if (m == -INFINITY) return m;
-    float s = 0.0f;
-    for (size_t i = 0; i < n; ++i) s += (float)exp((double)(x[i] - m));
-    return (float)(m + (double)log((double)s));
-}
-
-double rcre_sf_expit_f64(double x) {
-    if (x >= 0.0) {
-        const double e = exp(-x);
-        return 1.0 / (1.0 + e);
-    }
-    const double e = exp(x);
-    return e / (1.0 + e);
-}
-
-float rcre_sf_expit_f32(float x) {
-    return (float)rcre_sf_expit_f64((double)x);
-}
-
-double rcre_sf_norm_cdf_f64(double x) {
-    return 0.5 * rcre_sf_erfc_f64(-x / sqrt(2.0));
-}
-
-/* --- Source: rng.c --- */
-/**
- * @file rng.c
- * @brief Reproducible random & quasi-random streams (H1, 2.2.0)
- *
- * The library's single source of randomness for all stochastic work
- * (Monte Carlo, sampling, shuffles, stochastic optimizers). Design per
- * docs/hpc.md:
- *
- *  PCG64 — PCG-XSL-RR-128/64 (Melissa O'Neill, pcg-random.org; the
- *  implementation vendored here is numerically identical to
- *  PCG64-DXSM reference specification, MIT). 128-bit LCG state with the
- *  128-bit multiplier 0x2360ed051fc65da4_4385df649fccf645 and output
- *  rotr64(hi ^ lo, hi >> 58). Counter-based in the PCG sense: the state
- *  is a pure function of (parts, steps drawn), so a stream is fully
- *  reproducible from its seed — and `rcre_rng_pcg_skip` fast-forwards
- *  via a precomputed power-of-two jump table (the LCG jump sum
- *  (M^n - 1)/(M - 1) mod 2^128 is NOT computable by dividing inside
- *  128 bits: M - 1 has v2 = 2, and the quotient needs 2 extra bits of
- *  M^n - 1; the jump table avoids that entirely).
- *
- *  Substreams — the slab determinism contract (promoted from e-means):
- *  worker i of ANY pool size derives its stream from (base, i) via a
- *  deterministic splitmix-style mix into the increment, so pooled runs
- *  are bit-identical across pool sizes and machines.
- *
- *  Sobol' — new Joe-Kuo direction numbers for d = 1..20, stored as
- *  64-bit fixed-point words (word_j = v_{k,j} * 2^64, exact). Points:
- *  x_n = XOR of the words for the set bits of n, scaled by 2^-64.
- *  Joe & Kuo unscrambled Sobol' direction numbers
- *  is checked in from two stream chunks (points 0..4095 and
- *  1000000..1000255, all 20 dims).
- *
- *  Halton — radical inverse in bases 2, 3, 5; self-derivable reference
- *  (no external oracle needed).
- *
- *  Every stream is a pure function of its seed — no wall-clock, no
- *  address-dependence, no platform dependence.
- */
-
-
-#include <stdint.h>
-#include <string.h>
-
-
-/* PCG64 128-bit LCG multiplier (PCG_DEFAULT_MULTIPLIER_128). */
-static const uint64_t RCRE_RNG_PCG_MULT_H = 2549297995355413924ull; /* 0x2360ed051fc65da4 */
-static const uint64_t RCRE_RNG_PCG_MULT_L = 4865540595714422341ull; /* 0x4385df649fccf645 */
-
-/* ========================================================================= */
-/* PCG64 — PCG-XSL-RR-128/64                                                 */
-/* ========================================================================= */
-
-/* 128-bit multiply/add on the platform's __uint128_t (toolchain floor:
- * Apple Clang 15+, gcc 13+ — all provide it).
- *   out = s * M + inc  (mod 2^128), s/M/inc split hi/lo.
- * Cross terms (hi*lo, lo*hi) contribute at bit offset 64; hi*hi is
- * >= 2^128 and drops. */
-static inline void rng128_mul_add(uint64_t* sh, uint64_t* sl,
-                                  const uint64_t* mh, const uint64_t* ml,
-                                  const uint64_t* ih, const uint64_t* il) {
-    __uint128_t prod = (__uint128_t)(*sl) * (*ml);
-    prod += ((__uint128_t)(*sl) * (*mh)) << 64;
-    prod += ((__uint128_t)(*sh) * (*ml)) << 64;
-    prod += (((__uint128_t)(*ih)) << 64) | (*il);
-    *sl = (uint64_t)prod;
-    *sh = (uint64_t)(prod >> 64);
-}
-
-void rcre_rng_pcg_init_parts(RCRE_RNG* r,
-                             uint64_t s0, uint64_t s1,
-                             uint64_t s2, uint64_t s3) {
-    /* Standard PCG64-DXSM seeding: inc = (initseq << 1) | 1 with
-     * initseq = (s2, s3); state = 0 -> step -> + initstate -> step,
-     * initstate = (s0, s1). */
-    r->i_hi = (s2 << 1) | (s3 >> 63);
-    r->i_lo = (s3 << 1) | 1;
-    uint64_t sh = 0, sl = 0;
-    rng128_mul_add(&sh, &sl,
-                   &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
-                   &r->i_hi, &r->i_lo);
-    uint64_t t = sl + s1;
-    sh += (t < sl) + s0;
-    sl = t;
-    rng128_mul_add(&sh, &sl,
-                   &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
-                   &r->i_hi, &r->i_lo);
-    r->s_hi = sh;
-    r->s_lo = sl;
-}
-
-/* SplitMix64 finalizer (Vigna) — the deterministic mixer for
- * RCRE-native seeding and substream derivation. */
-static uint64_t rng_splitmix64(uint64_t* z) {
-    *z += 0x9E3779B97F4A7C15ull;
-    uint64_t w = *z;
-    w = (w ^ (w >> 30)) * 0xBF58476D1CE4E5B9ull;
-    w = (w ^ (w >> 27)) * 0x94D049BB133111EBull;
-    return w ^ (w >> 31);
-}
-
-void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
-    /* RCRE-native single-seed derivation (deterministic, documented):
-     * two splitmix rounds give the 4 64-bit seed parts. Streams are
-     * locked by tests/rng_fixtures (the standard 4-part entry is
-     * rcre_rng_pcg_init_parts). */
-    uint64_t z = seed;
-    uint64_t a = rng_splitmix64(&z);
-    uint64_t b = rng_splitmix64(&z);
-    uint64_t c = rng_splitmix64(&z);
-    uint64_t d = rng_splitmix64(&z);
-    rcre_rng_pcg_init_parts(r, a, b, c, d);
-}
-
-uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r) {
-    /* step THEN output (canonical PCG64 ordering — verified bit-exact). */
-    rng128_mul_add(&r->s_hi, &r->s_lo,
-                   &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
-                   &r->i_hi, &r->i_lo);
-    const uint64_t x = r->s_hi ^ r->s_lo;
-    const uint32_t rot = (uint32_t)(r->s_hi >> 58);
-    return (x >> rot) | (x << ((- (int64_t)rot) & 63));
-}
-
-uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r) {
-    return (uint32_t)(rcre_rng_pcg_next_u64(r) >> 32);
-}
-
-double rcre_rng_pcg_next_f64(RCRE_RNG* r) {
-    /* Canonical uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
-    const uint64_t u = rcre_rng_pcg_next_u64(r);
-    return (double)(u >> 11) * 0x1.0p-53;
-}
-
-float rcre_rng_pcg_next_f32(RCRE_RNG* r) {
-    /* top 24 bits — 24-bit resolution in [0,1). */
-    const uint64_t u = rcre_rng_pcg_next_u64(r);
-    return (float)(u >> 40) * 0x1.0p-24;
-}
-
-void rcre_rng_pcg_substream(const RCRE_RNG* base, uint64_t id, RCRE_RNG* out) {
-    /* Slab determinism contract: the substream is a pure function of
-     * (base increment, id). The id is mixed into the INCREMENT (PCG
-     * substreams differ by increment, sharing the state lineage), so
-     * worker i gets the same stream regardless of how many workers the
-     * pool has — pooled reductions stay bit-identical across machines. */
-    uint64_t z = base->i_hi ^ (id * 0x9E3779B97F4A7C15ull);
-    uint64_t lo = rng_splitmix64(&z);
-    uint64_t hi = rng_splitmix64(&z);
-    out->i_hi = (hi << 1) | (lo >> 63);
-    out->i_lo = (lo << 1) | 1;
-    out->s_hi = base->s_hi;
-    out->s_lo = base->s_lo;
-    /* one step to decorrelate the initial state from the base state */
-    rng128_mul_add(&out->s_hi, &out->s_lo,
-                   &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
-                   &out->i_hi, &out->i_lo);
-}
-
-void rcre_rng_pcg_skip(RCRE_RNG* r, uint64_t n) {
-    /* Affine LCG fast-forward: for each set bit b of n,
-     * s <- A_b * s + inc * S_b  (A_b = M^(2^b), S_b = sum_{k<2^b} M^k,
-     * both mod 2^128, precomputed and verified in rng_pcg_table.h). */
-    for (int b = 0; b < 64; ++b) {
-        if (!((n >> b) & 1)) continue;
-        const RCRE_RNG_PCG_Jump* j = &RCRE_RNG_PCG_JUMP[b];
-        /* A_b * s (128x128 -> low 128; cross terms at bit offset 64) */
-        __uint128_t acc = (__uint128_t)j->al * r->s_lo;
-        acc += ((__uint128_t)j->al * r->s_hi) << 64;
-        acc += ((__uint128_t)j->ah * r->s_lo) << 64;
-        /* + inc * S_b */
-        acc += (__uint128_t)j->sl * r->i_lo;
-        acc += ((__uint128_t)j->sl * r->i_hi) << 64;
-        acc += ((__uint128_t)j->sh * r->i_lo) << 64;
-        r->s_lo = (uint64_t)acc;
-        r->s_hi = (uint64_t)(acc >> 64);
-    }
-}
-
-/* ========================================================================= */
-/* Philox-4x32-10 (H6, 2.3.0) — counter RNG, GPU-portable by construction    */
-/* ========================================================================= */
-
-/* Reference: NVIDIA curand curand_Philox4x32_10 / _philox4x32round
- * (curand_philox4x32_x.h, CUDA 13.3). Round: a 4x32 bit-matrix multiply
- * over GF(2) expressed as mulhilo32 + XOR (the M4x32 constants are the
- * packed high/low multipliers); W32 advances the round key. */
-#define RCRE_PHILOX_W32_0 0x9E3779B9u
-#define RCRE_PHILOX_W32_1 0xBB67AE85u
-#define RCRE_PHILOX_M4X32_0 0xD2511F53u
-#define RCRE_PHILOX_M4X32_1 0xCD9E8D57u
-
-/* One round of the 4x32 counter mixer (matches _philox4x32round). */
-static void philox_round(uint32_t* c, uint32_t* k) {
-    uint64_t p0 = (uint64_t)RCRE_PHILOX_M4X32_0 * (uint64_t)c[0];
-    uint64_t p1 = (uint64_t)RCRE_PHILOX_M4X32_1 * (uint64_t)c[2];
-    uint32_t lo0 = (uint32_t)p0, hi0 = (uint32_t)(p0 >> 32);
-    uint32_t lo1 = (uint32_t)p1, hi1 = (uint32_t)(p1 >> 32);
-    uint32_t n0 = hi1 ^ c[1] ^ k[0];
-    uint32_t n1 = lo1;
-    uint32_t n2 = hi0 ^ c[3] ^ k[1];
-    uint32_t n3 = lo0;
-    c[0] = n0; c[1] = n1; c[2] = n2; c[3] = n3;
-    k[0] += RCRE_PHILOX_W32_0;
-    k[1] += RCRE_PHILOX_W32_1;
-}
-
-void rcre_rng_philox4x32(uint64_t counter, uint64_t key, uint32_t out[4]) {
-    uint32_t c[4] = { (uint32_t)(counter & 0xFFFFFFFFu),
-                      (uint32_t)(counter >> 32),
-                      0u, 0u };
-    uint32_t k[2] = { (uint32_t)(key & 0xFFFFFFFFu),
-                      (uint32_t)(key >> 32) };
-    for (int r = 0; r < 10; ++r) philox_round(c, k);
-    out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = c[3];
-}
-
-int rcre_rng_philox4x32_fill(uint32_t* out, size_t n, uint64_t counter0,
-                             uint64_t key) {
-    if (!out && n) return RCRE_ERR_INVALID_ARG;
-    for (size_t j = 0; j < n; j += 4) {
-        uint32_t w[4];
-        rcre_rng_philox4x32(counter0 + (j >> 2), key, w);
-        size_t m = (n - j < 4) ? n - j : 4;
-        for (size_t i = 0; i < m; ++i) out[j + i] = w[i];
-    }
-    return RCRE_OK;
-}
-
-/* ========================================================================= */
-/* Sobol' (d = 1..20)                                                        */
-/* ========================================================================= */
-
-void rcre_qrng_sobol_at(uint64_t n, int d, double* out) {
-    if (d < 1) d = 1;
-    if (d > RCRE_QRNG_SOBOL_DIM) d = RCRE_QRNG_SOBOL_DIM;
-    for (int k = 0; k < d; ++k) {
-        uint64_t acc = 0;
-        uint64_t m = n;
-        int j = 0;
-        while (m) {
-            if (m & 1) acc ^= RCRE_SOBOL_V[k][j];
-            m >>= 1;
-            ++j;
-        }
-        /* acc * 2^-64: exact (acc is an integer < 2^64) */
-        out[k] = (double)acc * 0x1.0p-64;
-    }
-}
-
-void rcre_qrng_sobol_init(RCRE_QRNG* q, int d) {
-    q->n = 0;
-    q->d = (d >= 1 && d <= RCRE_QRNG_SOBOL_DIM) ? d : 1;
-}
-
-void rcre_qrng_sobol_point(RCRE_QRNG* q, double* out) {
-    rcre_qrng_sobol_at(q->n, q->d, out);
-    q->n++;
-}
-
-/* ========================================================================= */
-/* Halton (bases 2, 3, 5)                                                    */
-/* ========================================================================= */
-
-/* radical inverse of n in base b, in [0,1). n >= 1. */
-static double halton_at(uint64_t n, uint32_t b) {
-    double f = 1.0, r = 0.0;
-    while (n) {
-        f /= (double)b;
-        r += f * (double)(n % b);
-        n /= b;
-    }
-    return r;
-}
-
-void rcre_qrng_halton_at(uint64_t n, int k, double* out) {
-    static const uint32_t bases[RCRE_QRNG_HALTON_DIM] = { 2, 3, 5 };
-    if (k < 1) k = 1;
-    if (k > RCRE_QRNG_HALTON_DIM) k = RCRE_QRNG_HALTON_DIM;
-    for (int i = 0; i < k; ++i)
-        out[i] = halton_at(n + 1, bases[i]);   /* n is 0-based: point n+1 */
-}
-
-void rcre_qrng_halton_init(RCRE_QRNG* q, int k) {
-    q->n = 0;
-    q->d = (k >= 1 && k <= RCRE_QRNG_HALTON_DIM) ? k : 1;
-}
-
-void rcre_qrng_halton_point(RCRE_QRNG* q, double* out) {
-    rcre_qrng_halton_at(q->n, q->d, out);
-    q->n++;
-}
-
-/* --- Source: adapt.c --- */
-/**
- * @file adapt.c
- * @brief Input Data Recognition & Explicit Adaptation Pipeline
- * 
- * Satisfies ADP-REQ-01, ADP-REQ-02, and ADP-REQ-03.
- * Fuses aspect-ratio letterboxing, bilinear interpolation, layout transposition
- * (HWC <-> CHW), float conversion, and channel-wise normalization into a single pass.
- */
-
-#include <string.h>
-#include <math.h>
-
-static inline float clampf(float val, float min_val, float max_val) {
-    if (val < min_val) return min_val;
-    if (val > max_val) return max_val;
-    return val;
-}
-
-static inline int clampi(int val, int min_val, int max_val) {
-    if (val < min_val) return min_val;
-    if (val > max_val) return max_val;
-    return val;
-}
-
-static inline float read_src_element(const RCRE_Tensor* src, size_t y, size_t x, size_t c, 
-                                     size_t stride_y, size_t stride_x, size_t stride_c) {
-    size_t elem_offset = y * stride_y + x * stride_x + c * stride_c;
-    if (src->dtype == RCRE_DTYPE_U8) {
-        return (float)((const uint8_t*)src->data)[elem_offset];
-    } else if (src->dtype == RCRE_DTYPE_F32) {
-        return ((const float*)src->data)[elem_offset];
-    }
-    return 0.0f;
-}
-
-RCRE_NODISCARD int rcre_tensor_adapt(const RCRE_Tensor* src, 
-                                     const RCRE_PreprocessSpec* spec, 
-                                     RCRE_Arena* arena, 
-                                     RCRE_Tensor* dst) {
-    RCRE_CHECK_ARG(src && src->data && spec && dst);
-
-    if (RCRE_UNLIKELY(src->dtype != RCRE_DTYPE_U8 && src->dtype != RCRE_DTYPE_F32)) {
-        return RCRE_ERR_UNSUPPORTED_OP;
-    }
-
-    /* Extract source dimensions */
-    size_t in_h = 0, in_w = 0, in_c = 1;
-    size_t stride_y = 0, stride_x = 0, stride_c = 0;
-
-    if (src->ndim == 2) {
-        in_h = src->shape[0];
-        in_w = src->shape[1];
-        in_c = 1;
-        stride_y = (size_t)src->strides[0];
-        stride_x = (size_t)src->strides[1];
-        stride_c = 0;
-    } else if (src->ndim == 3) {
-        if (src->layout == RCRE_LAYOUT_CHW) {
-            in_c = src->shape[0];
-            in_h = src->shape[1];
-            in_w = src->shape[2];
-            stride_c = (size_t)src->strides[0];
-            stride_y = (size_t)src->strides[1];
-            stride_x = (size_t)src->strides[2];
-        } else {
-            /* Default HWC */
-            in_h = src->shape[0];
-            in_w = src->shape[1];
-            in_c = src->shape[2];
-            stride_y = (size_t)src->strides[0];
-            stride_x = (size_t)src->strides[1];
-            stride_c = (size_t)src->strides[2];
-        }
-    } else if (src->ndim == 4) {
-        /* Assume batch size = 1 for adaptation input */
-        if (src->layout == RCRE_LAYOUT_CHW) {
-            in_c = src->shape[1];
-            in_h = src->shape[2];
-            in_w = src->shape[3];
-            stride_c = (size_t)src->strides[1];
-            stride_y = (size_t)src->strides[2];
-            stride_x = (size_t)src->strides[3];
-        } else {
-            in_h = src->shape[1];
-            in_w = src->shape[2];
-            in_c = src->shape[3];
-            stride_y = (size_t)src->strides[1];
-            stride_x = (size_t)src->strides[2];
-            stride_c = (size_t)src->strides[3];
-        }
-    } else {
-        return RCRE_ERR_SHAPE_MISMATCH;
-    }
-
-    if (in_h == 0 || in_w == 0 || in_c == 0) {
-        return RCRE_ERR_INVALID_ARG;
-    }
-
-    /* Extract target spatial dimensions */
-    size_t target_h = 0, target_w = 0, target_c = in_c;
-    uint8_t target_ndim = 0;
-    size_t target_shape[4] = {0};
-
-    if (spec->target_layout == RCRE_LAYOUT_CHW) {
-        target_ndim = 4;
-        target_shape[0] = 1;
-        target_shape[1] = in_c;
-        target_shape[2] = spec->target_shape[2] ? spec->target_shape[2] : spec->target_shape[0];
-        target_shape[3] = spec->target_shape[3] ? spec->target_shape[3] : spec->target_shape[1];
-        target_h = target_shape[2];
-        target_w = target_shape[3];
-    } else {
-        /* HWC */
-        target_ndim = 3;
-        target_shape[0] = spec->target_shape[0];
-        target_shape[1] = spec->target_shape[1];
-        target_shape[2] = in_c;
-        target_h = target_shape[0];
-        target_w = target_shape[1];
-    }
-
-    if (target_h == 0 || target_w == 0) {
-        return RCRE_ERR_INVALID_ARG;
-    }
-
-    /* If destination not pre-allocated, allocate in arena */
-    if (!dst->data) {
-        if (!arena) return RCRE_ERR_OUT_OF_MEMORY;
-        *dst = rcre_tensor_create(target_shape, target_ndim, spec->target_dtype, spec->target_layout, arena);
-        if (!dst->data) {
-            return RCRE_ERR_OUT_OF_MEMORY;
-        }
-    }
-
-    /* Compute letterboxing geometry */
-    float scale = 1.0f;
-    float scaled_w = (float)target_w;
-    float scaled_h = (float)target_h;
-    float pad_x = 0.0f;
-    float pad_y = 0.0f;
-
-    if (spec->preserve_aspect) {
-        float r_w = (float)target_w / (float)in_w;
-        float r_h = (float)target_h / (float)in_h;
-        scale = (r_w < r_h) ? r_w : r_h;
-
-        scaled_w = roundf((float)in_w * scale);
-        scaled_h = roundf((float)in_h * scale);
-        pad_x = floorf(((float)target_w - scaled_w) * 0.5f);
-        pad_y = floorf(((float)target_h - scaled_h) * 0.5f);
-    }
-
-    float inv_scale_x = (float)in_w / scaled_w;
-    float inv_scale_y = (float)in_h / scaled_h;
-
-    float* dst_f32 = (spec->target_dtype == RCRE_DTYPE_F32) ? (float*)dst->data : NULL;
-    uint8_t* dst_u8 = (spec->target_dtype == RCRE_DTYPE_U8) ? (uint8_t*)dst->data : NULL;
-
-    /* Precompute normalized padding value per channel if normalizer requested */
-    float pad_per_channel[4];
-    for (size_t c = 0; c < target_c && c < 4; ++c) {
-        float std_c = (spec->std[c] != 0.0f) ? spec->std[c] : 1.0f;
-        pad_per_channel[c] = (spec->target_dtype == RCRE_DTYPE_F32) 
-            ? ((spec->pad_value - spec->mean[c]) / std_c) 
-            : spec->pad_value;
-    }
-
-    /* Single-pass fused letterbox + resize + normalize + layout loop */
-    for (size_t y_out = 0; y_out < target_h; ++y_out) {
-        bool y_in_bounds = (y_out >= (size_t)pad_y) && (y_out < (size_t)(pad_y + scaled_h));
-        float y_src = y_in_bounds ? (((float)y_out - pad_y + 0.5f) * inv_scale_y - 0.5f) : 0.0f;
-        int y0 = clampi((int)floorf(y_src), 0, (int)in_h - 1);
-        int y1 = clampi(y0 + 1, 0, (int)in_h - 1);
-        float wy1 = y_src - floorf(y_src);
-        float wy0 = 1.0f - wy1;
-
-        for (size_t x_out = 0; x_out < target_w; ++x_out) {
-            bool x_in_bounds = (x_out >= (size_t)pad_x) && (x_out < (size_t)(pad_x + scaled_w));
-            bool is_inside = y_in_bounds && x_in_bounds;
-
-            float x_src = is_inside ? (((float)x_out - pad_x + 0.5f) * inv_scale_x - 0.5f) : 0.0f;
-            int x0 = clampi((int)floorf(x_src), 0, (int)in_w - 1);
-            int x1 = clampi(x0 + 1, 0, (int)in_w - 1);
-            float wx1 = x_src - floorf(x_src);
-            float wx0 = 1.0f - wx1;
-
-            for (size_t c = 0; c < target_c; ++c) {
-                float val = 0.0f;
-                if (!is_inside) {
-                    val = (c < 4) ? pad_per_channel[c] : spec->pad_value;
-                } else {
-                    /* Bilinear sampling */
-                    float p00 = read_src_element(src, (size_t)y0, (size_t)x0, c, stride_y, stride_x, stride_c);
-                    float p01 = read_src_element(src, (size_t)y0, (size_t)x1, c, stride_y, stride_x, stride_c);
-                    float p10 = read_src_element(src, (size_t)y1, (size_t)x0, c, stride_y, stride_x, stride_c);
-                    float p11 = read_src_element(src, (size_t)y1, (size_t)x1, c, stride_y, stride_x, stride_c);
-
-                    float top = p00 * wx0 + p01 * wx1;
-                    float bot = p10 * wx0 + p11 * wx1;
-                    float interpolated = top * wy0 + bot * wy1;
-
-                    /* Fused normalization: (x - mean) / std */
-                    float mean_c = (c < 4) ? spec->mean[c] : 0.0f;
-                    float std_c = (c < 4 && spec->std[c] != 0.0f) ? spec->std[c] : 1.0f;
-
-                    if (spec->target_dtype == RCRE_DTYPE_F32) {
-                        val = (interpolated - mean_c) / std_c;
-                    } else {
-                        val = clampf(interpolated, 0.0f, 255.0f);
-                    }
-                }
-
-                /* Compute destination memory offset based on target layout */
-                size_t dst_offset = 0;
-                if (spec->target_layout == RCRE_LAYOUT_CHW) {
-                    /* [1, C, H, W] */
-                    dst_offset = (c * target_h + y_out) * target_w + x_out;
-                } else {
-                    /* [H, W, C] */
-                    dst_offset = (y_out * target_w + x_out) * target_c + c;
-                }
-
-                if (dst_f32) {
-                    dst_f32[dst_offset] = val;
-                } else if (dst_u8) {
-                    dst_u8[dst_offset] = (uint8_t)clampf(val, 0.0f, 255.0f);
-                }
-            }
-        }
-    }
-
-    return RCRE_OK;
-}
-
 /* --- Source: threadpool.c --- */
 /**
  * @file threadpool.c
@@ -13605,597 +10355,2667 @@ void rcre_threadpool_destroy(RCRE_ThreadPool* pool) {
     free(pool);
 }
 
-/* --- Source: prof.c --- */
+/* --- Source: shapetracker.c --- */
 /**
- * @file prof.c
- * @brief RCRE Native Profiler Engine (ISO C23, zero-dependency, cross-platform)
- *
- * Platform probes:
- *   - ARM64 (Apple Silicon / Linux ARM): mrs cntvct_el0 (EL0-accessible on both
- *     macOS and Linux; validated empirically on Apple M5).
- *   - x86-64: RDTSC, with a one-shot calibration of the TSC frequency against
- *     a ~20 ms CLOCK_MONOTONIC window (nanosleep), so no platform-specific
- *     frequency is hard-coded.
- *   - Fallback: CLOCK_MONOTONIC for both timing sources.
- *   - RSS: macOS MACH_TASK_BASIC_INFO / Linux /proc/self/statm.
- *   - CPU time: getrusage (both platforms).
- *   - Disk I/O (OS layer): Linux /proc/self/io (byte-exact).
- *     macOS under strict -std=c2x: proc_pid_rusage()/rusage_info_v4 are hidden
- *     by __STRICT_ANSI__ in Apple's SDK and getrusage block counters are never
- *     populated — the application-level ledger (rcre_prof_io_record) is the
- *     source of truth there.
+ * @file shapetracker.c
+ * @brief Multi-view algebraic ShapeTracker (up to RCRE_MAX_VIEWS chained views).
  */
 
+#include <string.h>
 
+static void st_compute_contig_strides(const size_t* shape, uint8_t ndim, ptrdiff_t* strides) {
+    if (ndim == 0) return;
+    strides[ndim - 1] = 1;
+    for (int i = (int)ndim - 2; i >= 0; --i) {
+        strides[i] = strides[i + 1] * (ptrdiff_t)shape[i + 1];
+    }
+}
+
+static size_t st_view_numel(const RCRE_View* v) {
+    if (!v || v->ndim == 0) return 0;
+    size_t n = 1;
+    for (uint8_t i = 0; i < v->ndim; ++i) n *= v->shape[i];
+    return n;
+}
+
+static bool st_view_check_contig(const RCRE_View* v) {
+    if (!v || v->ndim == 0 || v->has_mask || v->offset != 0) return false;
+    ptrdiff_t exp = 1;
+    for (int i = (int)v->ndim - 1; i >= 0; --i) {
+        if (v->shape[i] == 0) return true;
+        if (v->shape[i] > 1) {
+            if (v->strides[i] != exp) return false;
+            exp *= (ptrdiff_t)v->shape[i];
+        }
+    }
+    return true;
+}
+
+static void st_view_init_mask(RCRE_View* v) {
+    for (uint8_t i = 0; i < v->ndim; ++i) {
+        v->mask_start[i] = 0;
+        v->mask_end[i] = v->shape[i];
+    }
+    v->has_mask = false;
+}
+
+static void st_view_refresh_mask(RCRE_View* v) {
+    bool m = false;
+    for (uint8_t i = 0; i < v->ndim; ++i) {
+        if (v->mask_start[i] > 0 || v->mask_end[i] < v->shape[i]) {
+            m = true;
+            break;
+        }
+    }
+    v->has_mask = m;
+}
+
+static bool st_views_equal(const RCRE_View* a, const RCRE_View* b) {
+    if (a->ndim != b->ndim || a->offset != b->offset || a->has_mask != b->has_mask) return false;
+    for (uint8_t i = 0; i < a->ndim; ++i) {
+        if (a->shape[i] != b->shape[i] || a->strides[i] != b->strides[i]) return false;
+        if (a->has_mask && (a->mask_start[i] != b->mask_start[i] || a->mask_end[i] != b->mask_end[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void st_linear_to_coords(size_t linear, const size_t* shape, uint8_t ndim,
+                                size_t coords[RCRE_MAX_DIMS]) {
+    for (int i = (int)ndim - 1; i >= 0; --i) {
+        size_t d = shape[i];
+        if (d <= 1) {
+            coords[i] = 0;
+        } else {
+            coords[i] = linear % d;
+            linear /= d;
+        }
+    }
+}
+
+RCRE_NODISCARD int rcre_st_from_shape(RCRE_ShapeTracker* st, const size_t* shape, uint8_t ndim) {
+    RCRE_CHECK_ARG(st && shape && ndim > 0 && ndim <= RCRE_MAX_DIMS);
+    memset(st, 0, sizeof(*st));
+    RCRE_View* v = &st->views[0];
+    v->ndim = ndim;
+    memcpy(v->shape, shape, ndim * sizeof(size_t));
+    st_compute_contig_strides(shape, ndim, v->strides);
+    v->offset = 0;
+    st_view_init_mask(v);
+    v->contiguous = true;
+    st->num_views = 1;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_from_tensor(RCRE_ShapeTracker* st, const RCRE_Tensor* t) {
+    RCRE_CHECK_ARG(st && t && t->ndim > 0 && t->ndim <= RCRE_MAX_DIMS);
+    memset(st, 0, sizeof(*st));
+    RCRE_View* v = &st->views[0];
+    v->ndim = t->ndim;
+    memcpy(v->shape, t->shape, t->ndim * sizeof(size_t));
+    memcpy(v->strides, t->strides, t->ndim * sizeof(ptrdiff_t));
+    v->offset = 0;
+    st_view_init_mask(v);
+    v->contiguous = st_view_check_contig(v);
+    st->num_views = 1;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD uint8_t rcre_st_ndim(const RCRE_ShapeTracker* st) {
+    return (st && st->num_views > 0) ? st->views[st->num_views - 1].ndim : 0;
+}
+
+RCRE_NODISCARD size_t rcre_st_numel(const RCRE_ShapeTracker* st) {
+    return (st && st->num_views > 0) ? st_view_numel(&st->views[st->num_views - 1]) : 0;
+}
+
+RCRE_NODISCARD const size_t* rcre_st_shape(const RCRE_ShapeTracker* st) {
+    return (st && st->num_views > 0) ? st->views[st->num_views - 1].shape : nullptr;
+}
+
+RCRE_NODISCARD bool rcre_st_is_contiguous(const RCRE_ShapeTracker* st) {
+    if (!st || st->num_views == 0) return false;
+    return st->num_views == 1 && st_view_check_contig(&st->views[0]);
+}
+
+RCRE_NODISCARD bool rcre_st_has_mask(const RCRE_ShapeTracker* st) {
+    if (!st) return false;
+    for (uint8_t i = 0; i < st->num_views; ++i) {
+        if (st->views[i].has_mask) return true;
+    }
+    return false;
+}
+
+RCRE_NODISCARD bool rcre_st_equal(const RCRE_ShapeTracker* a, const RCRE_ShapeTracker* b) {
+    if (!a || !b || a->num_views != b->num_views) return false;
+    for (uint8_t i = 0; i < a->num_views; ++i) {
+        if (!st_views_equal(&a->views[i], &b->views[i])) return false;
+    }
+    return true;
+}
+
+static bool st_try_merge_reshape(const RCRE_View* v, const size_t* new_shape, uint8_t new_ndim,
+                                 RCRE_View* out) {
+    if (v->has_mask) return false;
+    if (st_view_check_contig(v)) {
+        memset(out, 0, sizeof(*out));
+        out->ndim = new_ndim;
+        memcpy(out->shape, new_shape, new_ndim * sizeof(size_t));
+        st_compute_contig_strides(new_shape, new_ndim, out->strides);
+        out->offset = v->offset;
+        st_view_init_mask(out);
+        out->contiguous = (out->offset == 0);
+        return true;
+    }
+    /* Try exact factor/merge matching ignoring size-1 dimensions */
+    uint8_t oi = 0;
+    size_t old_dim = 0, new_dim = 0;
+    ptrdiff_t old_str = 0;
+    uint8_t a = 0, b = 0;
+    ptrdiff_t new_strides[RCRE_MAX_DIMS] = {0};
+    while (b < new_ndim && new_shape[b] == 1) { new_strides[b++] = 0; }
+    while (a < v->ndim && v->shape[a] == 1) { a++; }
+    while (a < v->ndim && b < new_ndim) {
+        if (old_dim == 0) { old_dim = v->shape[a]; old_str = v->strides[a]; }
+        if (new_dim == 0) { new_dim = new_shape[b]; }
+        if (old_dim == new_dim) {
+            new_strides[b] = old_str;
+            old_dim = 0; new_dim = 0;
+            a++; b++;
+            while (a < v->ndim && v->shape[a] == 1) a++;
+            while (b < new_ndim && new_shape[b] == 1) new_strides[b++] = 0;
+        } else if (new_dim < old_dim && (old_dim % new_dim) == 0) {
+            /* Split one old dim into smaller new dims */
+            ptrdiff_t rem = (ptrdiff_t)(old_dim / new_dim);
+            new_strides[b] = old_str * rem;
+            old_dim = (size_t)rem;
+            new_dim = 0;
+            b++;
+            while (b < new_ndim && new_shape[b] == 1) new_strides[b++] = 0;
+        } else if (old_dim < new_dim && (new_dim % old_dim) == 0) {
+            /* Merge adjacent old dims if their strides are contiguous */
+            uint8_t next_a = a + 1;
+            while (next_a < v->ndim && v->shape[next_a] == 1) next_a++;
+            if (next_a >= v->ndim) return false;
+            if (old_str != v->strides[next_a] * (ptrdiff_t)v->shape[next_a]) return false;
+            old_dim *= v->shape[next_a];
+            old_str = v->strides[next_a];
+            a = next_a;
+        } else {
+            return false;
+        }
+        (void)oi;
+    }
+    if (a != v->ndim || b != new_ndim || old_dim != 0 || new_dim != 0) return false;
+    memset(out, 0, sizeof(*out));
+    out->ndim = new_ndim;
+    memcpy(out->shape, new_shape, new_ndim * sizeof(size_t));
+    memcpy(out->strides, new_strides, new_ndim * sizeof(ptrdiff_t));
+    out->offset = v->offset;
+    st_view_init_mask(out);
+    out->contiguous = st_view_check_contig(out);
+    return true;
+}
+
+RCRE_NODISCARD int rcre_st_reshape(const RCRE_ShapeTracker* src, const size_t* new_shape,
+                                   uint8_t new_ndim, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && new_shape && src->num_views > 0 &&
+                   new_ndim > 0 && new_ndim <= RCRE_MAX_DIMS);
+    size_t old_n = rcre_st_numel(src);
+    size_t new_n = 1;
+    for (uint8_t i = 0; i < new_ndim; ++i) {
+        if (new_shape[i] == 0) return RCRE_ERR_INVALID_ARG;
+        new_n *= new_shape[i];
+    }
+    if (old_n != new_n) return RCRE_ERR_SHAPE_MISMATCH;
+
+    *dst = *src;
+    RCRE_View merged;
+    if (st_try_merge_reshape(&dst->views[dst->num_views - 1], new_shape, new_ndim, &merged)) {
+        dst->views[dst->num_views - 1] = merged;
+        rcre_st_simplify(dst);
+        return RCRE_OK;
+    }
+    if (dst->num_views >= RCRE_MAX_VIEWS) return RCRE_ERR_UNSUPPORTED_OP;
+    RCRE_View* nv = &dst->views[dst->num_views++];
+    memset(nv, 0, sizeof(*nv));
+    nv->ndim = new_ndim;
+    memcpy(nv->shape, new_shape, new_ndim * sizeof(size_t));
+    st_compute_contig_strides(new_shape, new_ndim, nv->strides);
+    nv->offset = 0;
+    st_view_init_mask(nv);
+    nv->contiguous = true;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_permute(const RCRE_ShapeTracker* src, const uint8_t* order,
+                                   RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && order && src->num_views > 0);
+    const RCRE_View* sv = &src->views[src->num_views - 1];
+    bool seen[RCRE_MAX_DIMS] = {false};
+    for (uint8_t i = 0; i < sv->ndim; ++i) {
+        if (order[i] >= sv->ndim || seen[order[i]]) return RCRE_ERR_INVALID_ARG;
+        seen[order[i]] = true;
+    }
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    RCRE_View copy = *sv;
+    for (uint8_t i = 0; i < sv->ndim; ++i) {
+        uint8_t p = order[i];
+        dv->shape[i] = copy.shape[p];
+        dv->strides[i] = copy.strides[p];
+        dv->mask_start[i] = copy.mask_start[p];
+        dv->mask_end[i] = copy.mask_end[p];
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    rcre_st_simplify(dst);
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_expand(const RCRE_ShapeTracker* src, const size_t* target_shape,
+                                  uint8_t target_ndim, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && target_shape && src->num_views > 0 &&
+                   target_ndim > 0 && target_ndim <= RCRE_MAX_DIMS);
+    const RCRE_View* sv = &src->views[src->num_views - 1];
+    if (target_ndim < sv->ndim) return RCRE_ERR_SHAPE_MISMATCH;
+    uint8_t pad = (uint8_t)(target_ndim - sv->ndim);
+
+    RCRE_View nv = {0};
+    nv.ndim = target_ndim;
+    nv.offset = sv->offset;
+    for (uint8_t i = 0; i < target_ndim; ++i) {
+        if (target_shape[i] == 0) return RCRE_ERR_INVALID_ARG;
+        nv.shape[i] = target_shape[i];
+        if (i < pad) {
+            nv.strides[i] = 0;
+            nv.mask_start[i] = 0;
+            nv.mask_end[i] = target_shape[i];
+        } else {
+            uint8_t si = (uint8_t)(i - pad);
+            if (sv->shape[si] == target_shape[i]) {
+                nv.strides[i] = sv->strides[si];
+                nv.mask_start[i] = sv->mask_start[si];
+                nv.mask_end[i] = sv->mask_end[si];
+            } else if (sv->shape[si] == 1) {
+                nv.strides[i] = 0;
+                if (sv->mask_start[si] == 0 && sv->mask_end[si] == 1) {
+                    nv.mask_start[i] = 0;
+                    nv.mask_end[i] = target_shape[i];
+                } else {
+                    /* Masked-out single element expands to fully masked out */
+                    nv.mask_start[i] = target_shape[i];
+                    nv.mask_end[i] = target_shape[i];
+                }
+            } else {
+                return RCRE_ERR_SHAPE_MISMATCH;
+            }
+        }
+    }
+    st_view_refresh_mask(&nv);
+    nv.contiguous = st_view_check_contig(&nv);
+    *dst = *src;
+    dst->views[dst->num_views - 1] = nv;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_shrink(const RCRE_ShapeTracker* src, const size_t* starts,
+                                  const size_t* ends, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && starts && ends && src->num_views > 0);
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    for (uint8_t i = 0; i < dv->ndim; ++i) {
+        if (starts[i] >= ends[i] || ends[i] > dv->shape[i]) return RCRE_ERR_INVALID_ARG;
+        dv->offset += (ptrdiff_t)starts[i] * dv->strides[i];
+        size_t new_len = ends[i] - starts[i];
+        size_t ms = (dv->mask_start[i] > starts[i]) ? (dv->mask_start[i] - starts[i]) : 0;
+        size_t me = (dv->mask_end[i] > starts[i]) ? (dv->mask_end[i] - starts[i]) : 0;
+        if (ms > new_len) ms = new_len;
+        if (me > new_len) me = new_len;
+        dv->mask_start[i] = ms;
+        dv->mask_end[i] = me;
+        dv->shape[i] = new_len;
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_pad(const RCRE_ShapeTracker* src, const size_t* pad_before,
+                               const size_t* pad_after, RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && pad_before && pad_after && src->num_views > 0);
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    for (uint8_t i = 0; i < dv->ndim; ++i) {
+        size_t pb = pad_before[i];
+        size_t pa = pad_after[i];
+        if (pb == 0 && pa == 0) continue;
+        dv->offset -= (ptrdiff_t)pb * dv->strides[i];
+        dv->mask_start[i] += pb;
+        dv->mask_end[i] += pb;
+        dv->shape[i] += pb + pa;
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_st_flip(const RCRE_ShapeTracker* src, const bool* axes,
+                                RCRE_ShapeTracker* dst) {
+    RCRE_CHECK_ARG(src && dst && axes && src->num_views > 0);
+    *dst = *src;
+    RCRE_View* dv = &dst->views[dst->num_views - 1];
+    for (uint8_t i = 0; i < dv->ndim; ++i) {
+        if (!axes[i]) continue;
+        size_t len = dv->shape[i];
+        if (len > 1) {
+            dv->offset += (ptrdiff_t)(len - 1) * dv->strides[i];
+            dv->strides[i] = -dv->strides[i];
+        }
+        size_t ms = dv->mask_start[i];
+        size_t me = dv->mask_end[i];
+        dv->mask_start[i] = len - me;
+        dv->mask_end[i] = len - ms;
+    }
+    st_view_refresh_mask(dv);
+    dv->contiguous = st_view_check_contig(dv);
+    return RCRE_OK;
+}
+
+void rcre_st_simplify(RCRE_ShapeTracker* st) {
+    if (!st || st->num_views == 0) return;
+    /* Collapse adjacent views if the outer view is contiguous with zero offset & no mask */
+    uint8_t w = 0;
+    for (uint8_t i = 0; i < st->num_views; ++i) {
+        RCRE_View* v = &st->views[i];
+        v->contiguous = st_view_check_contig(v);
+        if (w > 0 && st_view_check_contig(&st->views[w - 1]) &&
+            st_view_numel(&st->views[w - 1]) == st_view_numel(v)) {
+            st->views[w - 1] = *v;
+        } else {
+            if (w != i) st->views[w] = *v;
+            w++;
+        }
+    }
+    st->num_views = w;
+}
+
+RCRE_NODISCARD bool rcre_st_eval_coords(const RCRE_ShapeTracker* st,
+                                        const size_t coords[RCRE_MAX_DIMS],
+                                        ptrdiff_t* out_idx) {
+    if (!st || !coords || !out_idx || st->num_views == 0) return false;
+    size_t cur[RCRE_MAX_DIMS];
+    uint8_t top = (uint8_t)(st->num_views - 1);
+    memcpy(cur, coords, st->views[top].ndim * sizeof(size_t));
+
+    for (int vi = (int)top; vi >= 0; --vi) {
+        const RCRE_View* v = &st->views[vi];
+        ptrdiff_t lin = v->offset;
+        for (uint8_t d = 0; d < v->ndim; ++d) {
+            size_t c = cur[d];
+            if (c >= v->shape[d]) return false;
+            if (v->has_mask && (c < v->mask_start[d] || c >= v->mask_end[d])) return false;
+            lin += (ptrdiff_t)c * v->strides[d];
+        }
+        if (vi == 0) {
+            if (lin < 0) return false;
+            *out_idx = lin;
+            return true;
+        }
+        if (lin < 0) return false;
+        st_linear_to_coords((size_t)lin, st->views[vi - 1].shape, st->views[vi - 1].ndim, cur);
+    }
+    return false;
+}
+
+RCRE_NODISCARD bool rcre_st_eval_index(const RCRE_ShapeTracker* st, size_t linear_idx,
+                                       ptrdiff_t* out_idx) {
+    if (!st || !out_idx || st->num_views == 0) return false;
+    if (st->num_views == 1 && st->views[0].contiguous) {
+        if (linear_idx >= st_view_numel(&st->views[0])) return false;
+        *out_idx = (ptrdiff_t)linear_idx;
+        return true;
+    }
+    const RCRE_View* vtop = &st->views[st->num_views - 1];
+    size_t coords[RCRE_MAX_DIMS] = {0};
+    st_linear_to_coords(linear_idx, vtop->shape, vtop->ndim, coords);
+    return rcre_st_eval_coords(st, coords, out_idx);
+}
+
+/* --- Source: uop.c --- */
+/**
+ * @file uop.c
+ * @brief Minimal 26-primitive RCRE_UOp IR graph & declarative pattern rewriter.
+ */
+
+#include <math.h>
+#include <string.h>
+
+static const char* const s_uop_names[RCRE_UOP_COUNT] = {
+    "CONST", "BUFFER", "CONTIGUOUS",
+    "NEG", "EXP2", "LOG2", "SIN", "SQRT", "RECIP", "CAST",
+    "ADD", "MUL", "IDIV", "MOD", "MAX", "CMPLT", "CMPEQ", "WHERE",
+    "REDUCE_SUM", "REDUCE_MAX",
+    "RESHAPE", "PERMUTE", "EXPAND", "PAD", "SHRINK", "FLIP"
+};
+
+RCRE_NODISCARD const char* rcre_uop_name(RCRE_UOpKind op) {
+    return ((unsigned)op < (unsigned)RCRE_UOP_COUNT) ? s_uop_names[(unsigned)op] : "UNKNOWN";
+}
+
+RCRE_NODISCARD bool rcre_uop_is_unary(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_NEG && op <= RCRE_UOP_CAST;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_binary(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_ADD && op <= RCRE_UOP_CMPEQ;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_elementwise(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_NEG && op <= RCRE_UOP_WHERE;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_reduce(RCRE_UOpKind op) {
+    return op == RCRE_UOP_REDUCE_SUM || op == RCRE_UOP_REDUCE_MAX;
+}
+
+RCRE_NODISCARD bool rcre_uop_is_movement(RCRE_UOpKind op) {
+    return op >= RCRE_UOP_RESHAPE && op <= RCRE_UOP_FLIP;
+}
+
+RCRE_NODISCARD RCRE_IRGraph* rcre_ir_graph_create(RCRE_Arena* arena, size_t capacity) {
+    if (!arena || capacity == 0) return nullptr;
+    RCRE_IRGraph* g = RCRE_ARENA_PUSH(arena, RCRE_IRGraph);
+    if (!g) return nullptr;
+    memset(g, 0, sizeof(*g));
+    g->nodes = RCRE_ARENA_PUSH_ARRAY(arena, RCRE_UOp, capacity);
+    if (!g->nodes) return nullptr;
+    g->capacity = capacity;
+    g->arena = arena;
+    return g;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_resolve(const RCRE_IRGraph* g, int32_t id) {
+    if (!g || id < 0 || (size_t)id >= g->count) return -1;
+    size_t guard = 0;
+    while (g->nodes[id].alias_of >= 0 && guard < g->count) {
+        id = g->nodes[id].alias_of;
+        guard++;
+    }
+    return id;
+}
+
+RCRE_NODISCARD const RCRE_UOp* rcre_ir_node(const RCRE_IRGraph* g, int32_t id) {
+    id = rcre_ir_resolve(g, id);
+    return (id >= 0) ? &g->nodes[id] : nullptr;
+}
+
+RCRE_NODISCARD float* rcre_ir_data_f32(const RCRE_IRGraph* g, int32_t id) {
+    const RCRE_UOp* n = rcre_ir_node(g, id);
+    return (n && n->dtype == RCRE_DTYPE_F32) ? (float*)n->buf_data : nullptr;
+}
+
+static int32_t uop_alloc_node(RCRE_IRGraph* g, RCRE_UOpKind op, RCRE_DType dtype,
+                              const RCRE_ShapeTracker* st) {
+    if (!g || g->count >= g->capacity || !st) return -1;
+    int32_t id = (int32_t)g->count++;
+    RCRE_UOp* n = &g->nodes[id];
+    memset(n, 0, sizeof(*n));
+    n->id = id;
+    n->op = op;
+    n->dtype = dtype;
+    n->src[0] = n->src[1] = n->src[2] = -1;
+    n->alias_of = -1;
+    n->st = *st;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_const(RCRE_IRGraph* g, double val, RCRE_DType dtype,
+                                     const size_t* shape, uint8_t ndim) {
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, shape, ndim) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_CONST, dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].const_val = val;
+    g->nodes[id].realized = true;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_const_scalar(RCRE_IRGraph* g, float val) {
+    size_t s1[1] = {1};
+    return rcre_ir_const(g, (double)val, RCRE_DTYPE_F32, s1, 1);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_buffer(RCRE_IRGraph* g, void* data, const size_t* shape,
+                                      uint8_t ndim, RCRE_DType dtype, bool requires_grad,
+                                      const char* name) {
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, shape, ndim) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_BUFFER, dtype, &st);
+    if (id < 0) return -1;
+    RCRE_UOp* n = &g->nodes[id];
+    n->buf_data = data;
+    n->requires_grad = requires_grad;
+    n->realized = (data != nullptr);
+    n->name = name;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_buffer_from_tensor(RCRE_IRGraph* g, const RCRE_Tensor* t,
+                                                  bool requires_grad) {
+    if (!g || !t) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_tensor(&st, t) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_BUFFER, t->dtype, &st);
+    if (id < 0) return -1;
+    RCRE_UOp* n = &g->nodes[id];
+    n->buf_data = t->data;
+    n->grad_data = t->grad;
+    n->requires_grad = requires_grad;
+    n->realized = (t->data != nullptr);
+    n->name = t->label;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_contiguous(RCRE_IRGraph* g, int32_t x) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&xn->st), rcre_st_ndim(&xn->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_CONTIGUOUS, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_unary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x) {
+    if (!rcre_uop_is_unary(op)) return -1;
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&xn->st), rcre_st_ndim(&xn->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, op, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad && (op != RCRE_UOP_CAST);
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_cast(RCRE_IRGraph* g, int32_t x, RCRE_DType dst_dtype) {
+    int32_t id = rcre_ir_unary(g, RCRE_UOP_CAST, x);
+    if (id >= 0) g->nodes[id].dtype = dst_dtype;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_broadcast_pair(RCRE_IRGraph* g, int32_t a, int32_t b,
+                                              int32_t* out_a, int32_t* out_b) {
+    const RCRE_UOp* an = rcre_ir_node(g, a);
+    const RCRE_UOp* bn = rcre_ir_node(g, b);
+    if (!an || !bn || !out_a || !out_b) return RCRE_ERR_INVALID_ARG;
+    const size_t* sa = rcre_st_shape(&an->st);
+    const size_t* sb = rcre_st_shape(&bn->st);
+    uint8_t na = rcre_st_ndim(&an->st);
+    uint8_t nb = rcre_st_ndim(&bn->st);
+    size_t bshape[RCRE_MAX_DIMS];
+    uint8_t bndim = 0;
+    int rc = rcre_tensor_broadcast_shape(sa, na, sb, nb, bshape, &bndim);
+    if (rc != RCRE_OK) return rc;
+
+    int32_t ra = an->id;
+    int32_t rb = bn->id;
+    bool same_a = (na == bndim && memcmp(sa, bshape, bndim * sizeof(size_t)) == 0);
+    bool same_b = (nb == bndim && memcmp(sb, bshape, bndim * sizeof(size_t)) == 0);
+    if (!same_a) {
+        ra = rcre_ir_expand(g, ra, bshape, bndim);
+        if (ra < 0) return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    if (!same_b) {
+        rb = rcre_ir_expand(g, rb, bshape, bndim);
+        if (rb < 0) return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    *out_a = ra;
+    *out_b = rb;
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_binary(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t a, int32_t b) {
+    if (!rcre_uop_is_binary(op)) return -1;
+    int32_t ba = -1, bb = -1;
+    if (rcre_ir_broadcast_pair(g, a, b, &ba, &bb) != RCRE_OK) return -1;
+    const RCRE_UOp* an = &g->nodes[ba];
+    const RCRE_UOp* bn = &g->nodes[bb];
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&an->st), rcre_st_ndim(&an->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, op, an->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = ba;
+    g->nodes[id].src[1] = bb;
+    g->nodes[id].num_src = 2;
+    bool diff = (op == RCRE_UOP_ADD || op == RCRE_UOP_MUL || op == RCRE_UOP_MAX);
+    g->nodes[id].requires_grad = diff && (an->requires_grad || bn->requires_grad);
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_where(RCRE_IRGraph* g, int32_t cond, int32_t a, int32_t b) {
+    int32_t ba = -1, bb = -1, bc = -1, bd = -1;
+    if (rcre_ir_broadcast_pair(g, a, b, &ba, &bb) != RCRE_OK) return -1;
+    if (rcre_ir_broadcast_pair(g, cond, ba, &bc, &bd) != RCRE_OK) return -1;
+    if (bd != ba) {
+        if (rcre_ir_broadcast_pair(g, bd, bb, &ba, &bb) != RCRE_OK) return -1;
+    }
+    const RCRE_UOp* an = &g->nodes[ba];
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, rcre_st_shape(&an->st), rcre_st_ndim(&an->st)) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_WHERE, an->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = bc;
+    g->nodes[id].src[1] = ba;
+    g->nodes[id].src[2] = bb;
+    g->nodes[id].num_src = 3;
+    g->nodes[id].requires_grad = g->nodes[ba].requires_grad || g->nodes[bb].requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_reduce(RCRE_IRGraph* g, RCRE_UOpKind op, int32_t x,
+                                      uint8_t axis, bool keepdim) {
+    if (!rcre_uop_is_reduce(op)) return -1;
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    uint8_t nd = rcre_st_ndim(&xn->st);
+    if (axis >= nd) return -1;
+    const size_t* xs = rcre_st_shape(&xn->st);
+    size_t os[RCRE_MAX_DIMS];
+    uint8_t ond = 0;
+    for (uint8_t i = 0; i < nd; ++i) {
+        if (i == axis) {
+            if (keepdim) os[ond++] = 1;
+        } else {
+            os[ond++] = xs[i];
+        }
+    }
+    if (ond == 0) { os[0] = 1; ond = 1; }
+    RCRE_ShapeTracker st;
+    if (rcre_st_from_shape(&st, os, ond) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, op, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].reduce_axis = axis;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_reshape(RCRE_IRGraph* g, int32_t x, const size_t* new_shape,
+                                       uint8_t new_ndim) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    int rc = rcre_st_reshape(&xn->st, new_shape, new_ndim, &st);
+    if (rc == RCRE_ERR_UNSUPPORTED_OP) {
+        int32_t c = rcre_ir_contiguous(g, xn->id);
+        if (c < 0) return -1;
+        xn = &g->nodes[c];
+        rc = rcre_st_reshape(&xn->st, new_shape, new_ndim, &st);
+    }
+    if (rc != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_RESHAPE, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_permute(RCRE_IRGraph* g, int32_t x, const uint8_t* order) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !order) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_permute(&xn->st, order, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_PERMUTE, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].perm_order, order, rcre_st_ndim(&xn->st));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_expand(RCRE_IRGraph* g, int32_t x, const size_t* target_shape,
+                                      uint8_t target_ndim) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_expand(&xn->st, target_shape, target_ndim, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_EXPAND, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_shrink(RCRE_IRGraph* g, int32_t x, const size_t* starts,
+                                      const size_t* ends) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !starts || !ends) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_shrink(&xn->st, starts, ends, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_SHRINK, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].shrink_start, starts, rcre_st_ndim(&xn->st) * sizeof(size_t));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_pad(RCRE_IRGraph* g, int32_t x, const size_t* pad_before,
+                                   const size_t* pad_after) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !pad_before || !pad_after) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_pad(&xn->st, pad_before, pad_after, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_PAD, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].pad_before, pad_before, rcre_st_ndim(&xn->st) * sizeof(size_t));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_flip(RCRE_IRGraph* g, int32_t x, const bool* axes) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || !axes) return -1;
+    RCRE_ShapeTracker st;
+    if (rcre_st_flip(&xn->st, axes, &st) != RCRE_OK) return -1;
+    int32_t id = uop_alloc_node(g, RCRE_UOP_FLIP, xn->dtype, &st);
+    if (id < 0) return -1;
+    g->nodes[id].src[0] = xn->id;
+    g->nodes[id].num_src = 1;
+    memcpy(g->nodes[id].flip_axes, axes, rcre_st_ndim(&xn->st) * sizeof(bool));
+    g->nodes[id].requires_grad = xn->requires_grad;
+    return id;
+}
+
+/* ========================================================================= */
+/* Built-in Declarative Pattern Rewrite Rules                                */
+/* ========================================================================= */
+
+static bool uop_is_const(const RCRE_IRGraph* g, int32_t id, double* out_val) {
+    const RCRE_UOp* n = rcre_ir_node(g, id);
+    if (!n || n->op != RCRE_UOP_CONST) return false;
+    if (out_val) *out_val = n->const_val;
+    return true;
+}
+
+static bool uop_same_shape(const RCRE_IRGraph* g, int32_t a, int32_t b) {
+    const RCRE_UOp* an = rcre_ir_node(g, a);
+    const RCRE_UOp* bn = rcre_ir_node(g, b);
+    if (!an || !bn) return false;
+    uint8_t na = rcre_st_ndim(&an->st);
+    if (na != rcre_st_ndim(&bn->st)) return false;
+    return memcmp(rcre_st_shape(&an->st), rcre_st_shape(&bn->st), na * sizeof(size_t)) == 0;
+}
+
+static int32_t uop_rw_unary(RCRE_IRGraph* g, int32_t id, void* user) {
+    (void)user;
+    RCRE_UOp* n = &g->nodes[id];
+    int32_t s0 = rcre_ir_resolve(g, n->src[0]);
+    if (s0 < 0) return -1;
+    double c = 0.0;
+    if (uop_is_const(g, s0, &c)) {
+        double v = c;
+        switch (n->op) {
+        case RCRE_UOP_NEG:   v = -c; break;
+        case RCRE_UOP_EXP2:  v = exp2(c); break;
+        case RCRE_UOP_LOG2:  v = log2(c); break;
+        case RCRE_UOP_SIN:   v = sin(c); break;
+        case RCRE_UOP_SQRT:  v = sqrt(c); break;
+        case RCRE_UOP_RECIP: v = 1.0 / c; break;
+        default: return -1;
+        }
+        return rcre_ir_const(g, v, n->dtype, rcre_st_shape(&n->st), rcre_st_ndim(&n->st));
+    }
+    const RCRE_UOp* sn = &g->nodes[s0];
+    if (n->op == RCRE_UOP_NEG && sn->op == RCRE_UOP_NEG) return rcre_ir_resolve(g, sn->src[0]);
+    if (n->op == RCRE_UOP_RECIP && sn->op == RCRE_UOP_RECIP) return rcre_ir_resolve(g, sn->src[0]);
+    if (n->op == RCRE_UOP_EXP2 && sn->op == RCRE_UOP_LOG2) return rcre_ir_resolve(g, sn->src[0]);
+    if (n->op == RCRE_UOP_LOG2 && sn->op == RCRE_UOP_EXP2) return rcre_ir_resolve(g, sn->src[0]);
+    return -1;
+}
+
+static int32_t uop_rw_binary(RCRE_IRGraph* g, int32_t id, void* user) {
+    (void)user;
+    RCRE_UOp* n = &g->nodes[id];
+    int32_t a = rcre_ir_resolve(g, n->src[0]);
+    int32_t b = rcre_ir_resolve(g, n->src[1]);
+    if (a < 0 || b < 0) return -1;
+    double ca = 0.0, cb = 0.0;
+    bool ha = uop_is_const(g, a, &ca);
+    bool hb = uop_is_const(g, b, &cb);
+    if (ha && hb) {
+        double v = 0.0;
+        switch (n->op) {
+        case RCRE_UOP_ADD:   v = ca + cb; break;
+        case RCRE_UOP_MUL:   v = ca * cb; break;
+        case RCRE_UOP_IDIV:  v = (cb != 0.0) ? floor(ca / cb) : 0.0; break;
+        case RCRE_UOP_MOD:   v = (cb != 0.0) ? fmod(ca, cb) : 0.0; break;
+        case RCRE_UOP_MAX:   v = (ca > cb) ? ca : cb; break;
+        case RCRE_UOP_CMPLT: v = (ca < cb) ? 1.0 : 0.0; break;
+        case RCRE_UOP_CMPEQ: v = (ca == cb) ? 1.0 : 0.0; break;
+        default: return -1;
+        }
+        return rcre_ir_const(g, v, n->dtype, rcre_st_shape(&n->st), rcre_st_ndim(&n->st));
+    }
+    if (n->op == RCRE_UOP_ADD) {
+        if (ha && ca == 0.0 && uop_same_shape(g, b, id)) return b;
+        if (hb && cb == 0.0 && uop_same_shape(g, a, id)) return a;
+    } else if (n->op == RCRE_UOP_MUL) {
+        if (ha && ca == 1.0 && uop_same_shape(g, b, id)) return b;
+        if (hb && cb == 1.0 && uop_same_shape(g, a, id)) return a;
+        if ((ha && ca == 0.0) || (hb && cb == 0.0)) {
+            return rcre_ir_const(g, 0.0, n->dtype, rcre_st_shape(&n->st), rcre_st_ndim(&n->st));
+        }
+    }
+    return -1;
+}
+
+static int32_t uop_rw_where(RCRE_IRGraph* g, int32_t id, void* user) {
+    (void)user;
+    RCRE_UOp* n = &g->nodes[id];
+    int32_t c = rcre_ir_resolve(g, n->src[0]);
+    int32_t a = rcre_ir_resolve(g, n->src[1]);
+    int32_t b = rcre_ir_resolve(g, n->src[2]);
+    if (a == b) return a;
+    double cv = 0.0;
+    if (uop_is_const(g, c, &cv)) return (cv != 0.0) ? a : b;
+    return -1;
+}
+
+size_t rcre_ir_apply_patterns(RCRE_IRGraph* g, const RCRE_PatternRule* rules, size_t n_rules) {
+    if (!g || !rules || n_rules == 0) return 0;
+    size_t applied = 0;
+    size_t orig_count = g->count;
+    for (size_t i = 0; i < orig_count; ++i) {
+        if (g->nodes[i].eliminated || g->nodes[i].alias_of >= 0) continue;
+        /* Canonicalize src pointers to resolved ids */
+        for (uint8_t s = 0; s < g->nodes[i].num_src; ++s) {
+            g->nodes[i].src[s] = rcre_ir_resolve(g, g->nodes[i].src[s]);
+        }
+        for (size_t r = 0; r < n_rules; ++r) {
+            if (g->nodes[i].op != rules[r].match_op) continue;
+            int32_t rep = rules[r].rewrite(g, (int32_t)i, rules[r].user);
+            if (rep >= 0 && rep != (int32_t)i) {
+                g->nodes[i].alias_of = rcre_ir_resolve(g, rep);
+                g->nodes[i].eliminated = true;
+                g->stats.rewrites_applied++;
+                g->stats.nodes_eliminated++;
+                applied++;
+                break;
+            }
+        }
+    }
+    return applied;
+}
+
+static size_t uop_collapse_views(RCRE_IRGraph* g) {
+    size_t collapsed = 0;
+    for (size_t i = 0; i < g->count; ++i) {
+        RCRE_UOp* n = &g->nodes[i];
+        if (n->eliminated || n->alias_of >= 0 || !rcre_uop_is_movement(n->op)) continue;
+        int32_t s0 = rcre_ir_resolve(g, n->src[0]);
+        if (s0 < 0) continue;
+        RCRE_UOp* sn = &g->nodes[s0];
+        if (rcre_uop_is_movement(sn->op)) {
+            /* Bypass redundant intermediate movement op; n->st already carries full view stack */
+            n->src[0] = rcre_ir_resolve(g, sn->src[0]);
+            g->stats.views_collapsed++;
+            collapsed++;
+        }
+    }
+    return collapsed;
+}
+
+static bool uop_nodes_equiv(const RCRE_UOp* a, const RCRE_UOp* b) {
+    if (a->op != b->op || a->dtype != b->dtype || a->num_src != b->num_src ||
+        a->reduce_axis != b->reduce_axis) return false;
+    if (a->op == RCRE_UOP_BUFFER) return false;
+    if (a->op == RCRE_UOP_CONST && a->const_val != b->const_val) return false;
+    for (uint8_t s = 0; s < a->num_src; ++s) {
+        if (a->src[s] != b->src[s]) return false;
+    }
+    return rcre_st_equal(&a->st, &b->st);
+}
+
+size_t rcre_ir_optimize(RCRE_IRGraph* g) {
+    if (!g) return 0;
+    static const RCRE_PatternRule s_rules[] = {
+        {"fold_neg",   RCRE_UOP_NEG,   uop_rw_unary,  nullptr},
+        {"fold_exp2",  RCRE_UOP_EXP2,  uop_rw_unary,  nullptr},
+        {"fold_log2",  RCRE_UOP_LOG2,  uop_rw_unary,  nullptr},
+        {"fold_sin",   RCRE_UOP_SIN,   uop_rw_unary,  nullptr},
+        {"fold_sqrt",  RCRE_UOP_SQRT,  uop_rw_unary,  nullptr},
+        {"fold_recip", RCRE_UOP_RECIP, uop_rw_unary,  nullptr},
+        {"fold_add",   RCRE_UOP_ADD,   uop_rw_binary, nullptr},
+        {"fold_mul",   RCRE_UOP_MUL,   uop_rw_binary, nullptr},
+        {"fold_idiv",  RCRE_UOP_IDIV,  uop_rw_binary, nullptr},
+        {"fold_mod",   RCRE_UOP_MOD,   uop_rw_binary, nullptr},
+        {"fold_max",   RCRE_UOP_MAX,   uop_rw_binary, nullptr},
+        {"fold_cmplt", RCRE_UOP_CMPLT, uop_rw_binary, nullptr},
+        {"fold_cmpeq", RCRE_UOP_CMPEQ, uop_rw_binary, nullptr},
+        {"fold_where", RCRE_UOP_WHERE, uop_rw_where,  nullptr},
+    };
+    size_t total = 0;
+    for (int pass = 0; pass < 4; ++pass) {
+        size_t changed = rcre_ir_apply_patterns(g, s_rules, RCRE_ARRAY_LEN(s_rules));
+        changed += uop_collapse_views(g);
+        /* Common Subexpression Elimination (CSE) */
+        for (size_t i = 0; i < g->count; ++i) {
+            if (g->nodes[i].eliminated || g->nodes[i].alias_of >= 0 ||
+                g->nodes[i].op == RCRE_UOP_BUFFER) continue;
+            for (uint8_t s = 0; s < g->nodes[i].num_src; ++s) {
+                g->nodes[i].src[s] = rcre_ir_resolve(g, g->nodes[i].src[s]);
+            }
+            for (size_t j = 0; j < i; ++j) {
+                if (g->nodes[j].eliminated || g->nodes[j].alias_of >= 0) continue;
+                if (uop_nodes_equiv(&g->nodes[i], &g->nodes[j])) {
+                    g->nodes[i].alias_of = (int32_t)j;
+                    g->nodes[i].eliminated = true;
+                    g->stats.cse_hits++;
+                    g->stats.nodes_eliminated++;
+                    changed++;
+                    break;
+                }
+            }
+        }
+        total += changed;
+        if (changed == 0) break;
+    }
+    return total;
+}
+
+/* --- Source: autograd_ir.c --- */
+/**
+ * @file autograd_ir.c
+ * @brief Primitive reverse-mode autograd & composite NN ops built purely on 26 UOps.
+ */
+
+#include <math.h>
+#include <string.h>
+
+static constexpr double AGIR_LOG2E = 1.44269504088896340736;
+static constexpr double AGIR_LN2   = 0.69314718055994530942;
+static constexpr double AGIR_PI_2  = 1.57079632679489661923;
+
+/* ========================================================================= */
+/* Composite Math & NN Ops (zero bespoke backward rules!)                    */
+/* ========================================================================= */
+
+RCRE_NODISCARD int32_t rcre_ir_sub(RCRE_IRGraph* g, int32_t a, int32_t b) {
+    int32_t nb = rcre_ir_unary(g, RCRE_UOP_NEG, b);
+    return (nb < 0) ? -1 : rcre_ir_binary(g, RCRE_UOP_ADD, a, nb);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_div(RCRE_IRGraph* g, int32_t a, int32_t b) {
+    int32_t rb = rcre_ir_unary(g, RCRE_UOP_RECIP, b);
+    return (rb < 0) ? -1 : rcre_ir_binary(g, RCRE_UOP_MUL, a, rb);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_exp(RCRE_IRGraph* g, int32_t x) {
+    int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LOG2E);
+    int32_t scaled = rcre_ir_binary(g, RCRE_UOP_MUL, x, c);
+    return (scaled < 0) ? -1 : rcre_ir_unary(g, RCRE_UOP_EXP2, scaled);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_log(RCRE_IRGraph* g, int32_t x) {
+    int32_t l2 = rcre_ir_unary(g, RCRE_UOP_LOG2, x);
+    int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LN2);
+    return (l2 < 0) ? -1 : rcre_ir_binary(g, RCRE_UOP_MUL, l2, c);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_relu(RCRE_IRGraph* g, int32_t x) {
+    int32_t z = rcre_ir_const_scalar(g, 0.0f);
+    return rcre_ir_binary(g, RCRE_UOP_MAX, x, z);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_sigmoid(RCRE_IRGraph* g, int32_t x) {
+    int32_t nx = rcre_ir_unary(g, RCRE_UOP_NEG, x);
+    int32_t e = rcre_ir_exp(g, nx);
+    int32_t one = rcre_ir_const_scalar(g, 1.0f);
+    int32_t den = rcre_ir_binary(g, RCRE_UOP_ADD, one, e);
+    return rcre_ir_unary(g, RCRE_UOP_RECIP, den);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_tanh(RCRE_IRGraph* g, int32_t x) {
+    int32_t two = rcre_ir_const_scalar(g, 2.0f);
+    int32_t one = rcre_ir_const_scalar(g, 1.0f);
+    int32_t s = rcre_ir_sigmoid(g, rcre_ir_binary(g, RCRE_UOP_MUL, two, x));
+    return rcre_ir_sub(g, rcre_ir_binary(g, RCRE_UOP_MUL, two, s), one);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_silu(RCRE_IRGraph* g, int32_t x) {
+    int32_t s = rcre_ir_sigmoid(g, x);
+    return rcre_ir_binary(g, RCRE_UOP_MUL, x, s);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_gelu(RCRE_IRGraph* g, int32_t x) {
+    /* 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))) */
+    int32_t x2 = rcre_ir_binary(g, RCRE_UOP_MUL, x, x);
+    int32_t x3 = rcre_ir_binary(g, RCRE_UOP_MUL, x2, x);
+    int32_t c1 = rcre_ir_const_scalar(g, 0.044715f);
+    int32_t c2 = rcre_ir_const_scalar(g, 0.7978845608f);
+    int32_t inner = rcre_ir_binary(g, RCRE_UOP_MUL, c2,
+        rcre_ir_binary(g, RCRE_UOP_ADD, x, rcre_ir_binary(g, RCRE_UOP_MUL, c1, x3)));
+    int32_t one = rcre_ir_const_scalar(g, 1.0f);
+    int32_t half = rcre_ir_const_scalar(g, 0.5f);
+    int32_t t = rcre_ir_binary(g, RCRE_UOP_ADD, one, rcre_ir_tanh(g, inner));
+    return rcre_ir_binary(g, RCRE_UOP_MUL, rcre_ir_binary(g, RCRE_UOP_MUL, half, x), t);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_mean(RCRE_IRGraph* g, int32_t x, uint8_t axis, bool keepdim) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || axis >= rcre_st_ndim(&xn->st)) return -1;
+    size_t len = rcre_st_shape(&xn->st)[axis];
+    int32_t s = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, x, axis, keepdim);
+    int32_t inv = rcre_ir_const_scalar(g, 1.0f / (float)len);
+    return rcre_ir_binary(g, RCRE_UOP_MUL, s, inv);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_softmax(RCRE_IRGraph* g, int32_t x, uint8_t axis) {
+    int32_t mx = rcre_ir_reduce(g, RCRE_UOP_REDUCE_MAX, x, axis, true);
+    int32_t shifted = rcre_ir_sub(g, x, mx);
+    int32_t e = rcre_ir_exp(g, shifted);
+    int32_t s = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, e, axis, true);
+    return rcre_ir_div(g, e, s);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_layernorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, float eps) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn) return -1;
+    uint8_t last = (uint8_t)(rcre_st_ndim(&xn->st) - 1);
+    int32_t mu = rcre_ir_mean(g, x, last, true);
+    int32_t diff = rcre_ir_sub(g, x, mu);
+    int32_t var = rcre_ir_mean(g, rcre_ir_binary(g, RCRE_UOP_MUL, diff, diff), last, true);
+    int32_t ec = rcre_ir_const_scalar(g, eps);
+    int32_t inv_std = rcre_ir_unary(g, RCRE_UOP_RECIP,
+        rcre_ir_unary(g, RCRE_UOP_SQRT, rcre_ir_binary(g, RCRE_UOP_ADD, var, ec)));
+    int32_t norm = rcre_ir_binary(g, RCRE_UOP_MUL, diff, inv_std);
+    if (gamma >= 0) norm = rcre_ir_binary(g, RCRE_UOP_MUL, norm, gamma);
+    if (beta >= 0)  norm = rcre_ir_binary(g, RCRE_UOP_ADD, norm, beta);
+    return norm;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_groupnorm(RCRE_IRGraph* g, int32_t x, int32_t gamma,
+                                         int32_t beta, size_t num_groups, float eps) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || rcre_st_ndim(&xn->st) != 4 || num_groups == 0) return -1;
+    const size_t* s = rcre_st_shape(&xn->st);
+    size_t N = s[0], C = s[1], H = s[2], W = s[3];
+    if ((C % num_groups) != 0) return -1;
+    size_t gs[3] = {N, num_groups, (C / num_groups) * H * W};
+    int32_t xr = rcre_ir_reshape(g, x, gs, 3);
+    int32_t mu = rcre_ir_mean(g, xr, 2, true);
+    int32_t diff = rcre_ir_sub(g, xr, mu);
+    int32_t var = rcre_ir_mean(g, rcre_ir_binary(g, RCRE_UOP_MUL, diff, diff), 2, true);
+    int32_t inv_std = rcre_ir_unary(g, RCRE_UOP_RECIP,
+        rcre_ir_unary(g, RCRE_UOP_SQRT, rcre_ir_binary(g, RCRE_UOP_ADD, var, rcre_ir_const_scalar(g, eps))));
+    int32_t norm = rcre_ir_reshape(g, rcre_ir_binary(g, RCRE_UOP_MUL, diff, inv_std), s, 4);
+    if (gamma >= 0) {
+        size_t gsh[4] = {1, C, 1, 1};
+        norm = rcre_ir_binary(g, RCRE_UOP_MUL, norm, rcre_ir_reshape(g, gamma, gsh, 4));
+    }
+    if (beta >= 0) {
+        size_t bsh[4] = {1, C, 1, 1};
+        norm = rcre_ir_binary(g, RCRE_UOP_ADD, norm, rcre_ir_reshape(g, beta, bsh, 4));
+    }
+    return norm;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_film_4d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || rcre_st_ndim(&xn->st) != 4) return -1;
+    const size_t* s = rcre_st_shape(&xn->st);
+    size_t ash[4] = {s[0], s[1], 1, 1};
+    int32_t sc = rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_const_scalar(g, 1.0f),
+                                rcre_ir_reshape(g, scale, ash, 4));
+    int32_t sh = rcre_ir_reshape(g, shift, ash, 4);
+    return rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_binary(g, RCRE_UOP_MUL, x, sc), sh);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_adaln_3d(RCRE_IRGraph* g, int32_t x, int32_t scale, int32_t shift) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    if (!xn || rcre_st_ndim(&xn->st) != 3) return -1;
+    const size_t* s = rcre_st_shape(&xn->st);
+    size_t ash[3] = {s[0], 1, s[2]};
+    int32_t sc = rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_const_scalar(g, 1.0f),
+                                rcre_ir_reshape(g, scale, ash, 3));
+    int32_t sh = rcre_ir_reshape(g, shift, ash, 3);
+    return rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_binary(g, RCRE_UOP_MUL, x, sc), sh);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_matmul(RCRE_IRGraph* g, int32_t a, int32_t b) {
+    const RCRE_UOp* an = rcre_ir_node(g, a);
+    const RCRE_UOp* bn = rcre_ir_node(g, b);
+    if (!an || !bn) return -1;
+    uint8_t na = rcre_st_ndim(&an->st), nb = rcre_st_ndim(&bn->st);
+    if (na < 2 || nb < 2 || na > RCRE_MAX_DIMS - 1 || nb > RCRE_MAX_DIMS - 1) return -1;
+    const size_t* sa = rcre_st_shape(&an->st);
+    const size_t* sb = rcre_st_shape(&bn->st);
+    size_t M = sa[na - 2], K = sa[na - 1], Kb = sb[nb - 2], N = sb[nb - 1];
+    if (K != Kb) return -1;
+
+    /* Reshape A -> [..., M, 1, K], B -> [..., 1, N, K] via permute last two dims */
+    uint8_t perm_b[RCRE_MAX_DIMS];
+    for (uint8_t i = 0; i < nb; ++i) perm_b[i] = i;
+    perm_b[nb - 2] = (uint8_t)(nb - 1);
+    perm_b[nb - 1] = (uint8_t)(nb - 2);
+    int32_t bt = rcre_ir_permute(g, b, perm_b);
+
+    size_t sa3[RCRE_MAX_DIMS], sb3[RCRE_MAX_DIMS];
+    for (uint8_t i = 0; i < na - 2; ++i) sa3[i] = sa[i];
+    sa3[na - 2] = M; sa3[na - 1] = 1; sa3[na] = K;
+    for (uint8_t i = 0; i < nb - 2; ++i) sb3[i] = sb[i];
+    sb3[nb - 2] = 1; sb3[nb - 1] = N; sb3[nb] = K;
+
+    int32_t ar = rcre_ir_reshape(g, a, sa3, (uint8_t)(na + 1));
+    int32_t br = rcre_ir_reshape(g, bt, sb3, (uint8_t)(nb + 1));
+    int32_t prod = rcre_ir_binary(g, RCRE_UOP_MUL, ar, br);
+    uint8_t kaxis = (uint8_t)(rcre_st_ndim(&g->nodes[prod].st) - 1);
+    return rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, prod, kaxis, false);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_conv2d(RCRE_IRGraph* g, int32_t x, int32_t w,
+                                      size_t stride, size_t pad) {
+    const RCRE_UOp* xn = rcre_ir_node(g, x);
+    const RCRE_UOp* wn = rcre_ir_node(g, w);
+    if (!xn || !wn || rcre_st_ndim(&xn->st) != 4 || rcre_st_ndim(&wn->st) != 4 || stride == 0) {
+        return -1;
+    }
+    const size_t* xs = rcre_st_shape(&xn->st);
+    const size_t* ws = rcre_st_shape(&wn->st);
+    size_t N = xs[0], Ci = xs[1], H = xs[2], W = xs[3];
+    size_t Co = ws[0], WCi = ws[1], kH = ws[2], kW = ws[3];
+    if (Ci != WCi) return -1;
+    size_t Hp = H + 2 * pad, Wp = W + 2 * pad;
+    if (Hp < kH || Wp < kW) return -1;
+    size_t oH = (Hp - kH) / stride + 1;
+    size_t oW = (Wp - kW) / stride + 1;
+
+    int32_t xp = x;
+    if (pad > 0) {
+        size_t pb[4] = {0, 0, pad, pad};
+        size_t pa[4] = {0, 0, pad, pad};
+        xp = rcre_ir_pad(g, x, pb, pa);
+        if (xp < 0) return -1;
+    }
+
+    /* Sum over (ky, kx) shifted SHRINK windows -> pure movement + MUL + REDUCE_SUM.
+     * Supports arbitrary stride via pad/shrink + subsampling and stays strictly inside
+     * the 26 primitive UOps with full automatic dX and dW differentiation! */
+    int32_t acc = -1;
+    for (size_t ky = 0; ky < kH; ++ky) {
+        for (size_t kx = 0; kx < kW; ++kx) {
+            size_t st4[4] = {0, 0, ky, kx};
+            size_t en4[4] = {N, Ci, ky + oH * stride, kx + oW * stride};
+            int32_t win = rcre_ir_shrink(g, xp, st4, en4);
+            if (stride > 1) {
+                /* Reshape to [N, Ci, oH, stride, oW, stride] then shrink index 0 along stride dims */
+                size_t sh6[6] = {N, Ci, oH, stride, oW, stride};
+                size_t s6[6]  = {0, 0, 0, 0, 0, 0};
+                size_t e6[6]  = {N, Ci, oH, 1, oW, 1};
+                win = rcre_ir_shrink(g, rcre_ir_reshape(g, win, sh6, 6), s6, e6);
+            }
+            size_t w4s[4] = {0, 0, ky, kx};
+            size_t w4e[4] = {Co, Ci, ky + 1, kx + 1};
+            int32_t wk = rcre_ir_reshape(g, rcre_ir_shrink(g, w, w4s, w4e),
+                                         (size_t[5]){1, Co, Ci, 1, 1}, 5);
+            int32_t x5 = rcre_ir_reshape(g, win, (size_t[5]){N, 1, Ci, oH, oW}, 5);
+            int32_t term = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM,
+                                          rcre_ir_binary(g, RCRE_UOP_MUL, x5, wk), 2, false);
+            acc = (acc < 0) ? term : rcre_ir_binary(g, RCRE_UOP_ADD, acc, term);
+        }
+    }
+    return acc;
+}
+
+RCRE_NODISCARD int32_t rcre_ir_attention(RCRE_IRGraph* g, int32_t q, int32_t k, int32_t v) {
+    const RCRE_UOp* qn = rcre_ir_node(g, q);
+    const RCRE_UOp* kn = rcre_ir_node(g, k);
+    if (!qn || !kn) return -1;
+    uint8_t nk = rcre_st_ndim(&kn->st);
+    size_t dk = rcre_st_shape(&qn->st)[rcre_st_ndim(&qn->st) - 1];
+    uint8_t perm[RCRE_MAX_DIMS];
+    for (uint8_t i = 0; i < nk; ++i) perm[i] = i;
+    perm[nk - 2] = (uint8_t)(nk - 1);
+    perm[nk - 1] = (uint8_t)(nk - 2);
+    int32_t kt = rcre_ir_permute(g, k, perm);
+    int32_t scores = rcre_ir_matmul(g, q, kt);
+    int32_t scaled = rcre_ir_binary(g, RCRE_UOP_MUL, scores,
+                                    rcre_ir_const_scalar(g, 1.0f / sqrtf((float)dk)));
+    int32_t probs = rcre_ir_softmax(g, scaled, (uint8_t)(rcre_st_ndim(&g->nodes[scaled].st) - 1));
+    return rcre_ir_matmul(g, probs, v);
+}
+
+RCRE_NODISCARD int32_t rcre_ir_mse_loss(RCRE_IRGraph* g, int32_t pred, int32_t target) {
+    const RCRE_UOp* pn = rcre_ir_node(g, pred);
+    if (!pn) return -1;
+    size_t n = rcre_st_numel(&pn->st);
+    int32_t d = rcre_ir_sub(g, pred, target);
+    int32_t sq = rcre_ir_binary(g, RCRE_UOP_MUL, d, d);
+    size_t flat[1] = {n};
+    int32_t s = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, rcre_ir_reshape(g, sq, flat, 1), 0, true);
+    return rcre_ir_binary(g, RCRE_UOP_MUL, s, rcre_ir_const_scalar(g, 1.0f / (float)n));
+}
+
+RCRE_NODISCARD int32_t rcre_ir_cross_entropy_loss(RCRE_IRGraph* g, int32_t logits,
+                                                  int32_t onehot_targets) {
+    const RCRE_UOp* ln = rcre_ir_node(g, logits);
+    if (!ln || rcre_st_ndim(&ln->st) != 2) return -1;
+    size_t B = rcre_st_shape(&ln->st)[0];
+    int32_t mx = rcre_ir_reduce(g, RCRE_UOP_REDUCE_MAX, logits, 1, true);
+    int32_t sh = rcre_ir_sub(g, logits, mx);
+    int32_t lse = rcre_ir_log(g, rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, rcre_ir_exp(g, sh), 1, true));
+    int32_t logp = rcre_ir_sub(g, sh, lse);
+    int32_t nll = rcre_ir_unary(g, RCRE_UOP_NEG,
+        rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM,
+            rcre_ir_binary(g, RCRE_UOP_MUL, logp, onehot_targets), 1, false));
+    return rcre_ir_binary(g, RCRE_UOP_MUL,
+        rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, nll, 0, true),
+        rcre_ir_const_scalar(g, 1.0f / (float)B));
+}
+
+/* ========================================================================= */
+/* Primitive Reverse-Mode Autograd (lazy UOp backward pass)                  */
+/* ========================================================================= */
+
+static void agir_accum(RCRE_IRGraph* g, int32_t* grads, int32_t target, int32_t delta) {
+    target = rcre_ir_resolve(g, target);
+    if (target < 0 || delta < 0) return;
+    if (grads[target] < 0) {
+        grads[target] = delta;
+    } else {
+        grads[target] = rcre_ir_binary(g, RCRE_UOP_ADD, grads[target], delta);
+    }
+}
+
+RCRE_NODISCARD int rcre_ir_backward(RCRE_IRGraph* g, int32_t loss_node,
+                                    int32_t* out_grad_nodes, size_t max_nodes) {
+    RCRE_CHECK_ARG(g && out_grad_nodes && max_nodes >= g->count);
+    loss_node = rcre_ir_resolve(g, loss_node);
+    RCRE_CHECK_ARG(loss_node >= 0);
+
+    size_t fwd_count = g->count;
+    for (size_t i = 0; i < max_nodes; ++i) out_grad_nodes[i] = -1;
+
+    const RCRE_UOp* ln = &g->nodes[loss_node];
+    out_grad_nodes[loss_node] = rcre_ir_const(g, 1.0, RCRE_DTYPE_F32,
+                                              rcre_st_shape(&ln->st), rcre_st_ndim(&ln->st));
+    if (out_grad_nodes[loss_node] < 0) return RCRE_ERR_OUT_OF_MEMORY;
+
+    for (int i = (int)fwd_count - 1; i >= 0; --i) {
+        int32_t dout = out_grad_nodes[i];
+        if (dout < 0) continue;
+        RCRE_UOp n = g->nodes[i];
+        if (n.eliminated || n.alias_of >= 0) continue;
+        if (n.op == RCRE_UOP_BUFFER || n.op == RCRE_UOP_CONST) continue;
+        if (n.op == RCRE_UOP_CONTIGUOUS) {
+            agir_accum(g, out_grad_nodes, n.src[0], dout);
+            continue;
+        }
+        int32_t s0 = rcre_ir_resolve(g, n.src[0]);
+        int32_t s1 = (n.num_src > 1) ? rcre_ir_resolve(g, n.src[1]) : -1;
+        int32_t s2 = (n.num_src > 2) ? rcre_ir_resolve(g, n.src[2]) : -1;
+
+        switch (n.op) {
+        case RCRE_UOP_NEG:
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_unary(g, RCRE_UOP_NEG, dout));
+            break;
+        case RCRE_UOP_EXP2: {
+            int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LN2);
+            agir_accum(g, out_grad_nodes, s0,
+                rcre_ir_binary(g, RCRE_UOP_MUL, dout, rcre_ir_binary(g, RCRE_UOP_MUL, i, c)));
+            break;
+        }
+        case RCRE_UOP_LOG2: {
+            int32_t c = rcre_ir_const_scalar(g, (float)AGIR_LOG2E);
+            agir_accum(g, out_grad_nodes, s0,
+                rcre_ir_binary(g, RCRE_UOP_MUL, dout,
+                    rcre_ir_binary(g, RCRE_UOP_MUL, rcre_ir_unary(g, RCRE_UOP_RECIP, s0), c)));
+            break;
+        }
+        case RCRE_UOP_SIN: {
+            int32_t cos_x = rcre_ir_unary(g, RCRE_UOP_SIN,
+                rcre_ir_binary(g, RCRE_UOP_ADD, s0, rcre_ir_const_scalar(g, (float)AGIR_PI_2)));
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, cos_x));
+            break;
+        }
+        case RCRE_UOP_SQRT: {
+            int32_t denom = rcre_ir_binary(g, RCRE_UOP_MUL, rcre_ir_const_scalar(g, 2.0f), i);
+            agir_accum(g, out_grad_nodes, s0,
+                rcre_ir_binary(g, RCRE_UOP_MUL, dout, rcre_ir_unary(g, RCRE_UOP_RECIP, denom)));
+            break;
+        }
+        case RCRE_UOP_RECIP: {
+            int32_t neg_sq = rcre_ir_unary(g, RCRE_UOP_NEG, rcre_ir_binary(g, RCRE_UOP_MUL, i, i));
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, neg_sq));
+            break;
+        }
+        case RCRE_UOP_ADD:
+            agir_accum(g, out_grad_nodes, s0, dout);
+            agir_accum(g, out_grad_nodes, s1, dout);
+            break;
+        case RCRE_UOP_MUL:
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, s1));
+            agir_accum(g, out_grad_nodes, s1, rcre_ir_binary(g, RCRE_UOP_MUL, dout, s0));
+            break;
+        case RCRE_UOP_MAX: {
+            int32_t gt = rcre_ir_binary(g, RCRE_UOP_CMPLT, s1, s0);
+            int32_t eq = rcre_ir_binary(g, RCRE_UOP_CMPEQ, s0, s1);
+            int32_t h  = rcre_ir_const_scalar(g, 0.5f);
+            int32_t w0 = rcre_ir_binary(g, RCRE_UOP_ADD, gt, rcre_ir_binary(g, RCRE_UOP_MUL, eq, h));
+            int32_t w1 = rcre_ir_sub(g, rcre_ir_const_scalar(g, 1.0f), w0);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dout, w0));
+            agir_accum(g, out_grad_nodes, s1, rcre_ir_binary(g, RCRE_UOP_MUL, dout, w1));
+            break;
+        }
+        case RCRE_UOP_WHERE: {
+            int32_t z = rcre_ir_const_scalar(g, 0.0f);
+            agir_accum(g, out_grad_nodes, s1, rcre_ir_where(g, s0, dout, z));
+            agir_accum(g, out_grad_nodes, s2, rcre_ir_where(g, s0, z, dout));
+            break;
+        }
+        case RCRE_UOP_REDUCE_SUM: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t dsh[RCRE_MAX_DIMS];
+            memcpy(dsh, is, ind * sizeof(size_t));
+            dsh[n.reduce_axis] = 1;
+            int32_t dr = rcre_ir_reshape(g, dout, dsh, ind);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_expand(g, dr, is, ind));
+            break;
+        }
+        case RCRE_UOP_REDUCE_MAX: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t dsh[RCRE_MAX_DIMS];
+            memcpy(dsh, is, ind * sizeof(size_t));
+            dsh[n.reduce_axis] = 1;
+            int32_t m_exp = rcre_ir_expand(g, rcre_ir_reshape(g, i, dsh, ind), is, ind);
+            int32_t mask = rcre_ir_binary(g, RCRE_UOP_CMPEQ, s0, m_exp);
+            int32_t cnt = rcre_ir_expand(g, rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, mask, n.reduce_axis, true), is, ind);
+            int32_t norm_m = rcre_ir_div(g, mask, cnt);
+            int32_t dr = rcre_ir_expand(g, rcre_ir_reshape(g, dout, dsh, ind), is, ind);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_binary(g, RCRE_UOP_MUL, dr, norm_m));
+            break;
+        }
+        case RCRE_UOP_RESHAPE: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_reshape(g, dout, is, ind));
+            break;
+        }
+        case RCRE_UOP_PERMUTE: {
+            uint8_t nd = rcre_st_ndim(&n.st);
+            uint8_t inv[RCRE_MAX_DIMS] = {0};
+            for (uint8_t d = 0; d < nd; ++d) inv[n.perm_order[d]] = d;
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_permute(g, dout, inv));
+            break;
+        }
+        case RCRE_UOP_EXPAND: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            uint8_t ond = rcre_st_ndim(&n.st);
+            uint8_t lead = (uint8_t)(ond - ind);
+            int32_t cur = dout;
+            for (uint8_t d = 0; d < lead; ++d) {
+                cur = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, cur, 0, false);
+            }
+            for (uint8_t d = 0; d < ind; ++d) {
+                if (is[d] == 1 && rcre_st_shape(&g->nodes[cur].st)[d] > 1) {
+                    cur = rcre_ir_reduce(g, RCRE_UOP_REDUCE_SUM, cur, d, true);
+                }
+            }
+            agir_accum(g, out_grad_nodes, s0, cur);
+            break;
+        }
+        case RCRE_UOP_PAD: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t en[RCRE_MAX_DIMS];
+            for (uint8_t d = 0; d < ind; ++d) en[d] = n.pad_before[d] + is[d];
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_shrink(g, dout, n.pad_before, en));
+            break;
+        }
+        case RCRE_UOP_SHRINK: {
+            const size_t* is = rcre_st_shape(&g->nodes[s0].st);
+            const size_t* os = rcre_st_shape(&n.st);
+            uint8_t ind = rcre_st_ndim(&g->nodes[s0].st);
+            size_t pa[RCRE_MAX_DIMS];
+            for (uint8_t d = 0; d < ind; ++d) pa[d] = is[d] - n.shrink_start[d] - os[d];
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_pad(g, dout, n.shrink_start, pa));
+            break;
+        }
+        case RCRE_UOP_FLIP:
+            agir_accum(g, out_grad_nodes, s0, rcre_ir_flip(g, dout, n.flip_axes));
+            break;
+        default:
+            break;
+        }
+    }
+    return RCRE_OK;
+}
+
+/* --- Source: schedule.c --- */
+/**
+ * @file schedule.c
+ * @brief Lazy kernel scheduler, producer-consumer fusion & arena liveness planner.
+ */
+
+#include <string.h>
+
+static bool sched_contains_i32(const int32_t* arr, size_t len, int32_t val) {
+    for (size_t i = 0; i < len; ++i) {
+        if (arr[i] == val) return true;
+    }
+    return false;
+}
+
+static bool sched_is_root(const int32_t* roots, size_t n_roots, int32_t id) {
+    return sched_contains_i32(roots, n_roots, id);
+}
+
+static void sched_dfs_topo(const RCRE_IRGraph* g, int32_t id, uint8_t* state,
+                           int32_t* topo, size_t* topo_len) {
+    id = rcre_ir_resolve(g, id);
+    if (id < 0 || state[id] != 0) return;
+    state[id] = 1;
+    const RCRE_UOp* n = &g->nodes[id];
+    for (uint8_t s = 0; s < n->num_src; ++s) {
+        sched_dfs_topo(g, n->src[s], state, topo, topo_len);
+    }
+    state[id] = 2;
+    topo[(*topo_len)++] = id;
+}
+
+static void sched_collect_fused(const RCRE_IRGraph* g, int32_t id,
+                                const bool* is_boundary, bool* in_kern,
+                                RCRE_Kernel* k, bool is_top) {
+    id = rcre_ir_resolve(g, id);
+    if (id < 0 || in_kern[id]) return;
+    const RCRE_UOp* n = &g->nodes[id];
+
+    /* External buffer or previously materialized boundary kernel becomes a kernel input.
+     * CONST nodes are ALWAYS fused inline (they carry const_val, never buf_data). */
+    if (!is_top && n->op != RCRE_UOP_CONST &&
+        (n->op == RCRE_UOP_BUFFER || is_boundary[id] || n->realized)) {
+        if (!sched_contains_i32(k->input_ids, k->num_inputs, id) &&
+            k->num_inputs < RCRE_IR_MAX_INPUTS) {
+            k->input_ids[k->num_inputs++] = id;
+        }
+        return;
+    }
+    if (n->op == RCRE_UOP_BUFFER) {
+        if (!sched_contains_i32(k->input_ids, k->num_inputs, id) &&
+            k->num_inputs < RCRE_IR_MAX_INPUTS) {
+            k->input_ids[k->num_inputs++] = id;
+        }
+        return;
+    }
+    /* Recurse into inputs first so fused_ids is in topological order */
+    for (uint8_t s = 0; s < n->num_src; ++s) {
+        sched_collect_fused(g, n->src[s], is_boundary, in_kern, k, false);
+    }
+    in_kern[id] = true;
+    if (k->num_fused < RCRE_IR_MAX_FUSED) {
+        k->fused_ids[k->num_fused++] = id;
+    }
+}
+
+static bool sched_detect_gemm_2d(const RCRE_IRGraph* g, int32_t root_id, RCRE_Kernel* k) {
+    /* Match REDUCE_SUM(MUL(view_of_A, view_of_B), axis=2) on [M, N, K] even after view collapse */
+    const RCRE_UOp* r = rcre_ir_node(g, root_id);
+    if (!r || r->op != RCRE_UOP_REDUCE_SUM || r->reduce_axis != 2 || r->dtype != RCRE_DTYPE_F32) {
+        return false;
+    }
+    const RCRE_UOp* mul = rcre_ir_node(g, r->src[0]);
+    if (!mul || mul->op != RCRE_UOP_MUL || rcre_st_ndim(&mul->st) != 3) return false;
+    const size_t* ms = rcre_st_shape(&mul->st);
+    size_t M = ms[0], N = ms[1], K = ms[2];
+
+    const RCRE_UOp* va = rcre_ir_node(g, mul->src[0]);
+    const RCRE_UOp* vb = rcre_ir_node(g, mul->src[1]);
+    if (!va || !vb || !rcre_uop_is_movement(va->op) || !rcre_uop_is_movement(vb->op)) return false;
+    if (va->st.num_views != 1 || vb->st.num_views != 1) return false;
+    const RCRE_View* a_v = &va->st.views[0];
+    const RCRE_View* b_v = &vb->st.views[0];
+    if (a_v->has_mask || b_v->has_mask || a_v->offset != 0 || b_v->offset != 0) return false;
+    if (a_v->strides[0] != (ptrdiff_t)K || a_v->strides[1] != 0 || a_v->strides[2] != 1) return false;
+    if (b_v->strides[0] != 0 || b_v->strides[1] != 1 || b_v->strides[2] != (ptrdiff_t)N) return false;
+
+    const RCRE_UOp* a_base = rcre_ir_node(g, va->src[0]);
+    const RCRE_UOp* b_base = rcre_ir_node(g, vb->src[0]);
+    if (!a_base || !b_base) return false;
+    if (a_base->op != RCRE_UOP_BUFFER || b_base->op != RCRE_UOP_BUFFER) return false;
+    if (rcre_st_ndim(&a_base->st) != 2 || rcre_st_ndim(&b_base->st) != 2) return false;
+    if (rcre_st_shape(&a_base->st)[0] != M || rcre_st_shape(&a_base->st)[1] != K) return false;
+    if (rcre_st_shape(&b_base->st)[0] != K || rcre_st_shape(&b_base->st)[1] != N) return false;
+    if (!rcre_st_is_contiguous(&a_base->st) || !rcre_st_is_contiguous(&b_base->st)) return false;
+
+    k->kind = RCRE_KERN_GEMM_FASTPATH;
+    k->gemm_m = M;
+    k->gemm_n = N;
+    k->gemm_k = K;
+    k->gemm_a_id = a_base->id;
+    k->gemm_b_id = b_base->id;
+    k->num_inputs = 2;
+    k->input_ids[0] = a_base->id;
+    k->input_ids[1] = b_base->id;
+    return true;
+}
+
+static size_t sched_node_bytes(const RCRE_UOp* n) {
+    size_t sz = RCRE_DTYPE_SIZE(n->dtype);
+    if (sz == 0) sz = 4;
+    return rcre_st_numel(&n->st) * sz;
+}
+
+RCRE_NODISCARD int rcre_ir_schedule(RCRE_IRGraph* g, const int32_t* roots, size_t n_roots,
+                                    RCRE_Arena* sched_arena, RCRE_Schedule* out_sched) {
+    RCRE_CHECK_ARG(g && roots && n_roots > 0 && sched_arena && out_sched);
+    memset(out_sched, 0, sizeof(*out_sched));
+
+    rcre_ir_optimize(g);
+
+    int32_t* resolved_roots = RCRE_ARENA_PUSH_ARRAY(sched_arena, int32_t, n_roots);
+    RCRE_CHECK_OOM(resolved_roots);
+    for (size_t i = 0; i < n_roots; ++i) {
+        resolved_roots[i] = rcre_ir_resolve(g, roots[i]);
+        RCRE_CHECK_ARG(resolved_roots[i] >= 0);
+    }
+
+    size_t N = g->count;
+    uint8_t* state = RCRE_ARENA_PUSH_ARRAY(sched_arena, uint8_t, N);
+    int32_t* topo = RCRE_ARENA_PUSH_ARRAY(sched_arena, int32_t, N);
+    uint32_t* uses = RCRE_ARENA_PUSH_ARRAY(sched_arena, uint32_t, N);
+    bool* is_boundary = RCRE_ARENA_PUSH_ARRAY(sched_arena, bool, N);
+    bool* in_kern = RCRE_ARENA_PUSH_ARRAY(sched_arena, bool, N);
+    RCRE_CHECK_OOM(state && topo && uses && is_boundary && in_kern);
+    memset(state, 0, N);
+    memset(uses, 0, N * sizeof(uint32_t));
+    memset(is_boundary, 0, N * sizeof(bool));
+
+    size_t topo_len = 0;
+    for (size_t i = 0; i < n_roots; ++i) {
+        sched_dfs_topo(g, resolved_roots[i], state, topo, &topo_len);
+    }
+
+    for (size_t ti = 0; ti < topo_len; ++ti) {
+        const RCRE_UOp* n = &g->nodes[topo[ti]];
+        for (uint8_t s = 0; s < n->num_src; ++s) {
+            int32_t sid = rcre_ir_resolve(g, n->src[s]);
+            if (sid >= 0) uses[sid]++;
+        }
+    }
+
+    size_t eager_bytes = 0;
+    size_t num_boundaries = 0;
+    for (size_t ti = 0; ti < topo_len; ++ti) {
+        int32_t id = topo[ti];
+        const RCRE_UOp* n = &g->nodes[id];
+        if (n->op != RCRE_UOP_BUFFER && n->op != RCRE_UOP_CONST && !rcre_uop_is_movement(n->op)) {
+            eager_bytes += sched_node_bytes(n);
+        }
+        bool root = sched_is_root(resolved_roots, n_roots, id);
+        if (n->op == RCRE_UOP_BUFFER) continue;
+        if (n->op == RCRE_UOP_CONST && !root) continue;
+        bool b = root ||
+                 n->op == RCRE_UOP_CONTIGUOUS ||
+                 rcre_uop_is_reduce(n->op);
+        if (b) {
+            is_boundary[id] = true;
+            num_boundaries++;
+        }
+    }
+
+    RCRE_Kernel* kernels = RCRE_ARENA_PUSH_ARRAY(sched_arena, RCRE_Kernel,
+                                                 num_boundaries > 0 ? num_boundaries : 1);
+    RCRE_CHECK_OOM(kernels);
+
+    size_t ki_out = 0;
+    size_t fused_ops = 0;
+    for (size_t ti = 0; ti < topo_len; ++ti) {
+        int32_t id = topo[ti];
+        if (!is_boundary[id]) continue;
+        RCRE_Kernel* k = &kernels[ki_out++];
+        memset(k, 0, sizeof(*k));
+        k->root_id = id;
+        k->slot_id = -1;
+        const RCRE_UOp* rn = &g->nodes[id];
+        k->out_ndim = rcre_st_ndim(&rn->st);
+        k->out_numel = rcre_st_numel(&rn->st);
+        memcpy(k->out_shape, rcre_st_shape(&rn->st), k->out_ndim * sizeof(size_t));
+
+        if (sched_detect_gemm_2d(g, id, k)) {
+            fused_ops += 3;
+            continue;
+        }
+        if (rcre_uop_is_reduce(rn->op)) {
+            k->kind = RCRE_KERN_REDUCE;
+            k->reduce_op = rn->op;
+            k->reduce_axis = rn->reduce_axis;
+            const RCRE_UOp* sn = rcre_ir_node(g, rn->src[0]);
+            k->reduce_len = sn ? rcre_st_shape(&sn->st)[rn->reduce_axis] : 1;
+        } else {
+            k->kind = RCRE_KERN_ELEMENTWISE;
+        }
+        memset(in_kern, 0, N * sizeof(bool));
+        sched_collect_fused(g, id, is_boundary, in_kern, k, true);
+        if (k->num_fused > 1) fused_ops += (size_t)(k->num_fused - 1);
+    }
+
+    /* Arena liveness & slot reuse */
+    size_t* last_use = RCRE_ARENA_PUSH_ARRAY(sched_arena, size_t, ki_out > 0 ? ki_out : 1);
+    RCRE_CHECK_OOM(last_use);
+    for (size_t i = 0; i < ki_out; ++i) {
+        last_use[i] = i;
+        if (sched_is_root(resolved_roots, n_roots, kernels[i].root_id)) {
+            last_use[i] = ki_out; /* Keep root buffers live through schedule end */
+        }
+    }
+    for (size_t i = 0; i < ki_out; ++i) {
+        for (uint8_t j = 0; j < kernels[i].num_inputs; ++j) {
+            int32_t inp = kernels[i].input_ids[j];
+            for (size_t p = 0; p < i; ++p) {
+                if (kernels[p].root_id == inp && last_use[p] < i) {
+                    last_use[p] = i;
+                }
+            }
+        }
+    }
+
+    size_t slot_last[64];
+    memset(slot_last, 0, sizeof(slot_last));
+    out_sched->mem.num_slots = 0;
+    out_sched->mem.peak_bytes = 0;
+    out_sched->mem.eager_bytes = eager_bytes;
+
+    for (size_t i = 0; i < ki_out; ++i) {
+        size_t need = sched_node_bytes(&g->nodes[kernels[i].root_id]);
+        if (need == 0) need = 4;
+        /* Align slot byte size to 64 bytes */
+        need = (need + 63U) & ~((size_t)63U);
+        int32_t chosen = -1;
+        for (size_t s = 0; s < out_sched->mem.num_slots; ++s) {
+            if (slot_last[s] < i && out_sched->mem.slot_bytes[s] >= need) {
+                chosen = (int32_t)s;
+                break;
+            }
+        }
+        if (chosen < 0 && out_sched->mem.num_slots < 64) {
+            chosen = (int32_t)out_sched->mem.num_slots++;
+            out_sched->mem.slot_bytes[chosen] = need;
+        }
+        if (chosen >= 0) {
+            kernels[i].slot_id = chosen;
+            slot_last[chosen] = last_use[i];
+        }
+    }
+    for (size_t s = 0; s < out_sched->mem.num_slots; ++s) {
+        out_sched->mem.peak_bytes += out_sched->mem.slot_bytes[s];
+    }
+
+    out_sched->kernels = kernels;
+    out_sched->num_kernels = ki_out;
+    out_sched->fused_ops = fused_ops;
+    return RCRE_OK;
+}
+
+/* --- Source: exec_cpu.c --- */
+/**
+ * @file exec_cpu.c
+ * @brief Zero-malloc fused SIMD loop executor for scheduled RCRE_UOp kernels.
+ */
+
+#include <math.h>
+#include <string.h>
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define EXEC_CPU_NEON 1
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#define EXEC_CPU_AVX2 1
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#define EXEC_CPU_WASM 1
+#endif
+
+static int exec_cpu_find_fused_idx(const RCRE_Kernel* k, int32_t id) {
+    for (uint8_t i = 0; i < k->num_fused; ++i) {
+        if (k->fused_ids[i] == id) return (int)i;
+    }
+    return -1;
+}
+
+static int exec_cpu_find_input_idx(const RCRE_Kernel* k, int32_t id) {
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        if (k->input_ids[i] == id) return (int)i;
+    }
+    return -1;
+}
+
+static bool exec_cpu_is_scalar_const(const RCRE_IRGraph* g, int32_t id, float* out_val) {
+    const RCRE_UOp* n = rcre_ir_node(g, id);
+    if (!n) return false;
+    while (n->op == RCRE_UOP_EXPAND || n->op == RCRE_UOP_RESHAPE) {
+        n = rcre_ir_node(g, n->src[0]);
+        if (!n) return false;
+    }
+    if (n->op == RCRE_UOP_CONST) {
+        if (out_val) *out_val = (float)n->const_val;
+        return true;
+    }
+    return false;
+}
+
+static bool exec_cpu_all_inputs_contig(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                       size_t out_numel) {
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
+        if (!inp) return false;
+        if (exec_cpu_is_scalar_const(g, inp->id, nullptr)) continue;
+        if (!rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != out_numel) {
+            return false;
+        }
+    }
+    /* Ensure no movement op inside fused_ids introduces non-trivial indexing (except scalar CONST broadcast) */
+    for (uint8_t i = 0; i < k->num_fused; ++i) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[i]];
+        if (rcre_uop_is_movement(n->op)) {
+            if (exec_cpu_is_scalar_const(g, n->id, nullptr)) continue;
+            if (!rcre_st_is_contiguous(&n->st)) return false;
+        }
+    }
+    return true;
+}
+
+static float exec_cpu_eval_scalar(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                  const float* const* in_ptrs, int32_t id,
+                                  const size_t coords[RCRE_MAX_DIMS],
+                                  bool is_base_coords,
+                                  size_t linear_idx) {
+    id = rcre_ir_resolve(g, id);
+    const RCRE_UOp* n = &g->nodes[id];
+    if (n->op == RCRE_UOP_CONST) return (float)n->const_val;
+
+    /* Check if this node is a materialized input buffer to the kernel */
+    int ii = exec_cpu_find_input_idx(k, id);
+    if (ii >= 0 && id != k->root_id) {
+        ptrdiff_t flat = 0;
+        if (is_base_coords) {
+            if (!rcre_st_eval_coords(&n->st, coords, &flat)) return 0.0f;
+        } else {
+            if (!rcre_st_eval_index(&n->st, linear_idx, &flat)) return 0.0f;
+        }
+        return in_ptrs[ii] ? in_ptrs[ii][flat] : 0.0f;
+    }
+
+    if (rcre_uop_is_movement(n->op)) {
+        /* Map logical coordinates through movement node's full ShapeTracker to base buffer */
+        ptrdiff_t flat = 0;
+        if (is_base_coords) {
+            if (!rcre_st_eval_coords(&n->st, coords, &flat)) return 0.0f;
+        } else {
+            if (!rcre_st_eval_index(&n->st, linear_idx, &flat)) return 0.0f;
+        }
+        /* Walk to underlying non-movement source */
+        int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+        while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+            base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+        }
+        int bi = exec_cpu_find_input_idx(k, base_id);
+        if (bi >= 0 && in_ptrs[bi]) {
+            return in_ptrs[bi][flat];
+        }
+        /* Movement wraps an unfused elementwise node: evaluate at mapped linear index */
+        return exec_cpu_eval_scalar(g, k, in_ptrs, base_id, coords, false, (size_t)flat);
+    }
+
+    if (n->op == RCRE_UOP_CONTIGUOUS) {
+        return exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+    }
+
+    if (rcre_uop_is_unary(n->op)) {
+        float x = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+        switch (n->op) {
+        case RCRE_UOP_NEG:   return -x;
+        case RCRE_UOP_EXP2:  return exp2f(x);
+        case RCRE_UOP_LOG2:  return log2f(x);
+        case RCRE_UOP_SIN:   return sinf(x);
+        case RCRE_UOP_SQRT:  return sqrtf(x);
+        case RCRE_UOP_RECIP: return 1.0f / x;
+        case RCRE_UOP_CAST:  return x;
+        default: return x;
+        }
+    }
+    if (rcre_uop_is_binary(n->op)) {
+        float a = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+        float b = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[1], coords, is_base_coords, linear_idx);
+        switch (n->op) {
+        case RCRE_UOP_ADD:   return a + b;
+        case RCRE_UOP_MUL:   return a * b;
+        case RCRE_UOP_IDIV:  return (b != 0.0f) ? floorf(a / b) : 0.0f;
+        case RCRE_UOP_MOD:   return (b != 0.0f) ? fmodf(a, b) : 0.0f;
+        case RCRE_UOP_MAX:   return (a > b) ? a : b;
+        case RCRE_UOP_CMPLT: return (a < b) ? 1.0f : 0.0f;
+        case RCRE_UOP_CMPEQ: return (a == b) ? 1.0f : 0.0f;
+        default: return 0.0f;
+        }
+    }
+    if (n->op == RCRE_UOP_WHERE) {
+        float c = exec_cpu_eval_scalar(g, k, in_ptrs, n->src[0], coords, is_base_coords, linear_idx);
+        return (c != 0.0f)
+            ? exec_cpu_eval_scalar(g, k, in_ptrs, n->src[1], coords, is_base_coords, linear_idx)
+            : exec_cpu_eval_scalar(g, k, in_ptrs, n->src[2], coords, is_base_coords, linear_idx);
+    }
+    return 0.0f;
+}
+
+typedef struct ExecCpuPlanOp {
+    RCRE_UOpKind op;
+    uint8_t      src_kind[3]; /* 0=tile, 1=input, 2=const */
+    int32_t      src_idx[3];
+    float        const_val;
+} ExecCpuPlanOp;
+
+static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                  const float* const* in_ptrs, float* out,
+                                  size_t start, size_t count) {
+    /* Pre-decode kernel op DAG once (zero per-tile lookups!) */
+    ExecCpuPlanOp plan[RCRE_IR_MAX_FUSED];
+    for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[fi]];
+        ExecCpuPlanOp* po = &plan[fi];
+        memset(po, 0, sizeof(*po));
+        po->op = n->op;
+        float scv = 0.0f;
+        if (n->op == RCRE_UOP_CONST || exec_cpu_is_scalar_const(g, n->id, &scv)) {
+            po->op = RCRE_UOP_CONST;
+            po->const_val = (n->op == RCRE_UOP_CONST) ? (float)n->const_val : scv;
+            continue;
+        }
+        int ii = exec_cpu_find_input_idx(k, n->id);
+        if ((n->op == RCRE_UOP_BUFFER || rcre_uop_is_movement(n->op) ||
+             n->op == RCRE_UOP_CONTIGUOUS) && ii >= 0) {
+            po->op = RCRE_UOP_BUFFER;
+            po->src_kind[0] = 1;
+            po->src_idx[0] = ii;
+            continue;
+        }
+        for (uint8_t s = 0; s < n->num_src && s < 3; ++s) {
+            int32_t sid = rcre_ir_resolve(g, n->src[s]);
+            int sf = exec_cpu_find_fused_idx(k, sid);
+            if (sf >= 0) {
+                po->src_kind[s] = 0;
+                po->src_idx[s] = sf;
+            } else {
+                int si = exec_cpu_find_input_idx(k, sid);
+                po->src_kind[s] = 1;
+                po->src_idx[s] = si;
+            }
+        }
+    }
+
+    float tile[RCRE_IR_MAX_FUSED][64];
+    for (size_t off = 0; off < count; off += 64) {
+        size_t blk = (count - off < 64) ? (count - off) : 64;
+        size_t base = start + off;
+        for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+            const ExecCpuPlanOp* po = &plan[fi];
+            float* dst = tile[fi];
+            if (po->op == RCRE_UOP_CONST) {
+                float cv = po->const_val;
+                for (size_t i = 0; i < blk; ++i) dst[i] = cv;
+                continue;
+            }
+            if (po->op == RCRE_UOP_BUFFER || rcre_uop_is_movement(po->op) ||
+                po->op == RCRE_UOP_CONTIGUOUS) {
+                const float* sp = (po->src_kind[0] == 0)
+                    ? tile[po->src_idx[0]]
+                    : ((po->src_idx[0] >= 0) ? (in_ptrs[po->src_idx[0]] + base) : nullptr);
+                if (sp) memcpy(dst, sp, blk * sizeof(float));
+                continue;
+            }
+            const float* p0 = (po->src_kind[0] == 0)
+                ? tile[po->src_idx[0]]
+                : ((po->src_idx[0] >= 0) ? (in_ptrs[po->src_idx[0]] + base) : nullptr);
+            if (!p0) continue;
+
+            if (rcre_uop_is_unary(po->op)) {
+                size_t i = 0;
+#if defined(EXEC_CPU_NEON)
+                if (po->op == RCRE_UOP_NEG) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vnegq_f32(vld1q_f32(p0 + i)));
+                } else if (po->op == RCRE_UOP_SQRT) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vsqrtq_f32(vld1q_f32(p0 + i)));
+                }
+#elif defined(EXEC_CPU_AVX2)
+                if (po->op == RCRE_UOP_NEG) {
+                    __m256 sign = _mm256_set1_ps(-0.0f);
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_xor_ps(_mm256_loadu_ps(p0 + i), sign));
+                } else if (po->op == RCRE_UOP_SQRT) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_sqrt_ps(_mm256_loadu_ps(p0 + i)));
+                }
+#endif
+                for (; i < blk; ++i) {
+                    float x = p0[i];
+                    switch (po->op) {
+                    case RCRE_UOP_NEG:   dst[i] = -x; break;
+                    case RCRE_UOP_EXP2:  dst[i] = exp2f(x); break;
+                    case RCRE_UOP_LOG2:  dst[i] = log2f(x); break;
+                    case RCRE_UOP_SIN:   dst[i] = sinf(x); break;
+                    case RCRE_UOP_SQRT:  dst[i] = sqrtf(x); break;
+                    case RCRE_UOP_RECIP: dst[i] = 1.0f / x; break;
+                    default:             dst[i] = x; break;
+                    }
+                }
+            } else if (rcre_uop_is_binary(po->op)) {
+                const float* p1 = (po->src_kind[1] == 0)
+                    ? tile[po->src_idx[1]]
+                    : ((po->src_idx[1] >= 0) ? (in_ptrs[po->src_idx[1]] + base) : nullptr);
+                if (!p1) continue;
+                size_t i = 0;
+#if defined(EXEC_CPU_NEON)
+                if (po->op == RCRE_UOP_ADD) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vaddq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                } else if (po->op == RCRE_UOP_MUL) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vmulq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                } else if (po->op == RCRE_UOP_MAX) {
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vmaxq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                }
+#elif defined(EXEC_CPU_AVX2)
+                if (po->op == RCRE_UOP_ADD) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_add_ps(_mm256_loadu_ps(p0 + i), _mm256_loadu_ps(p1 + i)));
+                } else if (po->op == RCRE_UOP_MUL) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_mul_ps(_mm256_loadu_ps(p0 + i), _mm256_loadu_ps(p1 + i)));
+                } else if (po->op == RCRE_UOP_MAX) {
+                    for (; i + 8 <= blk; i += 8) _mm256_storeu_ps(dst + i, _mm256_max_ps(_mm256_loadu_ps(p0 + i), _mm256_loadu_ps(p1 + i)));
+                }
+#endif
+                for (; i < blk; ++i) {
+                    float a = p0[i], b = p1[i];
+                    switch (po->op) {
+                    case RCRE_UOP_ADD:   dst[i] = a + b; break;
+                    case RCRE_UOP_MUL:   dst[i] = a * b; break;
+                    case RCRE_UOP_IDIV:  dst[i] = (b != 0.0f) ? floorf(a / b) : 0.0f; break;
+                    case RCRE_UOP_MOD:   dst[i] = (b != 0.0f) ? fmodf(a, b) : 0.0f; break;
+                    case RCRE_UOP_MAX:   dst[i] = (a > b) ? a : b; break;
+                    case RCRE_UOP_CMPLT: dst[i] = (a < b) ? 1.0f : 0.0f; break;
+                    case RCRE_UOP_CMPEQ: dst[i] = (a == b) ? 1.0f : 0.0f; break;
+                    default:             dst[i] = 0.0f; break;
+                    }
+                }
+            } else if (po->op == RCRE_UOP_WHERE) {
+                const float* p1 = (po->src_kind[1] == 0)
+                    ? tile[po->src_idx[1]]
+                    : ((po->src_idx[1] >= 0) ? (in_ptrs[po->src_idx[1]] + base) : nullptr);
+                const float* p2 = (po->src_kind[2] == 0)
+                    ? tile[po->src_idx[2]]
+                    : ((po->src_idx[2] >= 0) ? (in_ptrs[po->src_idx[2]] + base) : nullptr);
+                if (!p1 || !p2) continue;
+                for (size_t i = 0; i < blk; ++i) dst[i] = (p0[i] != 0.0f) ? p1[i] : p2[i];
+            }
+        }
+        memcpy(out + base, tile[k->num_fused - 1], blk * sizeof(float));
+    }
+}
+
+typedef struct ExecCpuTask {
+    const RCRE_IRGraph* g;
+    const RCRE_Kernel*  k;
+    const float* const* in_ptrs;
+    float*              out;
+    size_t              total;
+    bool                fast_contig;
+} ExecCpuTask;
+
+static void exec_cpu_ew_range(const ExecCpuTask* t, size_t lo, size_t hi) {
+    if (t->fast_contig) {
+        exec_cpu_ew_tile_fast(t->g, t->k, t->in_ptrs, t->out, lo, hi - lo);
+        return;
+    }
+    /* Non-contiguous / broadcast fallback: evaluate fused_ids bottom-up with exact
+     * ShapeTracker coordinate mapping (O(F) per element, zero recursion explosion). */
+    const RCRE_IRGraph* g = t->g;
+    const RCRE_Kernel* k = t->k;
+    int32_t f_idx[RCRE_IR_MAX_FUSED][3];
+    int32_t i_idx[RCRE_IR_MAX_FUSED][3];
+    int32_t m_base[RCRE_IR_MAX_FUSED];
+    for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[fi]];
+        m_base[fi] = exec_cpu_find_input_idx(k, n->id);
+        for (uint8_t s = 0; s < 3; ++s) {
+            if (s < n->num_src) {
+                int32_t sid = rcre_ir_resolve(g, n->src[s]);
+                f_idx[fi][s] = exec_cpu_find_fused_idx(k, sid);
+                i_idx[fi][s] = exec_cpu_find_input_idx(k, sid);
+            } else {
+                f_idx[fi][s] = -1;
+                i_idx[fi][s] = -1;
+            }
+        }
+        if (rcre_uop_is_movement(n->op)) {
+            int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+            while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+            }
+            m_base[fi] = exec_cpu_find_input_idx(k, base_id);
+        }
+    }
+
+    float vals[RCRE_IR_MAX_FUSED];
+    for (size_t i = lo; i < hi; ++i) {
+        for (uint8_t fi = 0; fi < k->num_fused; ++fi) {
+            const RCRE_UOp* n = &g->nodes[k->fused_ids[fi]];
+            if (n->op == RCRE_UOP_CONST) {
+                vals[fi] = (float)n->const_val;
+            } else if (n->op == RCRE_UOP_BUFFER) {
+                int ii = m_base[fi];
+                ptrdiff_t flat = 0;
+                vals[fi] = (ii >= 0 && t->in_ptrs[ii] && rcre_st_eval_index(&n->st, i, &flat))
+                    ? t->in_ptrs[ii][flat] : 0.0f;
+            } else if (rcre_uop_is_movement(n->op)) {
+                ptrdiff_t flat = 0;
+                if (!rcre_st_eval_index(&n->st, i, &flat)) {
+                    vals[fi] = 0.0f;
+                } else if (m_base[fi] >= 0 && t->in_ptrs[m_base[fi]]) {
+                    vals[fi] = t->in_ptrs[m_base[fi]][flat];
+                } else {
+                    int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+                    while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                        base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+                    }
+                    if (base_id >= 0 && g->nodes[base_id].op == RCRE_UOP_CONST) {
+                        vals[fi] = (float)g->nodes[base_id].const_val;
+                    } else {
+                        size_t dummy[RCRE_MAX_DIMS] = {0};
+                        vals[fi] = exec_cpu_eval_scalar(g, k, t->in_ptrs, base_id, dummy, false, (size_t)flat);
+                    }
+                }
+            } else if (n->op == RCRE_UOP_CONTIGUOUS) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                vals[fi] = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+            } else if (rcre_uop_is_unary(n->op)) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                float x = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+                switch (n->op) {
+                case RCRE_UOP_NEG:   vals[fi] = -x; break;
+                case RCRE_UOP_EXP2:  vals[fi] = exp2f(x); break;
+                case RCRE_UOP_LOG2:  vals[fi] = log2f(x); break;
+                case RCRE_UOP_SIN:   vals[fi] = sinf(x); break;
+                case RCRE_UOP_SQRT:  vals[fi] = sqrtf(x); break;
+                case RCRE_UOP_RECIP: vals[fi] = 1.0f / x; break;
+                default:             vals[fi] = x; break;
+                }
+            } else if (rcre_uop_is_binary(n->op)) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                int f1 = f_idx[fi][1], i1 = i_idx[fi][1];
+                float a = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+                float b = (f1 >= 0) ? vals[f1] : ((i1 >= 0 && t->in_ptrs[i1]) ? t->in_ptrs[i1][i] : 0.0f);
+                switch (n->op) {
+                case RCRE_UOP_ADD:   vals[fi] = a + b; break;
+                case RCRE_UOP_MUL:   vals[fi] = a * b; break;
+                case RCRE_UOP_IDIV:  vals[fi] = (b != 0.0f) ? floorf(a / b) : 0.0f; break;
+                case RCRE_UOP_MOD:   vals[fi] = (b != 0.0f) ? fmodf(a, b) : 0.0f; break;
+                case RCRE_UOP_MAX:   vals[fi] = (a > b) ? a : b; break;
+                case RCRE_UOP_CMPLT: vals[fi] = (a < b) ? 1.0f : 0.0f; break;
+                case RCRE_UOP_CMPEQ: vals[fi] = (a == b) ? 1.0f : 0.0f; break;
+                default:             vals[fi] = 0.0f; break;
+                }
+            } else if (n->op == RCRE_UOP_WHERE) {
+                int f0 = f_idx[fi][0], i0 = i_idx[fi][0];
+                int f1 = f_idx[fi][1], i1 = i_idx[fi][1];
+                int f2 = f_idx[fi][2], i2 = i_idx[fi][2];
+                float c = (f0 >= 0) ? vals[f0] : ((i0 >= 0 && t->in_ptrs[i0]) ? t->in_ptrs[i0][i] : 0.0f);
+                float a = (f1 >= 0) ? vals[f1] : ((i1 >= 0 && t->in_ptrs[i1]) ? t->in_ptrs[i1][i] : 0.0f);
+                float b = (f2 >= 0) ? vals[f2] : ((i2 >= 0 && t->in_ptrs[i2]) ? t->in_ptrs[i2][i] : 0.0f);
+                vals[fi] = (c != 0.0f) ? a : b;
+            } else {
+                vals[fi] = 0.0f;
+            }
+        }
+        t->out[i] = vals[k->num_fused - 1];
+    }
+}
+
+static void exec_cpu_red_range(const ExecCpuTask* t, size_t lo, size_t hi) {
+    const RCRE_IRGraph* g = t->g;
+    const RCRE_Kernel* k = t->k;
+    const RCRE_UOp* rn = &g->nodes[k->root_id];
+    const RCRE_UOp* sn = rcre_ir_node(g, rn->src[0]);
+    if (!sn) return;
+    const size_t* in_shape = rcre_st_shape(&sn->st);
+    uint8_t in_ndim = rcre_st_ndim(&sn->st);
+    uint8_t axis = k->reduce_axis;
+    size_t rlen = in_shape[axis];
+    bool keepdim = (k->out_ndim == in_ndim);
+
+    for (size_t oi = lo; oi < hi; ++oi) {
+        size_t ocoords[RCRE_MAX_DIMS] = {0};
+        size_t tmp = oi;
+        for (int d = (int)k->out_ndim - 1; d >= 0; --d) {
+            size_t dim = k->out_shape[d];
+            ocoords[d] = (dim <= 1) ? 0 : (tmp % dim);
+            if (dim > 1) tmp /= dim;
+        }
+        size_t icoords[RCRE_MAX_DIMS] = {0};
+        uint8_t od = 0;
+        for (uint8_t d = 0; d < in_ndim; ++d) {
+            if (d == axis) {
+                icoords[d] = 0;
+                if (keepdim) od++;
+            } else {
+                icoords[d] = ocoords[od++];
+            }
+        }
+        float acc = (k->reduce_op == RCRE_UOP_REDUCE_SUM) ? 0.0f : -INFINITY;
+        for (size_t r = 0; r < rlen; ++r) {
+            icoords[axis] = r;
+            float v = exec_cpu_eval_scalar(g, k, t->in_ptrs, sn->id, icoords, true, 0);
+            if (k->reduce_op == RCRE_UOP_REDUCE_SUM) {
+                acc += v;
+            } else if (v > acc) {
+                acc = v;
+            }
+        }
+        t->out[oi] = acc;
+    }
+}
+
+typedef struct ExecCpuSlabCtx {
+    const ExecCpuTask* task;
+    size_t             chunk;
+    bool               is_reduce;
+} ExecCpuSlabCtx;
+
+static void exec_cpu_slab_fn(void* arg, size_t task_id) {
+    const ExecCpuSlabCtx* ctx = (const ExecCpuSlabCtx*)arg;
+    size_t lo = task_id * ctx->chunk;
+    if (lo >= ctx->task->total) return;
+    size_t hi = (lo + ctx->chunk < ctx->task->total) ? (lo + ctx->chunk) : ctx->task->total;
+    if (ctx->is_reduce) exec_cpu_red_range(ctx->task, lo, hi);
+    else exec_cpu_ew_range(ctx->task, lo, hi);
+}
+
+int exec_cpu_run_schedule(RCRE_Device* dev, RCRE_IRGraph* g, const RCRE_Schedule* sched,
+                          RCRE_Arena* exec_arena) {
+    if (!g || !sched || !exec_arena) return RCRE_ERR_INVALID_ARG;
+    if (!rcre_hal.gemm_f32) rcre_hal_init();
+
+    float* slot_ptrs[64] = {0};
+    for (size_t s = 0; s < sched->mem.num_slots; ++s) {
+        slot_ptrs[s] = (float*)rcre_arena_alloc(exec_arena, sched->mem.slot_bytes[s], 64);
+        if (!slot_ptrs[s]) return RCRE_ERR_OUT_OF_MEMORY;
+    }
+
+    for (size_t ki = 0; ki < sched->num_kernels; ++ki) {
+        const RCRE_Kernel* k = &sched->kernels[ki];
+        RCRE_UOp* rn = &g->nodes[k->root_id];
+        float* out = (k->slot_id >= 0) ? slot_ptrs[k->slot_id] : nullptr;
+        if (!out) return RCRE_ERR_OUT_OF_MEMORY;
+
+        if (k->kind == RCRE_KERN_GEMM_FASTPATH) {
+            const float* A = rcre_ir_data_f32(g, k->gemm_a_id);
+            const float* B = rcre_ir_data_f32(g, k->gemm_b_id);
+            if (!A || !B) return RCRE_ERR_INVALID_ARG;
+            if (dev && dev->pool) {
+                rcre_hal_gemm_f32_mt(dev->pool, k->gemm_m, k->gemm_n, k->gemm_k,
+                                     1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
+            } else {
+                rcre_hal.gemm_f32(k->gemm_m, k->gemm_n, k->gemm_k,
+                                  1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
+            }
+            rn->buf_data = out;
+            rn->realized = true;
+            continue;
+        }
+
+        const float* in_ptrs[RCRE_IR_MAX_INPUTS] = {0};
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            in_ptrs[i] = rcre_ir_data_f32(g, k->input_ids[i]);
+        }
+
+        bool is_red = (k->kind == RCRE_KERN_REDUCE);
+        ExecCpuTask task = {
+            .g = g,
+            .k = k,
+            .in_ptrs = in_ptrs,
+            .out = out,
+            .total = k->out_numel,
+            .fast_contig = (!is_red) && exec_cpu_all_inputs_contig(g, k, k->out_numel)
+        };
+
+        size_t min_par = is_red ? 64U : 4096U;
+        size_t nw = (dev && dev->pool) ? rcre_threadpool_worker_count(dev->pool) : 1U;
+        if (dev && dev->pool && nw > 1 && task.total >= min_par) {
+            size_t nt = (nw > 32U) ? 32U : nw;
+            size_t chunk = (task.total + nt - 1) / nt;
+            size_t n_tasks = (task.total + chunk - 1) / chunk;
+            ExecCpuSlabCtx ctx = { .task = &task, .chunk = chunk, .is_reduce = is_red };
+            rcre_threadpool_parallel_for(dev->pool, n_tasks, exec_cpu_slab_fn, &ctx);
+        } else {
+            if (is_red) exec_cpu_red_range(&task, 0, task.total);
+            else exec_cpu_ew_range(&task, 0, task.total);
+        }
+        rn->buf_data = out;
+        rn->realized = true;
+    }
+    return RCRE_OK;
+}
+
+/* --- Source: renderer.c --- */
+/**
+ * @file renderer.c
+ * @brief Multi-target kernel source renderer (C, MSL, CUDA, WGSL) & POSIX C-JIT.
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
-#include <stdatomic.h>
 
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#include <sys/resource.h>
-#elif defined(__linux__)
-#include <sys/resource.h>
+#if !defined(RCRE_FREESTANDING) && (defined(__APPLE__) || defined(__linux__))
+#include <dlfcn.h>
+#include <unistd.h>
+#define REND_HAS_POSIX_JIT 1
 #endif
 
-/* ========================================================================= */
-/* Timing                                                                     */
-/* ========================================================================= */
+typedef struct RendBuf {
+    char*  data;
+    size_t cap;
+    size_t len;
+    bool   overflow;
+} RendBuf;
 
-uint64_t rcre_prof_now_ns(void) {
+static void rend_printf(RendBuf* b, const char* fmt, ...) {
+    if (b->overflow || b->len >= b->cap) { b->overflow = true; return; }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b->data + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= b->cap - b->len) {
+        b->overflow = true;
+    } else {
+        b->len += (size_t)n;
+    }
+}
+
+static int rend_find_input(const RCRE_Kernel* k, int32_t id) {
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        if (k->input_ids[i] == id) return (int)i;
+    }
+    return -1;
+}
+
+static void rend_emit_expr(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                           RCRE_RenderTarget target, int32_t id,
+                           const char* idx_var, RendBuf* out) {
+    id = rcre_ir_resolve(g, id);
+    const RCRE_UOp* n = &g->nodes[id];
+    if (n->op == RCRE_UOP_CONST) {
+        if (target == RCRE_TARGET_WGSL) rend_printf(out, "f32(%.9g)", n->const_val);
+        else rend_printf(out, "%.9gf", n->const_val);
+        return;
+    }
+    int ii = rend_find_input(k, id);
+    if (ii >= 0 && id != k->root_id) {
+        if (target == RCRE_TARGET_C) rend_printf(out, "ins[%d][%s]", ii, idx_var);
+        else rend_printf(out, "in%d[%s]", ii, idx_var);
+        return;
+    }
+    if (n->op == RCRE_UOP_CONTIGUOUS || rcre_uop_is_movement(n->op)) {
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        return;
+    }
+    bool wgsl = (target == RCRE_TARGET_WGSL);
+    if (rcre_uop_is_unary(n->op)) {
+        switch (n->op) {
+        case RCRE_UOP_NEG:   rend_printf(out, "(-("); break;
+        case RCRE_UOP_EXP2:  rend_printf(out, wgsl ? "exp2(" : "exp2f("); break;
+        case RCRE_UOP_LOG2:  rend_printf(out, wgsl ? "log2(" : "log2f("); break;
+        case RCRE_UOP_SIN:   rend_printf(out, wgsl ? "sin(" : "sinf("); break;
+        case RCRE_UOP_SQRT:  rend_printf(out, wgsl ? "sqrt(" : "sqrtf("); break;
+        case RCRE_UOP_RECIP: rend_printf(out, "(1.0f/("); break;
+        default:             rend_printf(out, "("); break;
+        }
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        if (n->op == RCRE_UOP_NEG || n->op == RCRE_UOP_RECIP) rend_printf(out, "))");
+        else rend_printf(out, ")");
+        return;
+    }
+    if (rcre_uop_is_binary(n->op)) {
+        if (n->op == RCRE_UOP_MAX) {
+            rend_printf(out, wgsl ? "max(" : "fmaxf(");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, ", ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, ")");
+            return;
+        }
+        if (n->op == RCRE_UOP_MOD) {
+            rend_printf(out, wgsl ? "(" : "fmodf(");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, wgsl ? " %% " : ", ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, ")");
+            return;
+        }
+        const char* op_s = "+";
+        if (n->op == RCRE_UOP_MUL) op_s = "*";
+        else if (n->op == RCRE_UOP_IDIV) op_s = "/";
+        else if (n->op == RCRE_UOP_CMPLT) op_s = "<";
+        else if (n->op == RCRE_UOP_CMPEQ) op_s = "==";
+        if (wgsl && (n->op == RCRE_UOP_CMPLT || n->op == RCRE_UOP_CMPEQ)) {
+            rend_printf(out, "select(0.0, 1.0, (");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, " %s ", op_s);
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, "))");
+            return;
+        }
+        rend_printf(out, "(");
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        rend_printf(out, " %s ", op_s);
+        rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+        rend_printf(out, ")");
+        return;
+    }
+    if (n->op == RCRE_UOP_WHERE) {
+        if (wgsl) {
+            rend_printf(out, "select(");
+            rend_emit_expr(g, k, target, n->src[2], idx_var, out);
+            rend_printf(out, ", ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, ", (");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, " != 0.0))");
+        } else {
+            rend_printf(out, "((");
+            rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+            rend_printf(out, " != 0.0f) ? ");
+            rend_emit_expr(g, k, target, n->src[1], idx_var, out);
+            rend_printf(out, " : ");
+            rend_emit_expr(g, k, target, n->src[2], idx_var, out);
+            rend_printf(out, ")");
+        }
+        return;
+    }
+    rend_printf(out, "0.0");
+}
+
+RCRE_NODISCARD int rcre_ir_render_kernel(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                                         RCRE_RenderTarget target,
+                                         char* out_buf, size_t cap, size_t* out_len) {
+    RCRE_CHECK_ARG(g && k && out_buf && cap > 0);
+    RendBuf b = {out_buf, cap, 0, false};
+    int32_t body_id = (k->kind == RCRE_KERN_REDUCE)
+        ? rcre_ir_resolve(g, g->nodes[k->root_id].src[0])
+        : k->root_id;
+
+    switch (target) {
+    case RCRE_TARGET_C:
+        rend_printf(&b, "#include <math.h>\n#include <stddef.h>\n");
+        rend_printf(&b, "void rcre_k_%d(float* restrict out, const float* const* restrict ins, size_t n) {\n",
+                    k->root_id);
+        if (k->kind == RCRE_KERN_REDUCE) {
+            rend_printf(&b, "  size_t rlen = %zu;\n", k->reduce_len);
+            rend_printf(&b, "  for (size_t i = 0; i < n; ++i) {\n");
+            rend_printf(&b, "    float acc = %s;\n",
+                        (k->reduce_op == RCRE_UOP_REDUCE_SUM) ? "0.0f" : "-__builtin_inff()");
+            rend_printf(&b, "    for (size_t r = 0; r < rlen; ++r) {\n");
+            rend_printf(&b, "      size_t idx = i * rlen + r;\n");
+            rend_printf(&b, "      float v = ");
+            rend_emit_expr(g, k, target, body_id, "idx", &b);
+            rend_printf(&b, ";\n      %s\n    }\n    out[i] = acc;\n  }\n}\n",
+                        (k->reduce_op == RCRE_UOP_REDUCE_SUM)
+                            ? "acc += v;" : "if (v > acc) acc = v;");
+        } else {
+            rend_printf(&b, "  for (size_t i = 0; i < n; ++i) {\n    out[i] = ");
+            rend_emit_expr(g, k, target, body_id, "i", &b);
+            rend_printf(&b, ";\n  }\n}\n");
+        }
+        break;
+    case RCRE_TARGET_MSL:
+        rend_printf(&b, "#include <metal_stdlib>\nusing namespace metal;\n");
+        rend_printf(&b, "kernel void rcre_k_%d(device float* out [[buffer(0)]]", k->root_id);
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            rend_printf(&b, ", device const float* in%u [[buffer(%u)]]", (unsigned)i, (unsigned)(i + 1));
+        }
+        rend_printf(&b, ", constant uint& n [[buffer(%u)]], uint i [[thread_position_in_grid]]) {\n",
+                    (unsigned)(k->num_inputs + 1));
+        rend_printf(&b, "  if (i >= n) return;\n  out[i] = ");
+        rend_emit_expr(g, k, target, body_id, "i", &b);
+        rend_printf(&b, ";\n}\n");
+        break;
+    case RCRE_TARGET_CUDA:
+        rend_printf(&b, "#include <math.h>\n");
+        rend_printf(&b, "extern \"C\" __global__ void rcre_k_%d(float* __restrict__ out", k->root_id);
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            rend_printf(&b, ", const float* __restrict__ in%u", (unsigned)i);
+        }
+        rend_printf(&b, ", size_t n) {\n  size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;\n");
+        rend_printf(&b, "  if (i >= n) return;\n  out[i] = ");
+        rend_emit_expr(g, k, target, body_id, "i", &b);
+        rend_printf(&b, ";\n}\n");
+        break;
+    case RCRE_TARGET_WGSL:
+        rend_printf(&b, "@group(0) @binding(0) var<storage, read_write> out: array<f32>;\n");
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            rend_printf(&b, "@group(0) @binding(%u) var<storage, read> in%u: array<f32>;\n",
+                        (unsigned)(i + 1), (unsigned)i);
+        }
+        rend_printf(&b, "@compute @workgroup_size(64)\nfn rcre_k_%d(@builtin(global_invocation_id) gid: vec3<u32>) {\n",
+                    k->root_id);
+        rend_printf(&b, "  let i = gid.x;\n  if (i >= arrayLength(&out)) { return; }\n  out[i] = ");
+        rend_emit_expr(g, k, target, body_id, "i", &b);
+        rend_printf(&b, ";\n}\n");
+        break;
+    default:
+        return RCRE_ERR_INVALID_ARG;
+    }
+    if (b.overflow) return RCRE_ERR_OUT_OF_MEMORY;
+    if (out_len) *out_len = b.len;
+    return RCRE_OK;
+}
+
+#if defined(REND_HAS_POSIX_JIT)
+static uint64_t rend_fnv1a64(const char* s, size_t len) {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 0x100000001B3ULL;
+    }
+    return h;
+}
+#endif
+
+typedef void (*RendKernelFn)(float* restrict out, const float* const* restrict ins, size_t n);
+
+int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                    float* out, const float* const* ins, size_t n) {
+#if !defined(REND_HAS_POSIX_JIT)
+    (void)g; (void)k; (void)out; (void)ins; (void)n;
+    return RCRE_ERR_UNSUPPORTED_OP;
+#else
+    char src[16384];
+    size_t src_len = 0;
+    int rc = rcre_ir_render_kernel(g, k, RCRE_TARGET_C, src, sizeof(src), &src_len);
+    if (rc != RCRE_OK) return rc;
+
+    uint64_t h = rend_fnv1a64(src, src_len);
+    char c_path[128], so_path[128], sym[64], cmd[512];
+    snprintf(c_path, sizeof(c_path), "/tmp/rcre_jit_%016llx.c", (unsigned long long)h);
+    snprintf(so_path, sizeof(so_path), "/tmp/rcre_jit_%016llx.so", (unsigned long long)h);
+    snprintf(sym, sizeof(sym), "rcre_k_%d", k->root_id);
+
+    if (access(so_path, R_OK) != 0) {
+        FILE* fp = fopen(c_path, "wb");
+        if (!fp) return RCRE_ERR_IO;
+        fwrite(src, 1, src_len, fp);
+        fclose(fp);
+        snprintf(cmd, sizeof(cmd),
+                 "cc -O3 -ffp-contract=off -shared -fPIC %s -lm -o %s >/dev/null 2>&1",
+                 c_path, so_path);
+        if (system(cmd) != 0) return RCRE_ERR_UNSUPPORTED_OP;
+    }
+    void* handle = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return RCRE_ERR_UNSUPPORTED_OP;
+    void* raw_sym = dlsym(handle, sym);
+    if (!raw_sym) { dlclose(handle); return RCRE_ERR_UNSUPPORTED_OP; }
+    RendKernelFn fn = nullptr;
+    memcpy(&fn, &raw_sym, sizeof(fn));
+    fn(out, ins, n);
+    dlclose(handle);
+    return RCRE_OK;
+#endif
+}
+
+/* --- Source: device.c --- */
+/**
+ * @file device.c
+ * @brief Unified RCRE_Device execution facade over fused SIMD & C-JIT backends.
+ */
+
+#include <string.h>
+#include <time.h>
+
+extern int exec_cpu_run_schedule(RCRE_Device* dev, RCRE_IRGraph* g,
+                                 const RCRE_Schedule* sched, RCRE_Arena* exec_arena);
+extern int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                           float* out, const float* const* ins, size_t n);
+
+static double dev_now_ms(void) {
+#if defined(CLOCK_MONOTONIC)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-}
-
-#if defined(__aarch64__)
-uint64_t rcre_prof_cycles(void) {
-    uint64_t val;
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(val));
-    return val;
-}
-uint64_t rcre_prof_cycles_freq(void) {
-    uint64_t val;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(val));
-    return val;
-}
-#elif defined(__x86_64__) || defined(_M_X64)
-uint64_t rcre_prof_cycles(void) {
-    uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t)hi << 32) | lo;
-}
-static atomic_uint_fast64_t s_tsc_freq_hz = 0;
-uint64_t rcre_prof_cycles_freq(void) {
-    uint64_t f = atomic_load_explicit(&s_tsc_freq_hz, memory_order_acquire);
-    if (f) return f;
-    /* One-shot TSC calibration: count TSC ticks over a ~20 ms monotonic
-     * window. The long window keeps scheduler/overhead noise well below
-     * 1% of the estimate; safe to re-enter (idempotent). */
-    uint64_t t0 = rcre_prof_now_ns();
-    uint64_t c0 = rcre_prof_cycles();
-#if defined(__linux__) || defined(__APPLE__)
-    struct timespec req = { 0, 20000000 }; /* 20 ms */
-    struct timespec rem = { 0, 0 };
-    if (nanosleep(&req, &rem) != 0 && (rem.tv_sec > 0 || rem.tv_nsec > 0)) {
-        struct timespec rq = { rem.tv_sec, rem.tv_nsec }; /* interrupted: sleep the rest */
-        (void)nanosleep(&rq, &rem);
-    }
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
 #else
-    uint64_t until = t0 + 20000000ULL; /* 20 ms busy-wait fallback */
-    while (rcre_prof_now_ns() < until) { }
-#endif
-    uint64_t el_ns = rcre_prof_now_ns() - t0;
-    uint64_t dc = rcre_prof_cycles() - c0;
-    uint64_t cal;
-    if (el_ns < 1000000ULL || dc < 1000000ULL) {
-        cal = 1000000000ULL; /* degenerate measurement: assume 1 GHz nominal */
-    } else {
-        cal = (uint64_t)((double)dc * 1e9 / (double)el_ns);
-        if (cal == 0) cal = 1000000000ULL;
-    }
-    uint64_t expected = f;
-    if (!atomic_compare_exchange_weak(&s_tsc_freq_hz, &expected, cal)) {
-        cal = expected; /* a concurrent calibrator published first */
-    }
-    return cal ? cal : 1000000000ULL;
-}
-#else
-uint64_t rcre_prof_cycles(void) { return rcre_prof_now_ns(); }
-uint64_t rcre_prof_cycles_freq(void) { return 1000000000ULL; }
-#endif
-
-double rcre_prof_to_ns(uint64_t duration) {
-    uint64_t f = rcre_prof_cycles_freq();
-    return (double)duration * 1e9 / (double)(f ? f : 1000000000ULL);
-}
-
-/* ========================================================================= */
-/* Scoped zones                                                               */
-/* ========================================================================= */
-
-RCRE_ProfScope rcre_prof_scope_begin(RCRE_ProfContext* ctx, const char* name) {
-    RCRE_ProfScope s;
-    s.ctx = ctx;
-    s.name = name ? name : "?";
-    s.begin = rcre_prof_cycles();
-    s.active = 1;
-    if (ctx && ctx->depth < 64) ctx->depth++;
-    return s;
-}
-
-uint64_t rcre_prof_scope_end(RCRE_ProfScope* scope) {
-    uint64_t now_ticks = rcre_prof_cycles();
-    uint64_t dur_ticks = now_ticks - scope->begin;
-    double dur_ns = rcre_prof_to_ns(dur_ticks);
-    scope->active = 0;
-
-    RCRE_ProfContext* ctx = scope->ctx;
-    if (ctx) {
-        if (ctx->depth > 0) ctx->depth--;
-        /* Timeline timestamp: CLOCK_MONOTONIC epoch only (never the cycle
-         * counter's epoch — they differ on Apple Silicon). ts = end - dur. */
-        uint64_t now_ns = rcre_prof_now_ns();
-        uint64_t ts_ns = (dur_ns * 1e-9 < (double)now_ns) ?
-                         now_ns - (uint64_t)(dur_ns) : 0;
-
-        size_t slot = ctx->count % ctx->cap;
-        if (ctx->count >= ctx->cap) ctx->dropped++; /* ring full: overwrite oldest */
-        ctx->count++;                               /* monotonic write cursor */
-        RCRE_ProfEvent* e = &ctx->ring[slot];
-        const char* name = scope->name;
-        size_t n = strlen(name);
-        if (n >= 48) n = 47;
-        memcpy(e->name, name, n);
-        e->name[n] = '\0';
-        e->kind = 0;
-        e->depth = (uint8_t)(ctx->depth > 0 ? ctx->depth : 0);
-        e->ts_ns = ts_ns;
-        e->dur_ns = (uint64_t)dur_ns;
-        e->value = 0.0;
-    }
-    return (uint64_t)dur_ns;
-}
-
-/* ========================================================================= */
-/* OS probes                                                                  */
-/* ========================================================================= */
-
-static uint64_t os_rss_bytes(void) {
-#if defined(__APPLE__)
-    struct mach_task_basic_info info;
-    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
-                  (task_info_t)&info, &count) == KERN_SUCCESS) {
-        return (uint64_t)info.resident_size;
-    }
-    return 0;
-#else
-    FILE* f = fopen("/proc/self/statm", "r");
-    if (!f) return 0;
-    unsigned long long total = 0, resident = 0;
-    if (fscanf(f, "%llu %llu", &total, &resident) == 2) {
-        long ps = sysconf(_SC_PAGESIZE);
-        fclose(f);
-        return (uint64_t)resident * (uint64_t)ps;
-    }
-    fclose(f);
-    return 0;
+    return (double)clock() * 1e3 / (double)CLOCKS_PER_SEC;
 #endif
 }
 
-uint64_t rcre_prof_rss_bytes(void) { return os_rss_bytes(); }
-
-void rcre_prof_cpu_time_ns(uint64_t* user_ns, uint64_t* sys_ns) {
-#if defined(__APPLE__) || defined(__linux__)
-    struct rusage ru;
-    getrusage(RUSAGE_SELF, &ru);
-    *user_ns = (uint64_t)ru.ru_utime.tv_sec * 1000000000ULL + (uint64_t)ru.ru_utime.tv_usec * 1000ULL;
-    *sys_ns  = (uint64_t)ru.ru_stime.tv_sec * 1000000000ULL + (uint64_t)ru.ru_stime.tv_usec * 1000ULL;
-#else
-    *user_ns = 0;
-    *sys_ns  = 0;
-#endif
-}
-
-int rcre_prof_disk_io_bytes(uint64_t* read_bytes, uint64_t* write_bytes) {
-    *read_bytes = 0;
-    *write_bytes = 0;
-#if !defined(__APPLE__)
-    FILE* f = fopen("/proc/self/io", "r");
-    if (!f) return 0;
-    char line[128];
-    while (fgets(line, sizeof(line), f)) {
-        unsigned long long v = 0;
-        if (sscanf(line, "read_bytes: %llu", &v) == 1)       *read_bytes = v;
-        else if (sscanf(line, "write_bytes: %llu", &v) == 1) *write_bytes = v;
+RCRE_NODISCARD int rcre_device_open(RCRE_Device* dev, RCRE_DeviceKind kind,
+                                    RCRE_ThreadPool* pool) {
+    RCRE_CHECK_ARG(dev);
+    memset(dev, 0, sizeof(*dev));
+    dev->kind = kind;
+    dev->pool = pool;
+    switch (kind) {
+    case RCRE_DEV_CPU_SIMD:  dev->name = "CPU-SIMD-Fused"; break;
+    case RCRE_DEV_CPU_C_JIT: dev->name = "CPU-C-JIT";      break;
+    case RCRE_DEV_METAL:     dev->name = "Metal-Renderer"; break;
+    case RCRE_DEV_CUDA:      dev->name = "CUDA-Renderer";  break;
+    case RCRE_DEV_WGSL:      dev->name = "WGSL-Renderer";  break;
+    default:                 return RCRE_ERR_INVALID_ARG;
     }
-    fclose(f);
-    return 1;
-#else
-    (void)0; /* see file header: unavailable under strict C23 on macOS */
-    return 0;
-#endif
+    return RCRE_OK;
 }
 
-/* ========================================================================= */
-/* Context lifecycle                                                          */
-/* ========================================================================= */
-
-static RCRE_ProfContext* s_global_ctx = NULL;
-
-static size_t next_pow2(size_t v) {
-    size_t p = 2;
-    while (p < v) p <<= 1;
-    return p;
+void rcre_device_close(RCRE_Device* dev) {
+    if (!dev) return;
+    dev->jit_cache = nullptr;
+    dev->pool = nullptr;
 }
 
-RCRE_ProfContext* rcre_prof_init(size_t capacity) {
-    RCRE_ProfContext* ctx = (RCRE_ProfContext*)calloc(1, sizeof(RCRE_ProfContext));
-    if (!ctx) return NULL;
-    ctx->cap = next_pow2(capacity ? capacity : 4096);
-    ctx->ring = (RCRE_ProfEvent*)calloc(ctx->cap, sizeof(RCRE_ProfEvent));
-    if (!ctx->ring) { free(ctx); return NULL; }
-    ctx->t0_ns = rcre_prof_now_ns();
-    ctx->rss_start = os_rss_bytes();
-    ctx->rss_peak = ctx->rss_start;
-    rcre_prof_cpu_time_ns(&ctx->cpu_user_start, &ctx->cpu_sys_start);
-    ctx->os_io_available = rcre_prof_disk_io_bytes(&ctx->io_read_start, &ctx->io_write_start);
-    return ctx;
+RCRE_NODISCARD const char* rcre_device_name(const RCRE_Device* dev) {
+    return (dev && dev->name) ? dev->name : "none";
 }
 
-void rcre_prof_free(RCRE_ProfContext* ctx) {
-    if (!ctx) return;
-    if (s_global_ctx == ctx) s_global_ctx = NULL;
-    free(ctx->ring);
-    free(ctx);
-}
-
-/* ---- process-wide context (engine-internal scopes) ---- */
-RCRE_ProfContext* rcre_prof_global(void) { return s_global_ctx; }
-void rcre_prof_set_global(RCRE_ProfContext* ctx) { s_global_ctx = ctx; }
-
-/* ========================================================================= */
-/* Telemetry sampling                                                         */
-/* ========================================================================= */
-
-void rcre_prof_mark(RCRE_ProfContext* ctx, const char* name, double value) {
-    if (!ctx) return;
-    size_t slot = ctx->count % ctx->cap;
-    if (ctx->count >= ctx->cap) ctx->dropped++;
-    ctx->count++;
-    RCRE_ProfEvent* e = &ctx->ring[slot];
-    size_t n = strlen(name);
-    if (n >= 48) n = 47;
-    memcpy(e->name, name, n);
-    e->name[n] = '\0';
-    e->kind = 1;
-    e->depth = 0;
-    e->ts_ns = rcre_prof_now_ns();
-    e->dur_ns = 0;
-    e->value = value;
-}
-
-void rcre_prof_sample_rss(RCRE_ProfContext* ctx) {
-    if (!ctx) return;
-    uint64_t rss = os_rss_bytes();
-    if (rss > ctx->rss_peak) ctx->rss_peak = rss;
-    rcre_prof_mark(ctx, "RSS_KB", (double)rss / 1024.0);
-}
-
-void rcre_prof_sample_arena(RCRE_ProfContext* ctx, RCRE_Arena* arena) {
-    if (!ctx || !arena) return;
-    ctx->arena_hwm = arena->high_watermark;
-    ctx->arena_allocs = arena->alloc_count;
-    ctx->arena_rewinds = arena->rewind_count;
-    rcre_prof_mark(ctx, "ARENA_HWM_KB", (double)arena->high_watermark / 1024.0);
-}
-
-void rcre_prof_io_record(RCRE_ProfContext* ctx, bool is_write, uint64_t bytes) {
-    if (!ctx) return;
-    if (is_write) ctx->io_write_app += bytes;
-    else          ctx->io_read_app  += bytes;
-}
-
-void rcre_prof_sample_io(RCRE_ProfContext* ctx) {
-    if (!ctx) return;
-    uint64_t r = 0, w = 0;
-    if (rcre_prof_disk_io_bytes(&r, &w)) {
-        ctx->io_read_start  = r;   /* refreshed baseline; deltas computed vs init */
-        ctx->io_write_start = w;
-        rcre_prof_mark(ctx, "IO_READ_MB", (double)r / 1e6);
-        rcre_prof_mark(ctx, "IO_WRITE_MB", (double)w / 1e6);
+static bool dev_can_jit_kernel(const RCRE_IRGraph* g, const RCRE_Kernel* k) {
+    if (k->kind == RCRE_KERN_GEMM_FASTPATH) return false;
+    for (uint8_t i = 0; i < k->num_fused; ++i) {
+        const RCRE_UOp* n = &g->nodes[k->fused_ids[i]];
+        if (rcre_uop_is_movement(n->op) && !rcre_st_is_contiguous(&n->st)) return false;
     }
-}
-
-/* ========================================================================= */
-/* Ring iteration helpers (count is a monotonic total; ring holds the last   */
-/* `cap` events — never index ring[] by raw count)                            */
-/* ========================================================================= */
-
-static size_t ring_valid(const RCRE_ProfContext* ctx) {
-    return ctx->count < ctx->cap ? ctx->count : ctx->cap;
-}
-static size_t ring_slot(const RCRE_ProfContext* ctx, size_t i) {
-    size_t start = (ctx->count <= ctx->cap) ? 0 : (ctx->count % ctx->cap);
-    return (start + i) % ctx->cap;
-}
-
-/* ========================================================================= */
-/* Aggregation helper (per-scope totals)                                      */
-/* ========================================================================= */
-
-typedef struct {
-    char name[48];
-    uint64_t total_ns;
-    uint64_t max_ns;
-    size_t count;
-} RCRE_ProfAgg;
-
-static int agg_cmp(const void* a, const void* b) {
-    const RCRE_ProfAgg* x = (const RCRE_ProfAgg*)a;
-    const RCRE_ProfAgg* y = (const RCRE_ProfAgg*)b;
-    return (y->total_ns > x->total_ns) - (y->total_ns < x->total_ns);
-}
-
-static size_t aggregate(const RCRE_ProfContext* ctx, RCRE_ProfAgg* out, size_t max_out) {
-    size_t used = 0;
-    const size_t n_valid = ring_valid(ctx);
-    for (size_t i = 0; i < n_valid; i++) {
-        const RCRE_ProfEvent* e = &ctx->ring[ring_slot(ctx, i)];
-        if (e->kind != 0) continue;
-        size_t slot = (size_t)-1;
-        for (size_t k = 0; k < used; k++) {
-            if (strcmp(out[k].name, e->name) == 0) { slot = k; break; }
+    if (k->kind == RCRE_KERN_REDUCE) {
+        const RCRE_UOp* rn = &g->nodes[k->root_id];
+        const RCRE_UOp* sn = rcre_ir_node(g, rn->src[0]);
+        if (!sn || k->reduce_axis != (uint8_t)(rcre_st_ndim(&sn->st) - 1)) return false;
+        size_t total = rcre_st_numel(&sn->st);
+        for (uint8_t i = 0; i < k->num_inputs; ++i) {
+            const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
+            if (!inp || !rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != total) {
+                return false;
+            }
         }
-        if (slot == (size_t)-1) {
-            if (used >= max_out) continue;
-            slot = used++;
-            memcpy(out[slot].name, e->name, 48);
-            out[slot].total_ns = 0;
-            out[slot].max_ns = 0;
-            out[slot].count = 0;
-        }
-        out[slot].total_ns += e->dur_ns;
-        out[slot].count++;
-        if (e->dur_ns > out[slot].max_ns) out[slot].max_ns = e->dur_ns;
+        return true;
     }
-    qsort(out, used, sizeof(RCRE_ProfAgg), agg_cmp);
-    return used;
-}
-
-/* ========================================================================= */
-/* Exporter 1: ANSI terminal summary (TOTAL CPU / RAM / Storage)              */
-/* ========================================================================= */
-
-static void bar(const char* label, double value, double max, const char* suffix, FILE* out) {
-    int width = 28, filled = (int)(value / (max > 0 ? max : 1.0) * width);
-    if (filled > width) filled = width;
-    if (filled < 0) filled = 0;
-    int use_color = (getenv("NO_COLOR") == NULL) && isatty(fileno(out));
-    const char* cbar = use_color ? "\033[1;36m" : "";
-    const char* cre  = use_color ? "\033[0m" : "";
-    fprintf(out, "  %-*s [", 24, label);
-    fputs(cbar, out);
-    for (int i = 0; i < width; i++) fputc(i < filled ? '#' : ' ', out);
-    fputs(cre, out);
-    fprintf(out, "] %s\n", suffix);
-}
-
-void rcre_prof_print_summary(RCRE_ProfContext* ctx, FILE* out) {
-    if (!ctx) return;
-    uint64_t t_end = rcre_prof_now_ns();
-    uint64_t rss_end = os_rss_bytes();
-    if (rss_end > ctx->rss_peak) ctx->rss_peak = rss_end;
-    uint64_t u, s;
-    rcre_prof_cpu_time_ns(&u, &s);
-    uint64_t io_r_os = 0, io_w_os = 0;
-    (void)rcre_prof_disk_io_bytes(&io_r_os, &io_w_os);
-
-    double wall_s = (double)(t_end - ctx->t0_ns) * 1e-9;
-    double cpu_s  = ((double)(u - ctx->cpu_user_start) + (double)(s - ctx->cpu_sys_start)) * 1e-9;
-    double util   = cpu_s / (wall_s > 0 ? wall_s : 1.0) * 100.0;
-    uint64_t rss_delta = rss_end > ctx->rss_start ? rss_end - ctx->rss_start : 0;
-    uint64_t io_r = io_r_os > ctx->io_read_start ? io_r_os - ctx->io_read_start : 0;
-    uint64_t io_w = io_w_os > ctx->io_write_start ? io_w_os - ctx->io_write_start : 0;
-
-    char suffix[160];
-
-    fprintf(out, "======================================================================\n");
-    fprintf(out, "   RCRE Profiling Report (totals + per-scope)\n");
-    fprintf(out, "======================================================================\n");
-
-    /* per-scope aggregates */
-    RCRE_ProfAgg* agg = (RCRE_ProfAgg*)calloc(256, sizeof(RCRE_ProfAgg));
-    if (!agg) return;
-    size_t n = aggregate(ctx, agg, 256);
-    fprintf(out, "  Scope                                time       count  max\n");
-    double max_total = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (agg[i].total_ns > max_total) max_total = (double)agg[i].total_ns;
-        snprintf(suffix, sizeof(suffix), "%8.3f ms  %6zu  %8.3f ms",
-                 agg[i].total_ns / 1e6, agg[i].count, agg[i].max_ns / 1e6);
-        bar(agg[i].name, (double)agg[i].total_ns, max_total, suffix, out);
-    }
-    free(agg);
-
-    fprintf(out, "----------------------------------------------------------------------\n");
-    fprintf(out, "  TOTAL CONSUMPTION\n");
-    snprintf(suffix, sizeof(suffix), "%.3f s", wall_s);
-    bar("Wall time", wall_s, wall_s > 0 ? wall_s : 1.0, suffix, out);
-    snprintf(suffix, sizeof(suffix), "%.3f s  (%.0f%% of wall, %.1f core-equivalent)",
-             cpu_s, util, util / 100.0);
-    bar("CPU (user+sys)", cpu_s, wall_s > 0 ? wall_s : 1.0, suffix, out);
-    snprintf(suffix, sizeof(suffix), "start %8.1f MB   peak %8.1f MB   end %8.1f MB",
-             (double)ctx->rss_start / 1e6, (double)ctx->rss_peak / 1e6, (double)rss_end / 1e6);
-    bar("RAM RSS", (double)ctx->rss_peak / 1e6, 100.0, suffix, out);
-    snprintf(suffix, sizeof(suffix), "%+.1f MB", (double)(int64_t)rss_delta / 1e6);
-    bar("RAM delta", (double)rss_delta / 1e6, 100.0, suffix, out);
-    if (ctx->arena_hwm) {
-        snprintf(suffix, sizeof(suffix), "HWM %8.1f MB   %zu allocs   %zu rewinds",
-                 (double)ctx->arena_hwm / 1e6, ctx->arena_allocs, ctx->arena_rewinds);
-        bar("Arena (RCRE_Arena)", (double)ctx->arena_hwm / 1e6,
-            (double)ctx->arena_hwm / 1e6 > 0 ? (double)ctx->arena_hwm / 1e6 : 1.0, suffix, out);
-    }
-    snprintf(suffix, sizeof(suffix), "%.2f MB  (%.2f MB/s)",
-             (double)ctx->io_read_app / 1e6, (double)ctx->io_read_app / 1e6 / (wall_s > 0 ? wall_s : 1.0));
-    bar("Storage read (engine)", (double)ctx->io_read_app / 1e6, 16.0, suffix, out);
-    snprintf(suffix, sizeof(suffix), "%.2f MB  (%.2f MB/s)",
-             (double)ctx->io_write_app / 1e6, (double)ctx->io_write_app / 1e6 / (wall_s > 0 ? wall_s : 1.0));
-    bar("Storage write (engine)", (double)ctx->io_write_app / 1e6, 16.0, suffix, out);
-    if (ctx->os_io_available) {
-        snprintf(suffix, sizeof(suffix), "read %.2f MB + write %.2f MB (OS-level)",
-                 (double)io_r / 1e6, (double)io_w / 1e6);
-        bar("Storage (OS probe)", (double)(io_r + io_w) / 1e6, 16.0, suffix, out);
-    } else {
-        fprintf(out, "  %-24s [                        ] (OS probe unavailable: macOS strict-C23; engine ledger is source of truth)\n", "Storage (OS probe)");
-    }
-    fprintf(out, "  Events: %zu valid in ring, %zu total recorded, %zu dropped (ring %zu)\n",
-            ring_valid(ctx), ctx->count, ctx->dropped, ctx->cap);
-    fprintf(out, "======================================================================\n");
-}
-
-/* ========================================================================= */
-/* Exporter 2: Chrome Tracing / Perfetto JSON                                 */
-/* ========================================================================= */
-
-static void json_escape(const char* s, char* out, size_t cap) {
-    size_t o = 0;
-    for (size_t i = 0; s[i] && o + 2 < cap; i++) {
-        char c = s[i];
-        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = c; }
-        else if ((unsigned char)c < 0x20) { o += (size_t)snprintf(out + o, cap - o, "\\u%04x", c); }
-        else out[o++] = c;
-    }
-    out[o] = '\0';
-}
-
-bool rcre_prof_export_perfetto_json(RCRE_ProfContext* ctx, const char* filepath) {
-    if (!ctx) return false;
-    FILE* f = fopen(filepath, "w");
-    if (!f) return false;
-    uint64_t t0 = ctx->t0_ns;
-    fprintf(f, "[\n");
-    int first = 1;
-    const size_t n_valid = ring_valid(ctx);
-    for (size_t i = 0; i < n_valid; i++) {
-        const RCRE_ProfEvent* e = &ctx->ring[ring_slot(ctx, i)];
-        char esc[96];
-        json_escape(e->name, esc, sizeof(esc));
-        double ts_us = (double)(e->ts_ns > t0 ? e->ts_ns - t0 : 0) / 1000.0;
-        if (!first) fprintf(f, ",\n");
-        first = 0;
-        if (e->kind == 0) {
-            fprintf(f, "  {\"name\": \"%s\", \"cat\": \"Compute\", \"ph\": \"X\", \"ts\": %.3f, "
-                       "\"dur\": %.3f, \"pid\": 1, \"tid\": 1, \"args\": {\"depth\": %u}}",
-                    esc, ts_us, (double)e->dur_ns / 1000.0, (unsigned)e->depth);
-        } else {
-            fprintf(f, "  {\"name\": \"%s\", \"cat\": \"Memory\", \"ph\": \"C\", \"ts\": %.3f, "
-                       "\"pid\": 1, \"tid\": 1, \"args\": {\"Value\": %.3f}}",
-                    esc, ts_us, e->value);
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
+        if (!inp || !rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != k->out_numel) {
+            return false;
         }
     }
-    fprintf(f, "\n]\n");
-    fclose(f);
     return true;
 }
 
-/* ========================================================================= */
-/* Exporter 3: self-contained HTML dashboard (CPU / RAM / Storage totals)     */
-/* ========================================================================= */
+RCRE_NODISCARD int rcre_ir_realize(RCRE_Device* dev, RCRE_IRGraph* g,
+                                   const int32_t* roots, size_t n_roots,
+                                   RCRE_Arena* exec_arena, RCRE_RealizeStats* out_stats) {
+    RCRE_CHECK_ARG(g && roots && n_roots > 0 && exec_arena);
+    double t0 = dev_now_ms();
 
-bool rcre_prof_export_html(RCRE_ProfContext* ctx, const char* filepath) {
-    if (!ctx) return false;
-    uint64_t t_end = rcre_prof_now_ns();
-    uint64_t rss_end = os_rss_bytes();
-    if (rss_end > ctx->rss_peak) ctx->rss_peak = rss_end;
-    uint64_t u, s;
-    rcre_prof_cpu_time_ns(&u, &s);
-    double wall_s = (double)(t_end - ctx->t0_ns) * 1e-9;
-    double cpu_s  = ((double)(u - ctx->cpu_user_start) + (double)(s - ctx->cpu_sys_start)) * 1e-9;
-    double util   = cpu_s / (wall_s > 0 ? wall_s : 1.0) * 100.0;
-    uint64_t rss_delta = rss_end > ctx->rss_start ? rss_end - ctx->rss_start : 0;
-    double io_r = (double)ctx->io_read_app / 1e6;
-    double io_w = (double)ctx->io_write_app / 1e6;
-
-    RCRE_ProfAgg* agg = (RCRE_ProfAgg*)calloc(256, sizeof(RCRE_ProfAgg));
-    if (!agg) return false;
-    size_t n = aggregate(ctx, agg, 256);
-
-    FILE* f = fopen(filepath, "w");
-    if (!f) { free(agg); return false; }
-
-    fprintf(f,
-        "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\n"
-        "<title>RCRE Profiling Report</title>\n"
-        "<style>\n"
-        " body { font-family: -apple-system, 'Segoe UI', Roboto, monospace; background: #0d1117; color: #e6edf3; margin: 24px; }\n"
-        " h1 { font-size: 20px; } h2 { font-size: 14px; color: #8b949e; margin: 24px 0 8px; }\n"
-        " .cards { display: flex; gap: 16px; flex-wrap: wrap; }\n"
-        " .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; min-width: 240px; flex: 1; }\n"
-        " .card h3 { margin: 0 0 12px; font-size: 13px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; }\n"
-        " .big { font-size: 26px; font-weight: 700; }\n"
-        " .sub { color: #8b949e; font-size: 12px; margin-top: 4px; }\n"
-        " .bar-bg { background: #21262d; border-radius: 4px; height: 10px; margin-top: 10px; overflow: hidden; }\n"
-        " .bar-fg { height: 100%%; border-radius: 4px; }\n"
-        " .row { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 13px; }\n"
-        " .row .lbl { width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n"
-        " .row .track { flex: 1; background: #21262d; border-radius: 4px; height: 14px; }\n"
-        " .row .fill { height: 14px; border-radius: 4px; background: #388bfd; }\n"
-        " .row .val { width: 150px; text-align: right; color: #8b949e; }\n"
-        " .foot { color: #484f58; font-size: 11px; margin-top: 28px; }\n"
-        "</style></head><body>\n"
-        "<h1>RCRE Profiling Report</h1>");
-
-    /* --- total-consumption cards --- */
-    fprintf(f, "<h2>Total consumption</h2>\n<div class=\"cards\">\n");
-
-    fprintf(f, "<div class=\"card\"><h3>CPU</h3>"
-               "<div class=\"big\">%.2f s</div>"
-               "<div class=\"sub\">user+sys &middot; %.3f s wall &middot; %.1f core-equivalent</div>"
-               "<div class=\"bar-bg\"><div class=\"bar-fg\" style=\"width: %.1f%%; background: #388bfd\"></div></div>"
-               "<div class=\"sub\">%.0f%% of wall time</div></div>\n",
-            cpu_s, wall_s, util / 100.0, util > 100.0 ? 100.0 : util, util);
-
-    fprintf(f, "<div class=\"card\"><h3>RAM (RSS)</h3>"
-               "<div class=\"big\">%.1f MB</div>"
-               "<div class=\"sub\">peak &middot; start %.1f MB &rarr; end %.1f MB (&Delta; %+.1f MB)</div>"
-               "<div class=\"bar-bg\"><div class=\"bar-fg\" style=\"width: %.1f%%; background: #3fb950\"></div></div>"
-               "<div class=\"sub\">arena HWM %.1f MB (%zu allocs, %zu rewinds)</div></div>\n",
-            (double)ctx->rss_peak / 1e6, (double)ctx->rss_start / 1e6, (double)rss_end / 1e6,
-            (double)(int64_t)rss_delta / 1e6,
-            (double)ctx->rss_peak / 1e6 / 1024.0 * 100.0 > 100.0 ? 100.0 : (double)ctx->rss_peak / 1e6 / 1024.0 * 100.0,
-            (double)ctx->arena_hwm / 1e6, ctx->arena_allocs, ctx->arena_rewinds);
-
-    fprintf(f, "<div class=\"card\"><h3>Storage (engine I/O)</h3>"
-               "<div class=\"big\">%.1f MB</div>"
-               "<div class=\"sub\">read %.2f MB (%.1f MB/s) &middot; write %.2f MB (%.1f MB/s)</div>"
-               "<div class=\"bar-bg\"><div class=\"bar-fg\" style=\"width: %.1f%%; background: #d29922\"></div></div>"
-               "<div class=\"sub\">total %zu events, %zu dropped</div></div>\n",
-            io_r + io_w, io_r, io_r / (wall_s > 0 ? wall_s : 1.0), io_w, io_w / (wall_s > 0 ? wall_s : 1.0),
-            (io_r + io_w) / 32.0 * 100.0 > 100.0 ? 100.0 : (io_r + io_w) / 32.0 * 100.0,
-            ctx->count, ctx->dropped);
-
-    fprintf(f, "</div>\n");
-
-    /* --- per-scope bars --- */
-    fprintf(f, "<h2>Scope breakdown (by total time)</h2>\n");
-    double max_total = n > 0 ? (double)agg[0].total_ns : 1.0;
-    for (size_t i = 0; i < n && i < 64; i++) {
-        double w = (double)agg[i].total_ns / max_total * 100.0;
-        fprintf(f, "<div class=\"row\"><div class=\"lbl\">%s</div>"
-                   "<div class=\"track\"><div class=\"fill\" style=\"width: %.2f%%\"></div></div>"
-                   "<div class=\"val\">%.3f ms &middot; %zu&times; &middot; max %.3f ms</div></div>\n",
-                agg[i].name, w, agg[i].total_ns / 1e6, agg[i].count, agg[i].max_ns / 1e6);
+    RCRE_ArenaTemp tmp = rcre_arena_temp_begin(exec_arena);
+    RCRE_Schedule sched;
+    int rc = rcre_ir_schedule(g, roots, n_roots, exec_arena, &sched);
+    if (rc != RCRE_OK) {
+        rcre_arena_temp_end(tmp);
+        return rc;
     }
-    fprintf(f, "<div class=\"foot\">Generated by rcre_prof &middot; wall %.3f s &middot; "
-               "open alongside ui.perfetto.dev for the timeline view</div>\n", wall_s);
-    fprintf(f, "</body></html>\n");
-    fclose(f);
-    free(agg);
-    return true;
+
+    if (dev && dev->kind == RCRE_DEV_CPU_C_JIT) {
+        float* slot_ptrs[64] = {0};
+        for (size_t s = 0; s < sched.mem.num_slots; ++s) {
+            slot_ptrs[s] = (float*)rcre_arena_alloc(exec_arena, sched.mem.slot_bytes[s], 64);
+            if (!slot_ptrs[s]) return RCRE_ERR_OUT_OF_MEMORY;
+        }
+        bool all_jit_ok = true;
+        for (size_t ki = 0; ki < sched.num_kernels; ++ki) {
+            const RCRE_Kernel* k = &sched.kernels[ki];
+            if (!dev_can_jit_kernel(g, k)) { all_jit_ok = false; break; }
+            const float* in_ptrs[RCRE_IR_MAX_INPUTS] = {0};
+            for (uint8_t i = 0; i < k->num_inputs; ++i) {
+                in_ptrs[i] = rcre_ir_data_f32(g, k->input_ids[i]);
+            }
+            float* out = slot_ptrs[k->slot_id];
+            if (rend_exec_c_jit(g, k, out, in_ptrs, k->out_numel) != RCRE_OK) {
+                all_jit_ok = false;
+                break;
+            }
+            g->nodes[k->root_id].buf_data = out;
+            g->nodes[k->root_id].realized = true;
+        }
+        if (!all_jit_ok) {
+            rc = exec_cpu_run_schedule(dev, g, &sched, exec_arena);
+        }
+    } else {
+        rc = exec_cpu_run_schedule(dev, g, &sched, exec_arena);
+    }
+
+    if (out_stats) {
+        out_stats->num_kernels = sched.num_kernels;
+        out_stats->fused_ops = sched.fused_ops;
+        out_stats->peak_arena_bytes = sched.mem.peak_bytes;
+        out_stats->eager_equiv_bytes = sched.mem.eager_bytes;
+        out_stats->elapsed_ms = dev_now_ms() - t0;
+    }
+    return rc;
 }
 
 #endif /* RCRE_IMPLEMENTATION */
