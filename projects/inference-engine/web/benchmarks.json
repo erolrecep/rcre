@@ -1,5 +1,5 @@
 {
-  "model": "Qwen4-35B-A3B-MLX-4bit",
+  "model": "Qwen4-35B-A3B-Reference-4bit",
   "hardware": "Apple M5 Max \u00b7 128 GB Unified Memory",
   "prompt": "Write a concise technical explanation of how Mixture-of-Experts and Gated DeltaNet reduce LLM memory bandwidth on Apple Silicon.",
   "max_tokens": 128,
@@ -27,23 +27,23 @@
       "notes": "11.5 GB Engram mmap'd \u00b7 RAM 19.0 GB"
     },
     {
-      "engine": "LM Studio (MLX Runtime \u00b7 localhost:1234)",
+      "engine": "LM Studio (Reference Runtime \u00b7 localhost:1234)",
       "status": "OK",
       "decode_tok_s": 82.21,
       "prefill_tok_s": 342.63,
       "ttft_ms": 140.1,
       "ram_gb": 30.74,
       "completion_tokens": 128,
-      "notes": "MLX 4-bit resident in LM Studio \u00b7 RAM 30.7 GB"
+      "notes": "Reference 4-bit resident in LM Studio \u00b7 RAM 30.7 GB"
     },
     {
-      "engine": "oMLX (MLX Production Server \u00b7 localhost:8089)",
+      "engine": "oReference (Reference Production Server \u00b7 localhost:8089)",
       "status": "Arch unsupported",
       "decode_tok_s": 0.0,
       "prefill_tok_s": 0.0,
       "ttft_ms": 0.0,
       "ram_gb": 0.0,
-      "notes": "Installed oMLX mlx_vlm lacks qwen4_moe support (HTTP 409)"
+      "notes": "Installed oReference ref_vlm lacks qwen4_moe support (HTTP 409)"
     },
     {
       "engine": "Ollama (localhost:11434)",
@@ -52,7 +52,7 @@
       "prefill_tok_s": 0.0,
       "ttft_ms": 0.0,
       "ram_gb": 0.0,
-      "notes": "Not installed on host (also note: Ollama uses GGUF, not MLX-4bit SafeTensors)"
+      "notes": "Not installed on host (also note: Ollama uses GGUF, not Reference-4bit SafeTensors)"
     }
   ]
 }

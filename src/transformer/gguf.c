@@ -207,23 +207,23 @@ static bool gguf_read_kv_entry(RCRE_GGUFCursor* c, RCRE_GGUFKV* out) {
     }
 }
 
-static size_t gguf_tensor_byte_size(RCRE_GGMLType t, const uint64_t dims[4], uint32_t n_dims) {
+static size_t gguf_tensor_byte_size(RCRE_QuantType t, const uint64_t dims[4], uint32_t n_dims) {
     size_t numel = 1;
     for (uint32_t i = 0; i < n_dims; ++i) {
         if (dims[i] == 0 || dims[i] > (uint64_t)SIZE_MAX / numel) return 0;
         numel *= (size_t)dims[i];
     }
     switch (t) {
-        case RCRE_GGML_TYPE_F32:
-        case RCRE_GGML_TYPE_I32:  return numel * 4;
-        case RCRE_GGML_TYPE_F16:
-        case RCRE_GGML_TYPE_BF16:
-        case RCRE_GGML_TYPE_I16:  return numel * 2;
-        case RCRE_GGML_TYPE_I8:   return numel;
-        case RCRE_GGML_TYPE_I64:
-        case RCRE_GGML_TYPE_F64:  return numel * 8;
-        case RCRE_GGML_TYPE_Q8_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ8_0);
-        case RCRE_GGML_TYPE_Q4_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
+        case RCRE_QTYPE_F32:
+        case RCRE_QTYPE_I32:  return numel * 4;
+        case RCRE_QTYPE_F16:
+        case RCRE_QTYPE_BF16:
+        case RCRE_QTYPE_I16:  return numel * 2;
+        case RCRE_QTYPE_I8:   return numel;
+        case RCRE_QTYPE_I64:
+        case RCRE_QTYPE_F64:  return numel * 8;
+        case RCRE_QTYPE_Q8_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ8_0);
+        case RCRE_QTYPE_Q4_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
         default: return 0;
     }
 }
@@ -265,7 +265,7 @@ static int gguf_parse_mapped(RCRE_GGUFFile* g) {
             }
             uint32_t tt = 0;
             if (!gguf_read_u32(&c, &tt) || !gguf_read_u64(&c, &ti->offset)) return RCRE_ERR_IO;
-            ti->type = (RCRE_GGMLType)tt;
+            ti->type = (RCRE_QuantType)tt;
             ti->nbytes = gguf_tensor_byte_size(ti->type, ti->dims, ti->n_dims);
             if (ti->nbytes == 0) return RCRE_ERR_UNSUPPORTED_OP;
         }

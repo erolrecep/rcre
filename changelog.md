@@ -10,9 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.7.1] - 2026-11-28
 
 ### Added
-- **GraphicsMagick-Exact Resampling Tier (`src/cv/resize_gm.c`)**:
-  - Implemented 16 continuous windowed filter kernels (`Point`, `Box`, `Triangle`, `Hermite`, `Hanning`, `Hamming`, `Blackman`, `Gaussian`, `Quadratic`, `Cubic`, `Catrom`, `Mitchell`, `Lanczos`, `Bessel`, `Sinc`) ported from GraphicsMagick 1.3.49 (`magick/resize.c`).
-  - Added `RCRE_CV_Interp` enum and public API `rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst, RCRE_CV_Interp interp, RCRE_Arena* arena)` in `include/rcre.h`.
+- **windowed resampling-Exact Resampling Tier (`src/cv/resize_windowed.c`)**:
+  - Implemented 16 continuous windowed filter kernels (`Point`, `Box`, `Triangle`, `Hermite`, `Hanning`, `Hamming`, `Blackman`, `Gaussian`, `Quadratic`, `Cubic`, `Catrom`, `Mitchell`, `Lanczos`, `Bessel`, `Sinc`) ported from reference windowed resampling (`img/resize.c`).
+  - Added `RCRE_CV_Interp` enum and public API `rcre_cv_resize_windowed(const RCRE_Tensor* src, RCRE_Tensor* dst, RCRE_CV_Interp interp, RCRE_Arena* arena)` in `include/rcre.h`.
   - Added separable 2-pass execution with pass-ordering heuristic ($H \to V$ vs $V \to H$) minimizing intermediate pixel work:
     $$W_{\text{out}} \cdot (H_{\text{in}} + H_{\text{out}}) > H_{\text{out}} \cdot (W_{\text{in}} + W_{\text{out}})$$
   - Added continuous subpixel mapping preserving aspect ratios and eliminating boundary drift.
@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `project_rcvc_sync`, `project_rcvc_test`, `project_rcvc_san`, and `project_rcvc_all` targets to `apps/rcre/Makefile`.
   - Added `test-rcre`, `test-rcvc`, and `test-systems` targets to monorepo root `Makefile`.
 - **Amalgamated Single-Header Distribution**:
-  - Regenerated `dist/rcre.h` with `resize_gm.c` bundled: **52,666 lines, 1.96 MB**.
+  - Regenerated `dist/rcre.h` with `resize_windowed.c` bundled: **52,666 lines, 1.96 MB**.
 - **Documentation**:
   - Added [docs/cv_resampling.md](docs/cv_resampling.md) detailing the mathematical model, filter window formulations, and pass ordering optimizations.
 - **Turnkey Production Projects (Project 14 & 15)**:
@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Optimization Polish: L-BFGS, FISTA, CD-LASSO, SPSA (`docs/hpc.md` §11)**:
-  - F64 two-loop L-BFGS with Armijo backtracking and box constraints verified against SciPy L-BFGS-B.
+  - F64 two-loop L-BFGS with Armijo backtracking and box constraints verified against math ref L-BFGS-B.
   - Fast Iterative Shrinkage-Thresholding Algorithm (FISTA) and cyclic coordinate descent for LASSO.
   - Simultaneous Perturbation Stochastic Approximation (SPSA) zeroth-order optimizer.
 
@@ -98,7 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Out-of-Core Zarr v3 Chunked Arrays (`docs/hpc.md` §8)**:
-  - Canonical Zarr v3 storage format support on POSIX filesystem across 12 NumPy-compatible dtypes.
+  - Canonical Zarr v3 storage format support on POSIX filesystem across 12 standard dtypes.
   - Slab-parallel chunked I/O, strided `write_block`, and deterministic `reduce_sum`.
   - Conformance test suite verified against `zarr-python`.
 

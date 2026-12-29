@@ -65,7 +65,7 @@ async def health_check():
         status="healthy",
         service="rcre-galtonboard-fastapi",
         python_version=sys.version.split()[0],
-        rcre_engine="ISO C23 & NumPy 2.0 accelerated",
+        rcre_engine="ISO C23 & stdlib 2.0 accelerated",
         uptime_seconds=round(time.time() - g_start_time, 2),
     )
 

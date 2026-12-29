@@ -126,6 +126,6 @@ int main(void) {
     }
     printf("---------------------------------------------------------------------\n");
     printf("Honest context: single-thread, no cache blocking inside the\n");
-    printf("unblocked kernels; LAPACK (OpenBLAS) bars are the reference.\n");
+    printf("unblocked kernels; dense factorization (BLAS) bars are the reference.\n");
     return 0;
 }

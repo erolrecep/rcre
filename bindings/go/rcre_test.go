@@ -4,7 +4,7 @@ import "testing"
 
 func TestRCREGoBindings(t *testing.T) {
 	InitHAL()
-	if ABIVersion() < 0x020000 {
+	if ABIVersion() < 0x030000 {
 		t.Fatalf("unexpected ABI version: 0x%x", ABIVersion())
 	}
 	brand := CPUBrand()

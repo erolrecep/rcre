@@ -54,7 +54,7 @@ def main() -> int:
     try:
         from PIL import Image, ImageOps
     except ImportError:
-        print("Error: Pillow is required to convert progressive JPEGs to lossless PNG.", file=sys.stderr)
+        print("Error: PNG is required to convert progressive JPEGs to lossless PNG.", file=sys.stderr)
         return 1
 
     os.makedirs(args.out, exist_ok=True)

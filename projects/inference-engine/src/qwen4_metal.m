@@ -1,6 +1,6 @@
 /**
  * @file qwen4_metal.m
- * @brief Resident Zero-Sync Apple Metal Inference Engine for Qwen4-35B-A3B-MLX-4bit.
+ * @brief Resident Zero-Sync Apple Metal Inference Engine for Qwen4-35B-A3B-Q4.
  *
  * Key Systems Innovations:
  *   - All 7 SafeTensors shards wrapped zero-copy via newBufferWithBytesNoCopy.
@@ -572,7 +572,7 @@ Qwen4Engine* qwen4_engine_open(const char* model_dir, const Qwen4EngineConfig* c
         eng->buf_logits     = [dev newBufferWithLength:(Q4_VOCAB  * sizeof(float))    options:MTLResourceStorageModeShared];
 
         qwen4_engine_reset(eng);
-        printf("[RCRE-INFER] Loaded Qwen4-35B-A3B-MLX-4bit on %s in %.1f ms\n",
+        printf("[RCRE-INFER] Loaded Qwen4-35B-A3B-Q4 on %s in %.1f ms\n",
                eng->gpu_name, q4_now_ms() - t0);
         printf("[RCRE-INFER] Engram 20B Table (11.5 GB): %s | Startup RSS: %.1f MB\n",
                use_nvme ? "NVMe Direct F_NOCACHE (Zero-RAM Streaming)" : "Zero-Copy Demand-Paged mmap",

@@ -2989,7 +2989,7 @@ static void ag_backward_conv_transpose2d(RCRE_TensorNode* node) {
     rcre_arena_temp_end(tmp);
 }
 
-/* Weight layout follows PyTorch/ONNX convention: [C_in, C_out, kH, kW] */
+/* Weight layout follows standard ONNX convention: [C_in, C_out, kH, kW] */
 RCRE_Tensor* rcre_autograd_conv_transpose2d(RCRE_TensorTape* tape, RCRE_Tensor* x,
                                             RCRE_Tensor* weight, size_t stride,
                                             size_t padding, size_t output_padding) {

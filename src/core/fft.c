@@ -13,7 +13,7 @@
  *  - Deterministic: fixed recursion, twiddles recomputed per call
  *    (correctness-first; table caching is a bar-gated optimization).
  *  - Convention: forward X_k = sum_j x_j * exp(-2*pi*i*j*k/n);
- *    invert uses + and divides by n (numpy convention).
+ *    invert uses + and divides by n (standard DFT convention).
  *
  * Radix-p split (the textbook even/odd split generalized to residue
  * classes — trivially correct by construction, no layout games):
@@ -221,7 +221,7 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
  * across pool sizes.
  */
 /* In-place radix-2 DIT, no 1/n scale (the scaling policy belongs to the
- * caller: rcre_fft_pow2_f64 scales for the public numpy convention,
+ * caller: rcre_fft_pow2_f64 scales for the public DFT convention,
  * fft_rec/fft_bluestein manage their own scaling). */
 static void fft_pow2_core(double* re, double* im, size_t n, int invert) {
     /* bit-reversal permutation */

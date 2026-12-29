@@ -12,7 +12,7 @@ static inline float rcre_go_dot_f32(const float* a, const float* b, size_t n) {
 import "C"
 import "unsafe"
 
-// ABIVersion returns packed RCRE C ABI version (e.g., 0x020000).
+// ABIVersion returns packed RCRE C ABI version (e.g., 0x030000).
 func ABIVersion() uint32 {
 	return uint32(C.rcre_abi_version())
 }

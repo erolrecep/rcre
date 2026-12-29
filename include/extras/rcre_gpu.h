@@ -60,7 +60,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_f32(
 /**
  * @brief Hardware-accelerated quantized linear projection:
  *        Y[M, N] = X[M, K] * W[N, K]^T + bias[N] (bias optional, may be NULL).
- *        ggml_wtype: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 30=BF16.
+ *        qtype: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 30=BF16.
  *        Uses Metal GPU dequant + MPSMatrixMultiplication on Apple Silicon;
  *        automatically falls back to multi-threaded CPU HAL elsewhere.
  */
@@ -68,7 +68,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
     size_t M, size_t N, size_t K,
     const float* X,
     const void* W_raw,
-    uint32_t ggml_wtype,
+    uint32_t qtype,
     const float* bias,
     float* Y
 );
@@ -115,7 +115,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
     size_t M, size_t N, size_t K,
     const float* dY,
     const void* W_raw,
-    uint32_t ggml_wtype,
+    uint32_t qtype,
     float* dX
 );
 

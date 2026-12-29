@@ -369,7 +369,7 @@ flowchart LR
 Open [`web/playground.html`](https://erolrecep.github.io/rcre/playground.html) in your browser:
 * Connect your live webcam.
 * Watch real-time Sobel edge detection and Gaussian blurring at 60 FPS.
-* Experiment with interactive **PCA image compression** and watch learned eigen-basis patches update live.
+* Experiment with interactive **PCA image compression** and watch learned linear algebra-basis patches update live.
 
 ### 2. Inspect the 9 Production Projects (`projects/`)
 Check [`projects/`](../projects/) in the RCRE repository to see how these exact concepts build:

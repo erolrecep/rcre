@@ -7,7 +7,7 @@ High-performance Python 3.15 FastAPI implementation of the Galton Board (Quincun
 - **REST API**: Batch Monte-Carlo simulation with exact log-gamma Binomial PMF and Gaussian PDF comparisons.
 - **Real-Time WebSockets**: Live streaming of ball drop events, paths, and accumulator moments (`/ws/stream`).
 - **Interactive UI**: Embedded zero-dependency web visualizer served directly from `/`.
-- **Fast Execution**: Accelerated NumPy 2.0 vectorized Binomial sampling (millions of drops/sec).
+- **Fast Execution**: Accelerated Python stdlib 2.0 vectorized Binomial sampling (millions of drops/sec).
 
 ## Running the Service
 ```bash

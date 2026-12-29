@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 /* ========================================================================= */
-/* 1. Block Quantization Formats (GGML-Compatible Q8_0 & Q4_0)               */
+/* 1. Block Quantization Formats (Block-32 Q8_0 & Q4_0)                      */
 /* ========================================================================= */
 
 #define RCRE_QK8_0 32
@@ -99,17 +99,17 @@ typedef enum {
 } RCRE_GGUFType;
 
 typedef enum {
-    RCRE_GGML_TYPE_F32  = 0,
-    RCRE_GGML_TYPE_F16  = 1,
-    RCRE_GGML_TYPE_Q4_0 = 2,
-    RCRE_GGML_TYPE_Q8_0 = 8,
-    RCRE_GGML_TYPE_I8   = 24,
-    RCRE_GGML_TYPE_I16  = 25,
-    RCRE_GGML_TYPE_I32  = 26,
-    RCRE_GGML_TYPE_I64  = 27,
-    RCRE_GGML_TYPE_F64  = 28,
-    RCRE_GGML_TYPE_BF16 = 30
-} RCRE_GGMLType;
+    RCRE_QTYPE_F32  = 0,
+    RCRE_QTYPE_F16  = 1,
+    RCRE_QTYPE_Q4_0 = 2,
+    RCRE_QTYPE_Q8_0 = 8,
+    RCRE_QTYPE_I8   = 24,
+    RCRE_QTYPE_I16  = 25,
+    RCRE_QTYPE_I32  = 26,
+    RCRE_QTYPE_I64  = 27,
+    RCRE_QTYPE_F64  = 28,
+    RCRE_QTYPE_BF16 = 30
+} RCRE_QuantType;
 
 typedef struct {
     RCRE_Slice    key;
@@ -132,7 +132,7 @@ typedef struct {
     RCRE_Slice    name;
     uint32_t      n_dims;
     uint64_t      dims[4];
-    RCRE_GGMLType type;
+    RCRE_QuantType type;
     uint64_t      offset; /* Relative to archive data_offset */
     size_t        nbytes;
 } RCRE_GGUFTensorInfo;
@@ -161,7 +161,7 @@ RCRE_NODISCARD const void* rcre_gguf_tensor_data(const RCRE_GGUFFile* gguf, cons
 
 typedef struct {
     const char*   name;
-    RCRE_GGMLType type;
+    RCRE_QuantType type;
     uint32_t      n_dims;
     uint64_t      dims[4];
     const void*   data;

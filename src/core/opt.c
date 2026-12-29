@@ -2,9 +2,9 @@
  *
  * Design (docs/hpc.md 11):
  *   - L-BFGS (Nocedal-Wright two-loop, m=10 default), f64. Stopping
- *     tests are the scipy L-BFGS-B definitions (xtol measure
+ *     tests follow standard L-BFGS-B definitions (xtol measure
  *     max|x-y|/max(1+|x|), gtol on the infinity norm, ftol on
- *     max(|f|,|fp|,1)) so the iteration bars against scipy are
+ *     max(|f|,|fp|,1)) using standard relative-objective
  *     interpretable. Optional box bounds via projected backtracking
  *     (documented heuristic — not the Byrd-Lu-Petryakov bounded
  *     algorithm; an H8.x item).
@@ -41,7 +41,7 @@ static double opt_infnorm(const double* g, int n) {
     return m;
 }
 
-/* scipy xtol measure: max|x-y| / max(1 + |x|) */
+/* standard xtol measure: max|x-y| / max(1 + |x|) */
 static double opt_xtol_measure(const double* x, const double* y, int n) {
     double num = 0.0, den = 0.0;
     for (int i = 0; i < n; ++i) {
@@ -53,7 +53,7 @@ static double opt_xtol_measure(const double* x, const double* y, int n) {
     return num / den;
 }
 
-/* scipy ftol test: |fp - f| <= ftol * max(|f|, |fp|, 1) */
+/* standard ftol test: |fp - f| <= ftol * max(|f|, |fp|, 1) */
 static int opt_ftol_met(double fp, double f, double ftol) {
     double scale = fabs(f);
     if (fabs(fp) > scale) scale = fabs(fp);
@@ -73,9 +73,9 @@ static double opt_proj_box(double v, double lo, double hi) {
 
 void rcre_lbfgs_options_default(RCRE_LbfgsOptions* o) {
     o->max_iter = 0; /* 1000*n */
-    o->ftol = 1e-7;  /* scipy default */
-    o->gtol = 1e-5;  /* scipy default */
-    o->xtol = 1e-9;  /* scipy default */
+    o->ftol = 1e-7;  /* standard default */
+    o->gtol = 1e-5;  /* standard default */
+    o->xtol = 1e-9;  /* standard default */
     o->history = 10;
     o->bounded = 0;
     o->lo = NULL;
@@ -94,7 +94,7 @@ RCRE_NODISCARD int rcre_lbfgs_f64(int n, double (*fun)(const double*, void*),
     const int max_iter = (opt->max_iter > 0) ? opt->max_iter : 1000 * n;
     const double ftol = (opt->ftol > 0.0) ? opt->ftol : 1e-7;
     const double gtol = (opt->gtol > 0.0) ? opt->gtol : 1e-5;
-    const double xtol = opt->xtol; /* 0 = disabled (scipy L-BFGS-B parity) */
+    const double xtol = opt->xtol; /* 0 = disabled (L-BFGS-B mode) */
     const int m =
         (opt->history >= 1 && opt->history <= 64) ? opt->history : 10;
 
@@ -137,7 +137,7 @@ RCRE_NODISCARD int rcre_lbfgs_f64(int n, double (*fun)(const double*, void*),
     int head = 0; /* ring index of the oldest pair */
     int status = 1;
 
-    /* scipy order: the gradient-norm test runs on the gradient of the
+    /* standard order: the gradient-norm test runs on the gradient of the
      * current iterate, before the step */
     if (opt_infnorm(g, n) < gtol) status = 0;
 
@@ -224,7 +224,7 @@ RCRE_NODISCARD int rcre_lbfgs_f64(int n, double (*fun)(const double*, void*),
         ++g_evals;
         ++it_done;
 
-        /* scipy-order tests on the accepted step */
+        /* standard-order stopping tests on the accepted step */
         if (xtol > 0.0 && opt_xtol_measure(xprev, x, n) < xtol) {
             memcpy(g, gnext, (size_t)n * sizeof(double));
             status = 0;

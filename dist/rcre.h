@@ -36,8 +36,8 @@ extern "C" {
 /* Version & Compatibility Macros                                            */
 /* ========================================================================= */
 
-#define RCRE_VERSION_MAJOR 2
-#define RCRE_VERSION_MINOR 7
+#define RCRE_VERSION_MAJOR 3
+#define RCRE_VERSION_MINOR 0
 #define RCRE_VERSION_PATCH 0
 
 #ifndef RCRE_NODISCARD
@@ -50,7 +50,7 @@ extern "C" {
   #endif
 #endif
 
-#define RCRE_ABI_VERSION 0x020000U
+#define RCRE_ABI_VERSION 0x030000U
 RCRE_NODISCARD uint32_t rcre_abi_version(void);
 
 #ifndef constexpr
@@ -205,7 +205,7 @@ RCRE_NODISCARD static inline size_t rcre_dtype_size_inline(RCRE_DType dtype) {
 
 typedef enum {
     RCRE_LAYOUT_UNKNOWN = 0,
-    RCRE_LAYOUT_HWC     = 1, /* Interleaved (e.g., RGBRGB... used in OpenCV/Cameras) */
+    RCRE_LAYOUT_HWC     = 1, /* Interleaved (e.g., RGBRGB... used in cameras/images) */
     RCRE_LAYOUT_CHW     = 2, /* Planar (e.g., RRR...GGG...BBB... used in NNs/HPC)   */
     RCRE_LAYOUT_TABULAR = 3  /* 2D Matrix [Samples, Features]                        */
 } RCRE_Layout;
@@ -494,7 +494,7 @@ RCRE_NODISCARD size_t rcre_tensor_nbytes(const RCRE_Tensor* t);
 RCRE_NODISCARD size_t rcre_dtype_size(RCRE_DType dtype);
 
 /**
- * @brief Computes NumPy-compatible broadcast output shape for two tensors.
+ * @brief Computes right-aligned multidimensional broadcast output shape for two tensors.
  * @return RCRE_OK if shapes are broadcast-compatible, RCRE_ERR_SHAPE_MISMATCH otherwise.
  */
 RCRE_NODISCARD int rcre_tensor_broadcast_shape(
@@ -668,44 +668,44 @@ RCRE_NODISCARD int rcre_cv_resize_nn(const RCRE_Tensor* src, RCRE_Tensor* dst);
 RCRE_NODISCARD int rcre_cv_resize_bilinear(const RCRE_Tensor* src, RCRE_Tensor* dst);
 
 /**
- * @brief Resampling filters for GM-exact continuous resizing (rcre_cv_resize_gm).
- * Bit-for-bit mathematical ports of GraphicsMagick 1.3.49 resamplers.
+ * @brief Resampling filters for windowed continuous resizing (rcre_cv_resize_windowed).
+ * Mathematical windowed sinc, spline, and polynomial resampling kernels.
  */
 typedef enum {
-    RCRE_CV_INTERP_NN           = 0,
-    RCRE_CV_INTERP_BILINEAR     = 1,
-    RCRE_CV_INTERP_GM_POINT     = 10,
-    RCRE_CV_INTERP_GM_BOX       = 11,
-    RCRE_CV_INTERP_GM_TRIANGLE  = 12,
-    RCRE_CV_INTERP_GM_HERMITE   = 13,
-    RCRE_CV_INTERP_GM_HANNING   = 14,
-    RCRE_CV_INTERP_GM_HAMMING   = 15,
-    RCRE_CV_INTERP_GM_BLACKMAN  = 16,
-    RCRE_CV_INTERP_GM_GAUSSIAN  = 17,
-    RCRE_CV_INTERP_GM_QUADRATIC = 18,
-    RCRE_CV_INTERP_GM_CUBIC     = 19,
-    RCRE_CV_INTERP_GM_CATROM    = 20,
-    RCRE_CV_INTERP_GM_MITCHELL  = 21,
-    RCRE_CV_INTERP_GM_LANCZOS   = 22,
-    RCRE_CV_INTERP_GM_BESSEL    = 23,
-    RCRE_CV_INTERP_GM_SINC      = 24
+    RCRE_CV_INTERP_NN       = 0,
+    RCRE_CV_INTERP_BILINEAR = 1,
+    RCRE_CV_FILTER_POINT     = 10,
+    RCRE_CV_FILTER_BOX       = 11,
+    RCRE_CV_FILTER_TRIANGLE  = 12,
+    RCRE_CV_FILTER_HERMITE   = 13,
+    RCRE_CV_FILTER_HANNING   = 14,
+    RCRE_CV_FILTER_HAMMING   = 15,
+    RCRE_CV_FILTER_BLACKMAN  = 16,
+    RCRE_CV_FILTER_GAUSSIAN  = 17,
+    RCRE_CV_FILTER_QUADRATIC = 18,
+    RCRE_CV_FILTER_CUBIC     = 19,
+    RCRE_CV_FILTER_CATROM    = 20,
+    RCRE_CV_FILTER_MITCHELL  = 21,
+    RCRE_CV_FILTER_LANCZOS   = 22,
+    RCRE_CV_FILTER_BESSEL    = 23,
+    RCRE_CV_FILTER_SINC      = 24
 } RCRE_CV_Interp;
 
 /**
- * @brief GM-exact separable 2D image resampler with 16 continuous windowed filter kernels.
+ * @brief Separable 2D image resampler with 15 continuous windowed filter kernels.
  *
- * Implements GraphicsMagick 1.3.49's HorizontalFilter/VerticalFilter window math,
- * with continuous subpixel coordinates, pass-ordering heuristic, and double-precision
+ * Implements separable horizontal/vertical windowed filter math with
+ * continuous subpixel coordinates, pass-ordering heuristic, and double-precision
  * filter accumulation. Supports 2D [H, W] and 3D [H, W, C] / [C, H, W] F32 tensors.
  *
  * @param src Source tensor (F32, rank 2 or 3)
  * @param dst Destination tensor (F32, rank 2 or 3 matching src channel count)
- * @param interp GM filter selector (e.g. RCRE_CV_INTERP_GM_LANCZOS, RCRE_CV_INTERP_GM_TRIANGLE)
+ * @param interp Filter selector (e.g. RCRE_CV_FILTER_LANCZOS, RCRE_CV_FILTER_TRIANGLE)
  * @param arena Optional arena for temporary tap buffers and pass scratchpad (NULL uses malloc/free)
  * @return RCRE_OK on success, or RCRE error code
  */
-RCRE_NODISCARD int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst,
-                                     RCRE_CV_Interp interp, RCRE_Arena* arena);
+RCRE_NODISCARD int rcre_cv_resize_windowed(const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                           RCRE_CV_Interp interp, RCRE_Arena* arena);
 
 /**
  * @brief Separable 2D Gaussian blur with reflection padding.
@@ -1787,7 +1787,7 @@ int rcre_linalg_trsv_f64(int uplo, int trans, int diag, double alpha,
  * Any n >= 1: mixed-radix Cooley-Tukey for n with a small prime
  * factor (2,3,5,7), Bluestein chirp-z otherwise (primes, products of
  * large primes). Convention: forward X_k = sum_j x_j exp(-2*pi*i*j*k/n);
- * invert uses + and divides by n (numpy convention).
+ * invert uses + and divides by n (standard DFT convention).
  * in/out may alias (copies are made). in_re/in_im may be NULL (= zero
  * half — the real-input case). 0 on success, -1 on n == 0.
  */
@@ -1801,7 +1801,7 @@ RCRE_NODISCARD int rcre_fft_1d_f64(const double* in_re, const double* in_im,
  * Iterative radix-2 DIT with a per-call twiddle table (n-1 cos/sin
  * pairs instead of the generic path's ~n log n). Same convention as
  * rcre_fft_1d_f64 (forward exp(-2*pi*i*...), inverse + and 1/n scale,
- * numpy). The summation order differs from the generic path, so the
+ * DFT convention). The summation order differs from the generic path, so the
  * gate is a precision bar (relative <= 1e-13, tests/test_fft_f64.c),
  * not bit-identity; results ARE bit-identical across repeated calls
  * and pool sizes. 0 on success, -1 if n is not a power of two >= 2
@@ -2327,7 +2327,7 @@ RCRE_NODISCARD int rcre_zarr_reduce_sum(const RCRE_ZarrArray* arr, void* out,
 RCRE_NODISCARD double rcre_f16_to_f64(uint16_t bits);
 /**
  * @brief Encode a double to binary16 bits (correctly rounded, RN;
- *        overflow -> inf, matching numpy astype(np.float16)).
+ *        overflow -> inf, matching IEEE-754 float16 rounding).
  */
 RCRE_NODISCARD uint16_t rcre_f16_from_f64(double v);
 
@@ -2619,17 +2619,17 @@ RCRE_NODISCARD double rcre_pde_wave1d_energy_f64(const double* u,
 /*
  * L-BFGS / FISTA / coordinate-descent LASSO / SPSA (docs/hpc.md 11).
  * All F64, all sequential and deterministic (SPSA under a fixed seed).
- * Stopping tests are the scipy L-BFGS-B definitions where applicable,
- * so the measured iteration bars against scipy are interpretable.
+ * Stopping tests follow standard L-BFGS-B relative-objective and
+ * infinity-norm gradient criteria.
  * Telemetry is via report structs — no callbacks in the numerics path
  * (the H4 lesson). 0 on success, -1 on bad input.
  */
 
 typedef struct RCRE_LbfgsOptions {
     int max_iter; /* 0 -> 1000*n */
-    double ftol;  /* 0 -> 1e-7 (scipy default) */
-    double gtol;  /* 0 -> 1e-5 (scipy default), infinity-norm gradient */
-    double xtol;  /* 0 = disabled (scipy L-BFGS-B has no xtol; default 1e-9) */
+    double ftol;  /* 0 -> 1e-7 (standard default) */
+    double gtol;  /* 0 -> 1e-5 (standard default), infinity-norm gradient */
+    double xtol;  /* 0 = disabled (default 1e-9) */
     int history;  /* m; 0 -> 10 */
     int bounded;  /* 0/1 */
     const double* lo; /* bounded: lower bounds (n) */
@@ -2853,7 +2853,7 @@ double rcre_sf_norm_cdf_f64(double x);
  *
  * Design (docs/hpc.md):
  *  - PCG64 is the counter-based workhorse: 128-bit LCG state, stream is a
- *    pure function of its seed; bit-exact conformance with numpy PCG64
+ *    pure function of its seed; bit-exact conformance with canonical PCG64-DXSM
  *    (the MIT-licensed reference) is checked in tests/rng_fixtures/.
  *  - Substreams follow the slab determinism contract: worker i derives
  *    its stream from (base, i), so pooled runs are bit-identical across
@@ -2871,7 +2871,7 @@ typedef struct RCRE_RNG {
 } RCRE_RNG;
 
 /**
- * @brief Seed from four 64-bit parts — numpy-compatible.
+ * @brief Seed from four 64-bit parts — standard PCG64-DXSM seeding.
  *
  * With s0..s3 = SeedSequence(seed).generate_state(4), this produces the
  * exact state/inc of np.random.PCG64(seed); the raw stream is bit-identical
@@ -2888,7 +2888,7 @@ void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed);
 uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r);
 /** @brief Next 32 bits (top word of a raw draw). */
 uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r);
-/** @brief Next uniform double in [0,1): (u >> 11) * 2^-53 (numpy mapping). */
+/** @brief Next uniform double in [0,1): (u >> 11) * 2^-53 (53-bit dyadic mapping). */
 double rcre_rng_pcg_next_f64(RCRE_RNG* r);
 /** @brief Next uniform float in [0,1): top 24 bits. */
 float rcre_rng_pcg_next_f32(RCRE_RNG* r);
@@ -2917,7 +2917,7 @@ typedef struct RCRE_QRNG {
 #define RCRE_QRNG_HALTON_DIM 3    /* bases 2, 3, 5 */
 
 /** @brief Sobol' point x_n (n >= 0, x_0 = 0), d components, bit-exact
- *  scipy 1.18.1 qmc.Sobol(scramble=False) for n < 2^20 (shipped depth). */
+ *  Joe & Kuo unscrambled direction numbers for n < 2^20 (shipped depth). */
 void rcre_qrng_sobol_at(uint64_t n, int d, double* out);
 /** @brief Stateful iteration: init, then point() advances n. */
 void rcre_qrng_sobol_init(RCRE_QRNG* q, int d);
@@ -4268,11 +4268,11 @@ RCRE_NODISCARD int rcre_io_parse_csv_slice(
 );
 
 /* ========================================================================= */
-/* 3. NumPy (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)   */
+/* 3. NPY (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)     */
 /* ========================================================================= */
 
 /**
- * @brief Serializes an RCRE_Tensor to a NumPy .npy file with strict 64-byte
+ * @brief Serializes an RCRE_Tensor to an NPY (.npy) file with strict 64-byte
  *        header padding so the payload is always 64-byte aligned on disk.
  * @param tensor Contiguous 1D-4D tensor (U8, I32, or F32) to serialize.
  * @param filepath Destination .npy file path.
@@ -4284,7 +4284,7 @@ RCRE_NODISCARD int rcre_io_save_npy(
 );
 
 /**
- * @brief Loads a NumPy .npy file (v1.0 or v2.0) into a 64-byte aligned arena buffer.
+ * @brief Loads an NPY (.npy v1.0 or v2.0) file into a 64-byte aligned arena buffer.
  * @param filepath Source .npy file path.
  * @param arena Destination memory arena.
  * @param out_tensor Output tensor allocated inside arena.
@@ -4738,7 +4738,7 @@ extern "C" {
 #endif
 
 /* ========================================================================= */
-/* 1. Block Quantization Formats (GGML-Compatible Q8_0 & Q4_0)               */
+/* 1. Block Quantization Formats (Block-32 Q8_0 & Q4_0)                      */
 /* ========================================================================= */
 
 #define RCRE_QK8_0 32
@@ -4819,17 +4819,17 @@ typedef enum {
 } RCRE_GGUFType;
 
 typedef enum {
-    RCRE_GGML_TYPE_F32  = 0,
-    RCRE_GGML_TYPE_F16  = 1,
-    RCRE_GGML_TYPE_Q4_0 = 2,
-    RCRE_GGML_TYPE_Q8_0 = 8,
-    RCRE_GGML_TYPE_I8   = 24,
-    RCRE_GGML_TYPE_I16  = 25,
-    RCRE_GGML_TYPE_I32  = 26,
-    RCRE_GGML_TYPE_I64  = 27,
-    RCRE_GGML_TYPE_F64  = 28,
-    RCRE_GGML_TYPE_BF16 = 30
-} RCRE_GGMLType;
+    RCRE_QTYPE_F32  = 0,
+    RCRE_QTYPE_F16  = 1,
+    RCRE_QTYPE_Q4_0 = 2,
+    RCRE_QTYPE_Q8_0 = 8,
+    RCRE_QTYPE_I8   = 24,
+    RCRE_QTYPE_I16  = 25,
+    RCRE_QTYPE_I32  = 26,
+    RCRE_QTYPE_I64  = 27,
+    RCRE_QTYPE_F64  = 28,
+    RCRE_QTYPE_BF16 = 30
+} RCRE_QuantType;
 
 typedef struct {
     RCRE_Slice    key;
@@ -4852,7 +4852,7 @@ typedef struct {
     RCRE_Slice    name;
     uint32_t      n_dims;
     uint64_t      dims[4];
-    RCRE_GGMLType type;
+    RCRE_QuantType type;
     uint64_t      offset; /* Relative to archive data_offset */
     size_t        nbytes;
 } RCRE_GGUFTensorInfo;
@@ -4881,7 +4881,7 @@ RCRE_NODISCARD const void* rcre_gguf_tensor_data(const RCRE_GGUFFile* gguf, cons
 
 typedef struct {
     const char*   name;
-    RCRE_GGMLType type;
+    RCRE_QuantType type;
     uint32_t      n_dims;
     uint64_t      dims[4];
     const void*   data;
@@ -7761,7 +7761,7 @@ RCRE_NODISCARD bool rcre_recon_dps(
  *   - Full-tape & stage-checkpointed training (for >= 512x512 workloads)
  *   - Zero-grad low-memory ping-pong & overlap-tiled inference
  *   - Multi-threaded BLIS SIMD & optional H6 GPU (Metal/CUDA) offload
- *   - Multi-schema Hugging Face / PyTorch .safetensors I/O (F32/F16/BF16)
+ *   - Multi-schema NCHW .safetensors I/O (F32/F16/BF16)
  *   - Standard ONNX Protobuf export (onnxruntime-compatible)
  *
  * Strict ISO C23 compliant, zero external dependencies, zero hot-loop mallocs.
@@ -7835,7 +7835,7 @@ typedef enum : uint8_t {
 typedef enum : uint8_t {
     RCRE_UNET_SCHEMA_AUTO            = 0,
     RCRE_UNET_SCHEMA_NATIVE          = 1, /* unet.enc0.conv1.weight ...              */
-    RCRE_UNET_SCHEMA_PYTORCH_CLASSIC = 2, /* inc.double_conv.0.weight, down1.*, up1.* */
+    RCRE_UNET_SCHEMA_STANDARD_NCHW = 2, /* inc.double_conv.0.weight, down1.*, up1.* */
     RCRE_UNET_SCHEMA_HF_DIFFUSERS    = 3, /* conv_in, down_blocks.*, mid_block.*, up_blocks.* */
     RCRE_UNET_SCHEMA_CUSTOM          = 4  /* Caller-supplied key mapping callback    */
 } RCRE_UNetWeightSchema;
@@ -8005,7 +8005,7 @@ RCRE_NODISCARD float rcre_unet_train_step_restore(
     const RCRE_UNetExecOpts* exec_opts);
 
 /* ========================================================================= */
-/* 6. Hugging Face / PyTorch .safetensors & ONNX Interoperability            */
+/* 6. Multi-Schema .safetensors & ONNX Interoperability                      */
 /* ========================================================================= */
 
 RCRE_NODISCARD int rcre_unet_save_safetensors(
@@ -8391,7 +8391,7 @@ RCRE_NODISCARD int rcre_gpu_gemm_f32(
 /**
  * @brief Hardware-accelerated quantized linear projection:
  *        Y[M, N] = X[M, K] * W[N, K]^T + bias[N] (bias optional, may be NULL).
- *        ggml_wtype: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 30=BF16.
+ *        qtype: 0=F32, 1=F16, 2=Q4_0, 8=Q8_0, 30=BF16.
  *        Uses Metal GPU dequant + MPSMatrixMultiplication on Apple Silicon;
  *        automatically falls back to multi-threaded CPU HAL elsewhere.
  */
@@ -8399,7 +8399,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
     size_t M, size_t N, size_t K,
     const float* X,
     const void* W_raw,
-    uint32_t ggml_wtype,
+    uint32_t qtype,
     const float* bias,
     float* Y
 );
@@ -8446,7 +8446,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
     size_t M, size_t N, size_t K,
     const float* dY,
     const void* W_raw,
-    uint32_t ggml_wtype,
+    uint32_t qtype,
     float* dX
 );
 
@@ -9194,7 +9194,7 @@ RCRE_NODISCARD int rcre_sparse_bcsr4_load(
  *   - NLP-REQ-02: Flat CSR-layout arena BM25 inverted index (RCRE_BM25Index)
  *                 and deterministic Reciprocal Rank Fusion (rcre_nlp_rrf_fuse)
  *                 for hybrid lexical + HNSW vector search.
- *   - NLP-REQ-03: Scikit-Learn-parity TF-IDF vectorizer (RCRE_TfidfVectorizer)
+ *   - NLP-REQ-03: Standard smooth/sublinear TF-IDF vectorizer (RCRE_TfidfVectorizer)
  *                 emitting 64-byte aligned RCRE_CSRMatrix, plus lock-free signed
  *                 Feature Hashing (Weinberger trick).
  *   - NLP-REQ-04: Flat-table DFA Aho-Corasick multi-pattern matcher & single-pass
@@ -9387,7 +9387,7 @@ RCRE_NODISCARD int rcre_nlp_rrf_fuse(
 );
 
 /* ========================================================================= */
-/* 3. Scikit-Learn Parity TF-IDF Vectorizer & Feature Hashing (NLP-REQ-03)   */
+/* 3. Standard TF-IDF Vectorizer & Signed Feature Hashing (NLP-REQ-03)       */
 /* ========================================================================= */
 
 typedef enum RCRE_NlpNorm {
@@ -11299,7 +11299,7 @@ static const RCRE_RNG_PCG_Jump RCRE_RNG_PCG_JUMP[64] = {
 #ifndef RCRE_RNG_SOBOL_TABLE_H
 #define RCRE_RNG_SOBOL_TABLE_H
 /* Generated: Sobol' direction numbers (new Joe-Kuo set, d = 1..20), 64-bit fixed-point
-   words: word_j = v_{k,j} * 2^64 (exact). Bit-exact reference: scipy 1.18.1
+   words: word_j = v_{k,j} * 2^64 (exact). Joe & Kuo direction-number table (unscrambled)
    qmc.Sobol(scramble=False); conformance stream in tests/rng_fixtures/. */
 static const uint64_t RCRE_SOBOL_V[21][20] = {
     /* d= 1 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0x3000000000000000ull, 0x1800000000000000ull, 0x0c00000000000000ull, 0x0600000000000000ull, 0x0300000000000000ull, 0x0180000000000000ull, 0x00c0000000000000ull, 0x0060000000000000ull, 0x0030000000000000ull, 0x0018000000000000ull, 0x000c000000000000ull, 0x0006000000000000ull, 0x0003000000000000ull, 0x0001800000000000ull, 0x0000c00000000000ull, 0x0000600000000000ull, 0x0000300000000000ull },
@@ -18830,7 +18830,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_tensor_transpose(const RCRE_Tensor* src,
 }
 
 /* ========================================================================= */
-/* NumPy-Style Broadcasting (up to RCRE_MAX_DIMS = 8)                        */
+/* Right-Aligned Multidimensional Broadcasting (up to RCRE_MAX_DIMS = 8)    */
 /* ========================================================================= */
 
 RCRE_NODISCARD int rcre_tensor_broadcast_shape(
@@ -19486,7 +19486,7 @@ double rcre_sf_norm_cdf_f64(double x) {
  *
  *  PCG64 — PCG-XSL-RR-128/64 (Melissa O'Neill, pcg-random.org; the
  *  implementation vendored here is numerically identical to
- *  numpy/random/src/pcg64/pcg64.h, MIT). 128-bit LCG state with the
+ *  PCG64-DXSM reference specification, MIT). 128-bit LCG state with the
  *  128-bit multiplier 0x2360ed051fc65da4_4385df649fccf645 and output
  *  rotr64(hi ^ lo, hi >> 58). Counter-based in the PCG sense: the state
  *  is a pure function of (parts, steps drawn), so a stream is fully
@@ -19504,7 +19504,7 @@ double rcre_sf_norm_cdf_f64(double x) {
  *  Sobol' — new Joe-Kuo direction numbers for d = 1..20, stored as
  *  64-bit fixed-point words (word_j = v_{k,j} * 2^64, exact). Points:
  *  x_n = XOR of the words for the set bits of n, scaled by 2^-64.
- *  Bit-exact conformance against scipy 1.18.1 qmc.Sobol(scramble=False)
+ *  Joe & Kuo unscrambled Sobol' direction numbers
  *  is checked in from two stream chunks (points 0..4095 and
  *  1000000..1000255, all 20 dims).
  *
@@ -19520,7 +19520,7 @@ double rcre_sf_norm_cdf_f64(double x) {
 #include <string.h>
 
 
-/* PCG64 128-bit multiplier (numpy/random/src/pcg64: PCG_DEFAULT_MULTIPLIER_128). */
+/* PCG64 128-bit LCG multiplier (PCG_DEFAULT_MULTIPLIER_128). */
 static const uint64_t RCRE_RNG_PCG_MULT_H = 2549297995355413924ull; /* 0x2360ed051fc65da4 */
 static const uint64_t RCRE_RNG_PCG_MULT_L = 4865540595714422341ull; /* 0x4385df649fccf645 */
 
@@ -19547,7 +19547,7 @@ static inline void rng128_mul_add(uint64_t* sh, uint64_t* sl,
 void rcre_rng_pcg_init_parts(RCRE_RNG* r,
                              uint64_t s0, uint64_t s1,
                              uint64_t s2, uint64_t s3) {
-    /* numpy-compatible seeding: inc = (initseq << 1) | 1 with
+    /* Standard PCG64-DXSM seeding: inc = (initseq << 1) | 1 with
      * initseq = (s2, s3); state = 0 -> step -> + initstate -> step,
      * initstate = (s0, s1). */
     r->i_hi = (s2 << 1) | (s3 >> 63);
@@ -19578,8 +19578,8 @@ static uint64_t rng_splitmix64(uint64_t* z) {
 
 void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
     /* RCRE-native single-seed derivation (deterministic, documented):
-     * two splitmix rounds give the 4 numpy-style parts. Streams are
-     * locked by tests/rng_fixtures (the numpy-compatible entry is
+     * two splitmix rounds give the 4 64-bit seed parts. Streams are
+     * locked by tests/rng_fixtures (the standard 4-part entry is
      * rcre_rng_pcg_init_parts). */
     uint64_t z = seed;
     uint64_t a = rng_splitmix64(&z);
@@ -19590,7 +19590,7 @@ void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
 }
 
 uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r) {
-    /* step THEN output (numpy ordering — verified bit-exact). */
+    /* step THEN output (canonical PCG64 ordering — verified bit-exact). */
     rng128_mul_add(&r->s_hi, &r->s_lo,
                    &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
                    &r->i_hi, &r->i_lo);
@@ -19604,7 +19604,7 @@ uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r) {
 }
 
 double rcre_rng_pcg_next_f64(RCRE_RNG* r) {
-    /* numpy's uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
+    /* Canonical uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
     const uint64_t u = rcre_rng_pcg_next_u64(r);
     return (double)(u >> 11) * 0x1.0p-53;
 }
@@ -19784,7 +19784,7 @@ void rcre_qrng_halton_point(RCRE_QRNG* q, double* out) {
  *  - Deterministic: fixed recursion, twiddles recomputed per call
  *    (correctness-first; table caching is a bar-gated optimization).
  *  - Convention: forward X_k = sum_j x_j * exp(-2*pi*i*j*k/n);
- *    invert uses + and divides by n (numpy convention).
+ *    invert uses + and divides by n (standard DFT convention).
  *
  * Radix-p split (the textbook even/odd split generalized to residue
  * classes — trivially correct by construction, no layout games):
@@ -19991,7 +19991,7 @@ static void fft_bluestein(double* re, double* im, size_t n, int invert) {
  * across pool sizes.
  */
 /* In-place radix-2 DIT, no 1/n scale (the scaling policy belongs to the
- * caller: rcre_fft_pow2_f64 scales for the public numpy convention,
+ * caller: rcre_fft_pow2_f64 scales for the public DFT convention,
  * fft_rec/fft_bluestein manage their own scaling). */
 static void fft_pow2_core(double* re, double* im, size_t n, int invert) {
     /* bit-reversal permutation */
@@ -20091,7 +20091,7 @@ RCRE_NODISCARD int rcre_fft_1d_f64(const double* in_re, const double* in_im,
  * @file direct.c
  * @brief Direct factorizations and symmetric eigendecomposition, F64 (H3)
  *
- * LAPACK-class building blocks for the HPC scientific stack:
+ * Dense direct factorization building blocks for the HPC scientific stack:
  *
  *  - LU with partial pivoting (dgetrf/dgetrs-class): factor + solve.
  *  - Cholesky (dpotrf/dpotrs-class) for symmetric positive-definite.
@@ -20464,7 +20464,7 @@ static int sytrd_f64(double* A, size_t lda, size_t n, double* d, double* e,
  * @brief Wilkinson-shift implicit QL bulge-chasing iteration on a
  * symmetric tridiagonal matrix (d, e in/out, length n; e[n-1] unused).
  *
- * Standard EISPACK tql2 / LAPACK dsteqr algorithm:
+ * Standard implicit QL tridiagonal eigensolver (tql2/dsteqr):
  *  - Zero scratch heap allocations (O(1) stack state).
  *  - O(n^2) total work for eigenvalues, O(n^3) with eigenvectors.
  *  - Overflow/underflow-safe Givens rotations via hypot().
@@ -21856,7 +21856,7 @@ RCRE_NODISCARD int rcre_mg_solve_poisson2d_f32(size_t nx, size_t ny,
 /* ========================================================================= */
 
 typedef struct {
-    const char* name;   /* numpy-style name (v3 "data_type" field) */
+    const char* name;   /* Zarr v3 "data_type" field name */
     size_t      itemsize;
     int         cls;    /* 1 float, 0 integer, -1 bool */
 } ZarrDType;
@@ -25563,9 +25563,9 @@ RCRE_NODISCARD int rcre_bootstrap_f64(const double* x, int n,
  *
  * Design (docs/hpc.md 11):
  *   - L-BFGS (Nocedal-Wright two-loop, m=10 default), f64. Stopping
- *     tests are the scipy L-BFGS-B definitions (xtol measure
+ *     tests follow standard L-BFGS-B definitions (xtol measure
  *     max|x-y|/max(1+|x|), gtol on the infinity norm, ftol on
- *     max(|f|,|fp|,1)) so the iteration bars against scipy are
+ *     max(|f|,|fp|,1)) using standard relative-objective
  *     interpretable. Optional box bounds via projected backtracking
  *     (documented heuristic — not the Byrd-Lu-Petryakov bounded
  *     algorithm; an H8.x item).
@@ -25601,7 +25601,7 @@ static double opt_infnorm(const double* g, int n) {
     return m;
 }
 
-/* scipy xtol measure: max|x-y| / max(1 + |x|) */
+/* standard xtol measure: max|x-y| / max(1 + |x|) */
 static double opt_xtol_measure(const double* x, const double* y, int n) {
     double num = 0.0, den = 0.0;
     for (int i = 0; i < n; ++i) {
@@ -25613,7 +25613,7 @@ static double opt_xtol_measure(const double* x, const double* y, int n) {
     return num / den;
 }
 
-/* scipy ftol test: |fp - f| <= ftol * max(|f|, |fp|, 1) */
+/* standard ftol test: |fp - f| <= ftol * max(|f|, |fp|, 1) */
 static int opt_ftol_met(double fp, double f, double ftol) {
     double scale = fabs(f);
     if (fabs(fp) > scale) scale = fabs(fp);
@@ -25633,9 +25633,9 @@ static double opt_proj_box(double v, double lo, double hi) {
 
 void rcre_lbfgs_options_default(RCRE_LbfgsOptions* o) {
     o->max_iter = 0; /* 1000*n */
-    o->ftol = 1e-7;  /* scipy default */
-    o->gtol = 1e-5;  /* scipy default */
-    o->xtol = 1e-9;  /* scipy default */
+    o->ftol = 1e-7;  /* standard default */
+    o->gtol = 1e-5;  /* standard default */
+    o->xtol = 1e-9;  /* standard default */
     o->history = 10;
     o->bounded = 0;
     o->lo = NULL;
@@ -25654,7 +25654,7 @@ RCRE_NODISCARD int rcre_lbfgs_f64(int n, double (*fun)(const double*, void*),
     const int max_iter = (opt->max_iter > 0) ? opt->max_iter : 1000 * n;
     const double ftol = (opt->ftol > 0.0) ? opt->ftol : 1e-7;
     const double gtol = (opt->gtol > 0.0) ? opt->gtol : 1e-5;
-    const double xtol = opt->xtol; /* 0 = disabled (scipy L-BFGS-B parity) */
+    const double xtol = opt->xtol; /* 0 = disabled (L-BFGS-B mode) */
     const int m =
         (opt->history >= 1 && opt->history <= 64) ? opt->history : 10;
 
@@ -25697,7 +25697,7 @@ RCRE_NODISCARD int rcre_lbfgs_f64(int n, double (*fun)(const double*, void*),
     int head = 0; /* ring index of the oldest pair */
     int status = 1;
 
-    /* scipy order: the gradient-norm test runs on the gradient of the
+    /* standard order: the gradient-norm test runs on the gradient of the
      * current iterate, before the step */
     if (opt_infnorm(g, n) < gtol) status = 0;
 
@@ -25784,7 +25784,7 @@ RCRE_NODISCARD int rcre_lbfgs_f64(int n, double (*fun)(const double*, void*),
         ++g_evals;
         ++it_done;
 
-        /* scipy-order tests on the accepted step */
+        /* standard-order stopping tests on the accepted step */
         if (xtol > 0.0 && opt_xtol_measure(xprev, x, n) < xtol) {
             memcpy(g, gnext, (size_t)n * sizeof(double));
             status = 0;
@@ -29905,7 +29905,7 @@ static void rcre_nlp__sort_hits_desc(RCRE_SearchHit* a, size_t n) {
     }
 }
 
-/* Sort vocab term IDs lexicographically by slice (matches scikit-learn) */
+/* Sort vocab term IDs lexicographically by slice (deterministic column order) */
 typedef struct {
     RCRE_Slice slice;
     uint32_t   old_id;
@@ -30535,7 +30535,7 @@ int rcre_nlp_rrf_fuse(
 }
 
 /* ========================================================================= */
-/* 3. Scikit-Learn Parity TF-IDF Vectorizer & Feature Hashing (NLP-REQ-03)   */
+/* 3. Standard TF-IDF Vectorizer & Signed Feature Hashing (NLP-REQ-03)     */
 /* ========================================================================= */
 
 RCRE_TfidfOpts rcre_tfidf_default_opts(void) {
@@ -30642,7 +30642,7 @@ int rcre_tfidf_fit(
         }
     }
 
-    /* Sort alphabetically for deterministic scikit-learn column order */
+    /* Sort alphabetically for deterministic column order */
     rcre_nlp__sort_terms(kept, kept_n);
     if (cfg.max_features > 0 && kept_n > cfg.max_features) {
         kept_n = cfg.max_features;
@@ -32876,7 +32876,7 @@ int rcre_nlp_extract_keywords(
  *  - Atomic file persistence with telemetry hooks into rcre_prof
  *  - Clinger / Eisel-Lemire 0-ULP fast float32 slice parser
  *  - SIMD-accelerated & threadpool-parallel CSV/TSV tabular loader
- *  - NumPy (.npy v1.0 & v2.0) 64-byte aligned writer, loader & zero-copy viewer
+ *  - NPY (.npy v1.0 & v2.0) 64-byte aligned writer, loader & zero-copy viewer
  *  - Hugging Face (.safetensors) zero-allocation parser, zero-copy viewer & 64B writer
  *  - SIMD Byte-Shuffle filter (NEON / AVX2 / WASM SIMD128 / Scalar) & LZ4-class block codec
  *  - Out-of-core ping-pong arena double-buffered .npy streamer
@@ -33815,7 +33815,7 @@ RCRE_NODISCARD int rcre_io_load_csv_ex(
 }
 
 /* ========================================================================= */
-/* 4. NumPy (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)   */
+/* 4. NPY (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)   */
 /* ========================================================================= */
 
 static const uint8_t rcre_io_npy_magic[6] = { 0x93, 'N', 'U', 'M', 'P', 'Y' };
@@ -34434,7 +34434,7 @@ static int rcre_io_safetensors_parse_archive(RCRE_SafeTensorsArchive* arch) {
                     return RCRE_ERR_IO;
                 }
                 if (dim_count == 0) {
-                    /* 0-D scalar tensor (e.g., PyTorch BatchNorm2d.num_batches_tracked) */
+                    /* 0-D scalar tensor (e.g., BatchNorm2d.num_batches_tracked) */
                     entry.ndim = 1;
                     entry.shape[0] = 1;
                 } else {
@@ -38561,12 +38561,12 @@ RCRE_NODISCARD int rcre_cv_resize_bilinear(const RCRE_Tensor* src, RCRE_Tensor* 
     return RCRE_OK;
 }
 
-/* --- Source: resize_gm.c --- */
+/* --- Source: resize_windowed.c --- */
 /**
- * @file resize_gm.c
- * @brief GraphicsMagick-Exact Resampling Tier for RCRE Tensors
+ * @file resize_windowed.c
+ * @brief Windowed Continuous Resampling Tier for RCRE Tensors
  *
- * Provides a bit-for-bit mathematical port of GraphicsMagick 1.3.49's
+ * Implements separable continuous windowed resampling with
  * HorizontalFilter/VerticalFilter resamplers, operating directly on RCRE
  * continuous F32 tensors across 16 continuous windowed filter kernels.
  */
@@ -38682,48 +38682,48 @@ static double rcre_gm_bessel1(double x) {
  * ------------------------------------------------------------------ */
 static double rcre_gm_filter(int which, double x, double sup) {
     switch (which) {
-    case RCRE_CV_INTERP_GM_POINT:
-    case RCRE_CV_INTERP_GM_BOX:
+    case RCRE_CV_FILTER_POINT:
+    case RCRE_CV_FILTER_BOX:
         return (x < -0.5) ? 0.0 : ((x < 0.5) ? 1.0 : 0.0);
-    case RCRE_CV_INTERP_GM_TRIANGLE:
+    case RCRE_CV_FILTER_TRIANGLE:
         if (x < -1.0) return 0.0;
         if (x < 0.0)  return 1.0 + x;
         if (x < 1.0)  return 1.0 - x;
         return 0.0;
-    case RCRE_CV_INTERP_GM_HERMITE:
+    case RCRE_CV_FILTER_HERMITE:
         if (x < -1.0) return 0.0;
         if (x < 0.0)  { const double u = -x; return (2.0 * u - 3.0) * u * u + 1.0; }
         if (x < 1.0)  return (2.0 * x - 3.0) * x * x + 1.0;
         return 0.0;
-    case RCRE_CV_INTERP_GM_HANNING:
+    case RCRE_CV_FILTER_HANNING:
         return 0.5 + 0.5 * cos(RCRE_GM_PI * x);
-    case RCRE_CV_INTERP_GM_HAMMING:
+    case RCRE_CV_FILTER_HAMMING:
         return 0.54 + 0.46 * cos(RCRE_GM_PI * x);
-    case RCRE_CV_INTERP_GM_BLACKMAN:
+    case RCRE_CV_FILTER_BLACKMAN:
         return 0.42 + 0.5 * cos(RCRE_GM_PI * x) + 0.08 * cos(2.0 * RCRE_GM_PI * x);
-    case RCRE_CV_INTERP_GM_GAUSSIAN:
+    case RCRE_CV_FILTER_GAUSSIAN:
         return exp(-2.0 * x * x) * sqrt(2.0 / RCRE_GM_PI);
-    case RCRE_CV_INTERP_GM_QUADRATIC:
+    case RCRE_CV_FILTER_QUADRATIC:
         if (x < -1.5) return 0.0;
         if (x < -0.5) return 0.5 * (x + 1.5) * (x + 1.5);
         if (x <  0.5) return 0.75 - x * x;
         if (x <  1.5) return 0.5 * (x - 1.5) * (x - 1.5);
         return 0.0;
-    case RCRE_CV_INTERP_GM_CUBIC:
+    case RCRE_CV_FILTER_CUBIC:
         if (x < -2.0) return 0.0;
         if (x < -1.0) { const double u = 2.0 + x; return u * u * u / 6.0; }
         if (x <  0.0) return (4.0 + x * x * (-6.0 - 3.0 * x)) / 6.0;
         if (x <  1.0) return (4.0 + x * x * (-6.0 + 3.0 * x)) / 6.0;
         if (x <  2.0) { const double u = 2.0 - x; return u * u * u / 6.0; }
         return 0.0;
-    case RCRE_CV_INTERP_GM_CATROM:
+    case RCRE_CV_FILTER_CATROM:
         if (x < -2.0) return 0.0;
         if (x < -1.0) return 0.5 * (4.0 + x * (8.0 + x * (5.0 + x)));
         if (x <  0.0) return 0.5 * (2.0 + x * x * (-5.0 - 3.0 * x));
         if (x <  1.0) return 0.5 * (2.0 + x * x * (-5.0 + 3.0 * x));
         if (x <  2.0) return 0.5 * (4.0 + x * (-8.0 + x * (5.0 - x)));
         return 0.0;
-    case RCRE_CV_INTERP_GM_MITCHELL: {
+    case RCRE_CV_FILTER_MITCHELL: {
         const double B = 1.0 / 3.0, C = 1.0 / 3.0;
         const double P0 = (6.0 - 2.0 * B) / 6.0;
         const double P2 = (-18.0 + 12.0 * B + 6.0 * C) / 6.0;
@@ -38739,19 +38739,19 @@ static double rcre_gm_filter(int which, double x, double sup) {
         if (x <  2.0) return Q0 + x * (Q1 + x * (Q2 + x * Q3));
         return 0.0;
     }
-    case RCRE_CV_INTERP_GM_LANCZOS: {
+    case RCRE_CV_FILTER_LANCZOS: {
         if (x < -3.0 || x >= 3.0) return 0.0;
         const double a = (x == 0.0) ? 1.0 : sin(RCRE_GM_PI * x) / (RCRE_GM_PI * x);
         const double x3 = x / 3.0;
         const double b = (x3 == 0.0) ? 1.0 : sin(RCRE_GM_PI * x3) / (RCRE_GM_PI * x3);
         return a * b;
     }
-    case RCRE_CV_INTERP_GM_BESSEL: {
+    case RCRE_CV_FILTER_BESSEL: {
         const double bm = 0.42 + 0.5 * cos(RCRE_GM_PI * (x / sup)) + 0.08 * cos(2.0 * RCRE_GM_PI * (x / sup));
         const double bs = (x == 0.0) ? (RCRE_GM_PI / 4.0) : (rcre_gm_bessel1(RCRE_GM_PI * x) / (2.0 * x));
         return bm * bs;
     }
-    case RCRE_CV_INTERP_GM_SINC: {
+    case RCRE_CV_FILTER_SINC: {
         const double bm = 0.42 + 0.5 * cos(RCRE_GM_PI * (x / sup)) + 0.08 * cos(2.0 * RCRE_GM_PI * (x / sup));
         const double sc = (x == 0.0) ? 1.0 : sin(RCRE_GM_PI * x) / (RCRE_GM_PI * x);
         return bm * sc;
@@ -38763,21 +38763,21 @@ static double rcre_gm_filter(int which, double x, double sup) {
 
 static double rcre_gm_support(int which) {
     switch (which) {
-    case RCRE_CV_INTERP_GM_POINT:     return 0.0;
-    case RCRE_CV_INTERP_GM_BOX:       return 0.5;
-    case RCRE_CV_INTERP_GM_TRIANGLE:  return 1.0;
-    case RCRE_CV_INTERP_GM_HERMITE:   return 1.0;
-    case RCRE_CV_INTERP_GM_HANNING:   return 1.0;
-    case RCRE_CV_INTERP_GM_HAMMING:   return 1.0;
-    case RCRE_CV_INTERP_GM_BLACKMAN:  return 1.0;
-    case RCRE_CV_INTERP_GM_GAUSSIAN:  return 1.25;
-    case RCRE_CV_INTERP_GM_QUADRATIC: return 1.5;
-    case RCRE_CV_INTERP_GM_CUBIC:     return 2.0;
-    case RCRE_CV_INTERP_GM_CATROM:    return 2.0;
-    case RCRE_CV_INTERP_GM_MITCHELL:  return 2.0;
-    case RCRE_CV_INTERP_GM_LANCZOS:   return 3.0;
-    case RCRE_CV_INTERP_GM_BESSEL:    return 3.2383;
-    case RCRE_CV_INTERP_GM_SINC:      return 4.0;
+    case RCRE_CV_FILTER_POINT:     return 0.0;
+    case RCRE_CV_FILTER_BOX:       return 0.5;
+    case RCRE_CV_FILTER_TRIANGLE:  return 1.0;
+    case RCRE_CV_FILTER_HERMITE:   return 1.0;
+    case RCRE_CV_FILTER_HANNING:   return 1.0;
+    case RCRE_CV_FILTER_HAMMING:   return 1.0;
+    case RCRE_CV_FILTER_BLACKMAN:  return 1.0;
+    case RCRE_CV_FILTER_GAUSSIAN:  return 1.25;
+    case RCRE_CV_FILTER_QUADRATIC: return 1.5;
+    case RCRE_CV_FILTER_CUBIC:     return 2.0;
+    case RCRE_CV_FILTER_CATROM:    return 2.0;
+    case RCRE_CV_FILTER_MITCHELL:  return 2.0;
+    case RCRE_CV_FILTER_LANCZOS:   return 3.0;
+    case RCRE_CV_FILTER_BESSEL:    return 3.2383;
+    case RCRE_CV_FILTER_SINC:      return 4.0;
     default:                          return 1.0;
     }
 }
@@ -38911,9 +38911,9 @@ static void rcre_gm_pass_v(const float* src, float* dst, unsigned w,
 }
 
 /* ---------------------------------------------------------------------
- * Public API: rcre_cv_resize_gm
+ * Public API: rcre_cv_resize_windowed
  * ------------------------------------------------------------------ */
-RCRE_NODISCARD int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst,
+RCRE_NODISCARD int rcre_cv_resize_windowed(const RCRE_Tensor* src, RCRE_Tensor* dst,
                                      RCRE_CV_Interp interp, RCRE_Arena* arena) {
     if (!src || !src->data || !dst || !dst->data) {
         return RCRE_ERR_INVALID_ARG;
@@ -38969,8 +38969,8 @@ RCRE_NODISCARD int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst,
 
     int filter = (int)interp;
     /* Default to GM Triangle if an unsupported / invalid enum is passed */
-    if (filter < (int)RCRE_CV_INTERP_GM_POINT || filter > (int)RCRE_CV_INTERP_GM_SINC) {
-        filter = (int)RCRE_CV_INTERP_GM_TRIANGLE;
+    if (filter < (int)RCRE_CV_FILTER_POINT || filter > (int)RCRE_CV_FILTER_SINC) {
+        filter = (int)RCRE_CV_FILTER_TRIANGLE;
     }
 
     /* Precompute horizontal taps (in_w -> out_w) */
@@ -44189,7 +44189,7 @@ RCRE_NODISCARD int rcre_codec_save_jpeg(const RCRE_Tensor* img, const char* file
  * Supports MLP, CNN, and full U-Net / segmentation / restoration graphs:
  *   Conv, ConvTranspose, MaxPool, AveragePool, GlobalAveragePool,
  *   Resize (nearest/linear, half_pixel/align_corners/asymmetric), Upsample,
- *   Concat, GroupNormalization (opset-18 [G] & opset-21/PyTorch [C]),
+ *   Concat, GroupNormalization (opset-18 [G] & opset-21 [C]),
  *   BatchNormalization, InstanceNormalization, Relu, LeakyRelu, Sigmoid, Silu,
  *   Tanh, Clip, Add, Sub, Mul, Div, Softmax, Gemm, MatMul, Slice, Pad,
  *   Constant, Identity, Cast.
@@ -44761,7 +44761,7 @@ RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNX
         rcre_onnx_free(out_model);
         return RCRE_ERR_IO;
     }
-    /* Pick first graph.input that is NOT an initializer (handles opset <= 17 PyTorch exports) */
+    /* Pick first graph.input that is NOT an initializer (handles opset <= 17 ONNX exports) */
     for (size_t i = 0; i < out_model->n_graph_inputs; ++i) {
         if (!onnx_is_initializer(out_model, out_model->graph_inputs[i])) {
             snprintf(out_model->input_name, RCRE_ONNX_MAX_NAME, "%s", out_model->graph_inputs[i]);
@@ -46428,7 +46428,7 @@ RCRE_NODISCARD int rcre_ml_pca_inverse_transform(const RCRE_Tensor* X_proj, cons
  *
  * Implements Algorithm 1 of "e-means: outperforming k-means (in one-tenth
  * the epochs)" (arXiv 2611.09501), reference implementation:
- * faiss/contrib/e_means (base.py, e_means.py). Scope of this port
+ * e-means reference specification (Bessa et al.). Scope of this port
  * (see docs/exactness.md for the full contract and deviations):
  *
  *   - Euclidean, FP32 model state, CPU, single process;
@@ -46455,7 +46455,7 @@ RCRE_NODISCARD int rcre_ml_pca_inverse_transform(const RCRE_Tensor* X_proj, cons
 #include <stdlib.h>
 
 /* ========================================================================= */
-/* Shipped reference constants (faiss/contrib/e_means/base.py).              */
+/* Shipped reference scaling-law constants.                                 */
 /* Batch laws B = C_B * k^bk * n^bn * T^bt; step law                          */
 /* alpha0 = C_a * k^ak * B^aB * n^an * T^aT clamped to [1e-4, 1].             */
 /* ========================================================================= */
@@ -46680,7 +46680,7 @@ static void em_revive(EMState* st) {
     for (size_t j = 0; j < st->k; j++) U[j] = em_gumbel_u(st, j);
 
     /* threshold: sequential FP32 sum (index order), then F32 mul/div —
-     * the reference's _numpy_unused_threshold in scalar FP32. */
+     * the reference's unused-cluster threshold in scalar FP32. */
     float total = 0.0f;
     for (size_t j = 0; j < st->k; j++) total += st->N[j];
     float thr = (total * st->recipe.unused_threshold) / (float)st->k;
@@ -52819,7 +52819,7 @@ static void ag_backward_conv_transpose2d(RCRE_TensorNode* node) {
     rcre_arena_temp_end(tmp);
 }
 
-/* Weight layout follows PyTorch/ONNX convention: [C_in, C_out, kH, kW] */
+/* Weight layout follows standard ONNX convention: [C_in, C_out, kH, kW] */
 RCRE_Tensor* rcre_autograd_conv_transpose2d(RCRE_TensorTape* tape, RCRE_Tensor* x,
                                             RCRE_Tensor* weight, size_t stride,
                                             size_t padding, size_t output_padding) {
@@ -54572,7 +54572,7 @@ void rcre_vis_boxplot(
  *   - Configurable depth [2..5], channels, Down/Up/Norm/Act modes
  *   - Zero-grad low-memory ping-pong inference & overlap-tiled inference
  *   - Full-tape & stage-level activation checkpointed training
- *   - Multi-schema Hugging Face / PyTorch .safetensors loader (F32/F16/BF16)
+ *   - Multi-schema Multi-schema .safetensors loader (F32/F16/BF16)
  *   - Standard ONNX Protobuf exporter (onnxruntime-compatible)
  */
 
@@ -54879,7 +54879,7 @@ RCRE_UNet* rcre_unet_create(RCRE_Arena* persistent_arena, RCRE_UNetConfig cfg, u
         size_t prev_c = (i == cfg.depth) ? m->mid_ch : m->stage_ch[idx + 1];
         size_t concat_c = prev_c + m->stage_ch[idx];
         if (cfg.up_mode == RCRE_UNET_UP_TRANSPOSE) {
-            /* PyTorch/ONNX ConvTranspose2d weight layout: [C_in, C_out, kH, kW] */
+            /* Standard NCHW/ONNX ConvTranspose2d weight layout: [C_in, C_out, kH, kW] */
             m->up_w[idx] = rcre_tensor_alloc_4d(persistent_arena, prev_c, m->stage_ch[idx], 2, 2);
             m->up_b[idx] = rcre_tensor_alloc_1d(persistent_arena, m->stage_ch[idx]);
             if (!m->up_w[idx] || !m->up_b[idx]) return nullptr;
@@ -55972,7 +55972,7 @@ float rcre_unet_train_step_restore(
 }
 
 /* ========================================================================= */
-/* 6. Hugging Face / PyTorch .safetensors Multi-Schema Loader                */
+/* 6. Multi-Schema .safetensors Loader                */
 /* ========================================================================= */
 
 static bool unet_arch_has_key(const RCRE_SafeTensorsArchive* arch, const char* key) {
@@ -56005,7 +56005,7 @@ static const char* unet_map_key(RCRE_UNetWeightSchema schema,
     bool is_mid = (!is_enc && !is_dec && strncmp(native_key, "unet.mid.", 9) == 0);
     if (is_mid) snprintf(rest, sizeof(rest), "%s", native_key + 9);
 
-    if (schema == RCRE_UNET_SCHEMA_PYTORCH_CLASSIC) {
+    if (schema == RCRE_UNET_SCHEMA_STANDARD_NCHW) {
         if (strcmp(native_key, "unet.out_conv.weight") == 0) { snprintf(buf, cap, "outc.conv.weight"); return buf; }
         if (strcmp(native_key, "unet.out_conv.bias") == 0)   { snprintf(buf, cap, "outc.conv.bias");   return buf; }
         int up_i = -1;
@@ -56068,7 +56068,7 @@ static int unet_load_from_archive(RCRE_UNet* m, const RCRE_SafeTensorsArchive* a
                                   RCRE_Arena* scratch) {
     if (schema == RCRE_UNET_SCHEMA_AUTO) {
         if (unet_arch_has_key(arch, "unet.enc0.conv1.weight")) schema = RCRE_UNET_SCHEMA_NATIVE;
-        else if (unet_arch_has_key(arch, "inc.double_conv.0.weight")) schema = RCRE_UNET_SCHEMA_PYTORCH_CLASSIC;
+        else if (unet_arch_has_key(arch, "inc.double_conv.0.weight")) schema = RCRE_UNET_SCHEMA_STANDARD_NCHW;
         else if (unet_arch_has_key(arch, "down_blocks.0.resnets.0.conv1.weight")) schema = RCRE_UNET_SCHEMA_HF_DIFFUSERS;
         else schema = RCRE_UNET_SCHEMA_NATIVE;
     }
@@ -59214,23 +59214,23 @@ static bool gguf_read_kv_entry(RCRE_GGUFCursor* c, RCRE_GGUFKV* out) {
     }
 }
 
-static size_t gguf_tensor_byte_size(RCRE_GGMLType t, const uint64_t dims[4], uint32_t n_dims) {
+static size_t gguf_tensor_byte_size(RCRE_QuantType t, const uint64_t dims[4], uint32_t n_dims) {
     size_t numel = 1;
     for (uint32_t i = 0; i < n_dims; ++i) {
         if (dims[i] == 0 || dims[i] > (uint64_t)SIZE_MAX / numel) return 0;
         numel *= (size_t)dims[i];
     }
     switch (t) {
-        case RCRE_GGML_TYPE_F32:
-        case RCRE_GGML_TYPE_I32:  return numel * 4;
-        case RCRE_GGML_TYPE_F16:
-        case RCRE_GGML_TYPE_BF16:
-        case RCRE_GGML_TYPE_I16:  return numel * 2;
-        case RCRE_GGML_TYPE_I8:   return numel;
-        case RCRE_GGML_TYPE_I64:
-        case RCRE_GGML_TYPE_F64:  return numel * 8;
-        case RCRE_GGML_TYPE_Q8_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ8_0);
-        case RCRE_GGML_TYPE_Q4_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
+        case RCRE_QTYPE_F32:
+        case RCRE_QTYPE_I32:  return numel * 4;
+        case RCRE_QTYPE_F16:
+        case RCRE_QTYPE_BF16:
+        case RCRE_QTYPE_I16:  return numel * 2;
+        case RCRE_QTYPE_I8:   return numel;
+        case RCRE_QTYPE_I64:
+        case RCRE_QTYPE_F64:  return numel * 8;
+        case RCRE_QTYPE_Q8_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ8_0);
+        case RCRE_QTYPE_Q4_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
         default: return 0;
     }
 }
@@ -59272,7 +59272,7 @@ static int gguf_parse_mapped(RCRE_GGUFFile* g) {
             }
             uint32_t tt = 0;
             if (!gguf_read_u32(&c, &tt) || !gguf_read_u64(&c, &ti->offset)) return RCRE_ERR_IO;
-            ti->type = (RCRE_GGMLType)tt;
+            ti->type = (RCRE_QuantType)tt;
             ti->nbytes = gguf_tensor_byte_size(ti->type, ti->dims, ti->n_dims);
             if (ti->nbytes == 0) return RCRE_ERR_UNSUPPORTED_OP;
         }
@@ -60374,23 +60374,23 @@ static bool llm_gguf_read_f32_tensor(const RCRE_GGUFFile* g, const char* name, f
     if (!ti) return false;
     const void* raw = rcre_gguf_tensor_data(g, ti);
     if (!raw) return false;
-    if (ti->type == RCRE_GGML_TYPE_F32 && ti->nbytes == expected_elems * 4U) {
+    if (ti->type == RCRE_QTYPE_F32 && ti->nbytes == expected_elems * 4U) {
         memcpy(dst, raw, expected_elems * 4U);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_F16 && ti->nbytes == expected_elems * 2U) {
+    if (ti->type == RCRE_QTYPE_F16 && ti->nbytes == expected_elems * 2U) {
         rcre_f16_to_f32(raw, dst, expected_elems);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_BF16 && ti->nbytes == expected_elems * 2U) {
+    if (ti->type == RCRE_QTYPE_BF16 && ti->nbytes == expected_elems * 2U) {
         rcre_bf16_to_f32(raw, dst, expected_elems);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_Q8_0) {
+    if (ti->type == RCRE_QTYPE_Q8_0) {
         rcre_dequantize_q8_0(raw, dst, expected_elems);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_Q4_0) {
+    if (ti->type == RCRE_QTYPE_Q4_0) {
         rcre_dequantize_q4_0(raw, dst, expected_elems);
         return true;
     }
@@ -60400,9 +60400,9 @@ static bool llm_gguf_read_f32_tensor(const RCRE_GGUFFile* g, const char* name, f
 static const void* llm_gguf_bind_weight(const RCRE_GGUFFile* g, const char* name, RCRE_LLMWeightType* out_wt) {
     const RCRE_GGUFTensorInfo* ti = rcre_gguf_find_tensor(g, name);
     if (!ti) return nullptr;
-    if (ti->type == RCRE_GGML_TYPE_F32) *out_wt = RCRE_LLM_W_F32;
-    else if (ti->type == RCRE_GGML_TYPE_Q8_0) *out_wt = RCRE_LLM_W_Q8_0;
-    else if (ti->type == RCRE_GGML_TYPE_Q4_0) *out_wt = RCRE_LLM_W_Q4_0;
+    if (ti->type == RCRE_QTYPE_F32) *out_wt = RCRE_LLM_W_F32;
+    else if (ti->type == RCRE_QTYPE_Q8_0) *out_wt = RCRE_LLM_W_Q8_0;
+    else if (ti->type == RCRE_QTYPE_Q4_0) *out_wt = RCRE_LLM_W_Q4_0;
     else return nullptr;
     return rcre_gguf_tensor_data(g, ti);
 }

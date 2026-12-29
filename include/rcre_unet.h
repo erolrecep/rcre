@@ -8,7 +8,7 @@
  *   - Full-tape & stage-checkpointed training (for >= 512x512 workloads)
  *   - Zero-grad low-memory ping-pong & overlap-tiled inference
  *   - Multi-threaded BLIS SIMD & optional H6 GPU (Metal/CUDA) offload
- *   - Multi-schema Hugging Face / PyTorch .safetensors I/O (F32/F16/BF16)
+ *   - Multi-schema NCHW .safetensors I/O (F32/F16/BF16)
  *   - Standard ONNX Protobuf export (onnxruntime-compatible)
  *
  * Strict ISO C23 compliant, zero external dependencies, zero hot-loop mallocs.
@@ -84,7 +84,7 @@ typedef enum : uint8_t {
 typedef enum : uint8_t {
     RCRE_UNET_SCHEMA_AUTO            = 0,
     RCRE_UNET_SCHEMA_NATIVE          = 1, /* unet.enc0.conv1.weight ...              */
-    RCRE_UNET_SCHEMA_PYTORCH_CLASSIC = 2, /* inc.double_conv.0.weight, down1.*, up1.* */
+    RCRE_UNET_SCHEMA_STANDARD_NCHW = 2, /* inc.double_conv.0.weight, down1.*, up1.* */
     RCRE_UNET_SCHEMA_HF_DIFFUSERS    = 3, /* conv_in, down_blocks.*, mid_block.*, up_blocks.* */
     RCRE_UNET_SCHEMA_CUSTOM          = 4  /* Caller-supplied key mapping callback    */
 } RCRE_UNetWeightSchema;
@@ -254,7 +254,7 @@ RCRE_NODISCARD float rcre_unet_train_step_restore(
     const RCRE_UNetExecOpts* exec_opts);
 
 /* ========================================================================= */
-/* 6. Hugging Face / PyTorch .safetensors & ONNX Interoperability            */
+/* 6. Multi-Schema .safetensors & ONNX Interoperability                      */
 /* ========================================================================= */
 
 RCRE_NODISCARD int rcre_unet_save_safetensors(

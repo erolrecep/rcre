@@ -5,7 +5,7 @@
  * Supports MLP, CNN, and full U-Net / segmentation / restoration graphs:
  *   Conv, ConvTranspose, MaxPool, AveragePool, GlobalAveragePool,
  *   Resize (nearest/linear, half_pixel/align_corners/asymmetric), Upsample,
- *   Concat, GroupNormalization (opset-18 [G] & opset-21/PyTorch [C]),
+ *   Concat, GroupNormalization (opset-18 [G] & opset-21 [C]),
  *   BatchNormalization, InstanceNormalization, Relu, LeakyRelu, Sigmoid, Silu,
  *   Tanh, Clip, Add, Sub, Mul, Div, Softmax, Gemm, MatMul, Slice, Pad,
  *   Constant, Identity, Cast.
@@ -578,7 +578,7 @@ RCRE_NODISCARD int rcre_onnx_load_buffer(const void* buf, size_t size, RCRE_ONNX
         rcre_onnx_free(out_model);
         return RCRE_ERR_IO;
     }
-    /* Pick first graph.input that is NOT an initializer (handles opset <= 17 PyTorch exports) */
+    /* Pick first graph.input that is NOT an initializer (handles opset <= 17 ONNX exports) */
     for (size_t i = 0; i < out_model->n_graph_inputs; ++i) {
         if (!onnx_is_initializer(out_model, out_model->graph_inputs[i])) {
             snprintf(out_model->input_name, RCRE_ONNX_MAX_NAME, "%s", out_model->graph_inputs[i]);

@@ -302,10 +302,10 @@ int rcre_flux_lora_save_rlora(const RCRE_FluxLoRA* lora, const char* path, bool 
         const void* dataB = lay->B;
         size_t bytesA = nA * sizeof(float);
         size_t bytesB = nB * sizeof(float);
-        RCRE_GGMLType dtype = RCRE_GGML_TYPE_F32;
+        RCRE_QuantType dtype = RCRE_QTYPE_F32;
 
         if (save_f16) {
-            dtype = RCRE_GGML_TYPE_F16;
+            dtype = RCRE_QTYPE_F16;
             bytesA = nA * sizeof(uint16_t);
             bytesB = nB * sizeof(uint16_t);
             tmp_bufs[idxA] = malloc(bytesA);
@@ -409,14 +409,14 @@ int rcre_flux_lora_load_rlora(const char* path, RCRE_FluxLoRA* out_lora) {
         const void* rawB = rcre_gguf_tensor_data(&g, tiB);
         size_t nA = rank * in_dim;
         size_t nB = out_dim * rank;
-        if (tiA->type == RCRE_GGML_TYPE_F32)       memcpy(lay->A, rawA, nA * sizeof(float));
-        else if (tiA->type == RCRE_GGML_TYPE_F16)  rcre_f16_to_f32(rawA, lay->A, nA);
-        else if (tiA->type == RCRE_GGML_TYPE_BF16) rcre_bf16_to_f32(rawA, lay->A, nA);
+        if (tiA->type == RCRE_QTYPE_F32)       memcpy(lay->A, rawA, nA * sizeof(float));
+        else if (tiA->type == RCRE_QTYPE_F16)  rcre_f16_to_f32(rawA, lay->A, nA);
+        else if (tiA->type == RCRE_QTYPE_BF16) rcre_bf16_to_f32(rawA, lay->A, nA);
         else { rc = RCRE_ERR_UNSUPPORTED_OP; break; }
 
-        if (tiB->type == RCRE_GGML_TYPE_F32)       memcpy(lay->B, rawB, nB * sizeof(float));
-        else if (tiB->type == RCRE_GGML_TYPE_F16)  rcre_f16_to_f32(rawB, lay->B, nB);
-        else if (tiB->type == RCRE_GGML_TYPE_BF16) rcre_bf16_to_f32(rawB, lay->B, nB);
+        if (tiB->type == RCRE_QTYPE_F32)       memcpy(lay->B, rawB, nB * sizeof(float));
+        else if (tiB->type == RCRE_QTYPE_F16)  rcre_f16_to_f32(rawB, lay->B, nB);
+        else if (tiB->type == RCRE_QTYPE_BF16) rcre_bf16_to_f32(rawB, lay->B, nB);
         else { rc = RCRE_ERR_UNSUPPORTED_OP; break; }
     }
 

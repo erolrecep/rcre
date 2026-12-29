@@ -256,7 +256,7 @@ int flux_attention_backward(
 }
 
 int flux_linear_lora_backward(
-    const void* W_raw, uint32_t ggml_wtype,
+    const void* W_raw, uint32_t qtype,
     const RCRE_FluxLoRALayer* lay,
     float* grad_A, float* grad_B,
     const float* X, const float* dY,
@@ -266,7 +266,7 @@ int flux_linear_lora_backward(
     if (!W_raw || !X || !dY || !dX) return RCRE_ERR_INVALID_ARG;
 
     /* 1. Frozen base weight backward: dX[M, K] = dY[M, N] @ W_base[N, K] */
-    int rc = rcre_gpu_linear_quant_backward_x(M, N, K, dY, W_raw, ggml_wtype, dX);
+    int rc = rcre_gpu_linear_quant_backward_x(M, N, K, dY, W_raw, qtype, dX);
     if (rc != RCRE_OK) return rc;
 
     /* 2. Trainable LoRA branch backward */

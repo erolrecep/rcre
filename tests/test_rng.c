@@ -3,15 +3,15 @@
  * @brief H1 conformance: reproducible random & quasi-random streams.
  *
  * Gate philosophy (docs/hpc.md):
- *  - PCG64: BIT-EXACT against the checked-in numpy-oracle streams
+ *  - PCG64: BIT-EXACT against the checked-in npy_ref-oracle streams
  *    (4 seeds x 512 raw draws) — the counter-based reproducibility
  *    contract is exact, not statistical.
  *  - PCG64 skip: homomorphism skip(skip(s,a),b) == skip(s,a+b) plus
  *    skip(1) == one draw (exact LCG fast-forward).
  *  - PCG64 substreams: (base, id) deterministic, distinct ids distinct,
  *    chi-square uniformity of pooled substream output.
- *  - f64/f32 mappings: bounded, finite, exact numpy mapping.
- *  - Sobol': BIT-EXACT against the scipy-oracle stream chunks
+ *  - f64/f32 mappings: bounded, finite, exact npy_ref mapping.
+ *  - Sobol': BIT-EXACT against the reference spec-oracle stream chunks
  *    (0..4095 and 1000000..1000255, all 20 dims); stateful iteration
  *    matches random access.
  *  - Halton: bit-exact against the fixture; radical-inverse spot
@@ -33,7 +33,7 @@
 
 /* ------------------------------- PCG64 ---------------------------------- */
 
-static void test_pcg64_conformance_numpy(void) {
+static void test_pcg64_conformance_npy_ref(void) {
     for (int s = 0; s < RCRE_FIX_PCG_NSEEDS; ++s) {
         RCRE_RNG r;
         const uint64_t* const parts =
@@ -139,7 +139,7 @@ static void test_pcg64_mappings(void) {
         float u = rcre_rng_pcg_next_f32(&r);
         ASSERT_TRUE(u >= 0.0f && u < 1.0f);
     }
-    /* exact numpy mapping: f64 = (u >> 11) * 2^-53 of the first draw */
+    /* exact npy_ref mapping: f64 = (u >> 11) * 2^-53 of the first draw */
     RCRE_RNG raw, chk;
     rcre_rng_pcg_init(&raw, 12345);
     const uint64_t u0 = rcre_rng_pcg_next_u64(&raw);
@@ -149,7 +149,7 @@ static void test_pcg64_mappings(void) {
 
 /* ------------------------------- Sobol' --------------------------------- */
 
-static void test_sobol_conformance_scipy(void) {
+static void test_sobol_conformance_ref(void) {
     double out[RCRE_QRNG_SOBOL_DIM];
     /* chunk 0..4095, all dims, bit-exact */
     for (int k = 1; k <= RCRE_QRNG_SOBOL_DIM; ++k) {
@@ -335,11 +335,11 @@ static void test_philox_distribution_sanity(void) {
 
 int main(void) {
     test_suite_begin("RCRE Reproducible Streams (H1, 2.2.0)");
-    TEST_RUN(test_pcg64_conformance_numpy);
+    TEST_RUN(test_pcg64_conformance_npy_ref);
     TEST_RUN(test_pcg64_skip);
     TEST_RUN(test_pcg64_substreams);
     TEST_RUN(test_pcg64_mappings);
-    TEST_RUN(test_sobol_conformance_scipy);
+    TEST_RUN(test_sobol_conformance_ref);
     TEST_RUN(test_sobol_stateful_and_properties);
     TEST_RUN(test_halton_conformance);
     TEST_RUN(test_philox_conformance_oracle);

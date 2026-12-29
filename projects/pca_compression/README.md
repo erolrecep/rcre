@@ -2,7 +2,7 @@
 
 > **A Pure C23, Zero-Dependency Dimensionality Reduction & Image Codec**  
 > Built natively on top of RCRE Core Tensor Math (`src/core/*`) and Machine Learning Kernels (`src/ml/cluster.c`).  
-> Zero Python, Zero libjpeg, Zero OpenCV, Zero external dependencies.
+> Zero Python, Zero libjpeg, Zero standard CV, Zero external dependencies.
 
 ---
 
@@ -10,7 +10,7 @@
 
 **RCRE PCA Compression** is a standalone, ultra-fast image compression engine that leverages **Principal Component Analysis (PCA)** and **8-Bit Scalar Uniform Quantization** on spatial 2D patches.
 
-By projecting localized image patches onto their primary eigen-vectors and quantizing projection coefficients:
+By projecting localized image patches onto their primary linear algebra-vectors and quantizing projection coefficients:
 - **High Compression Ratios**: Achieves **$8.8\times$ to $25\times$ compression** ($88\%$ to $96\%$ reduction in payload).
 - **High Reconstruction Fidelity**: Yields **$33.5\text{ dB}$ to $58.0\text{ dB}$ PSNR** (Peak Signal-to-Noise Ratio).
 - **Sub-Millisecond Decoding**: Decompression executes in **$< 0.35\text{ ms}$** via SIMD-accelerated linear combination (`rcre_ml_pca_inverse_transform`).
@@ -31,10 +31,10 @@ $$X \in \mathbb{R}^{N \times D}$$
 $$\mu = \frac{1}{N} \sum_{i=1}^N X_i \in \mathbb{R}^D, \quad X_c = X - \mu$$
 $$\Sigma = \frac{1}{N - 1} X_c^T X_c \in \mathbb{R}^{D \times D}$$
 
-### 3. Principal Eigenvector Extraction (Power Iteration & Deflation)
+### 3. Principal linear algebravector Extraction (Power Iteration & Deflation)
 We extract the top $K$ principal components ($K \ll D$, e.g., $K=8$ or $K=12$):
 $$W \in \mathbb{R}^{K \times D}$$
-Each eigenvector satisfies $\Sigma w_k = \lambda_k w_k$ with $\|w_k\|_2 = 1$.
+Each linear algebravector satisfies $\Sigma w_k = \lambda_k w_k$ with $\|w_k\|_2 = 1$.
 
 ### 4. Projection & 8-Bit Scalar Uniform Quantization
 $$Z = X_c W^T \in \mathbb{R}^{N \times K}$$
@@ -106,6 +106,6 @@ You can test this exact PCA image compression codec live directly in your browse
 2. **📸 Snapshot Capture with Filesystem Storage**: Take high-resolution photos and save them directly to disk using the **File System Access API** (PNG, JPEG, BMP).
 3. **Interactive Split-Comparison Slider**: Drag the divider across the viewport to compare original vs. reconstructed images with pixel-level precision.
 4. **Error Heatmap Visualization**: Inspect magnified ($\times 5$) reconstruction residuals mapped to an inferno pseudo-colormap.
-5. **Learned Eigen-Bases Gallery**: Visualize the learned orthogonal spatial basis patches ($W_k$) and their individual variance contributions.
+5. **Learned linear algebra-Bases Gallery**: Visualize the learned orthogonal spatial basis patches ($W_k$) and their individual variance contributions.
 6. **Bitstream Filesystem Export**: Save reconstructed photos or export standalone `.rpca` binary files that can be loaded and decompressed directly with the CLI tool (`./bin/rcre-pca --decompress`).
 

@@ -164,11 +164,11 @@ RCRE_NODISCARD int rcre_io_parse_csv_slice(
 );
 
 /* ========================================================================= */
-/* 3. NumPy (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)   */
+/* 3. NPY (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)     */
 /* ========================================================================= */
 
 /**
- * @brief Serializes an RCRE_Tensor to a NumPy .npy file with strict 64-byte
+ * @brief Serializes an RCRE_Tensor to an NPY (.npy) file with strict 64-byte
  *        header padding so the payload is always 64-byte aligned on disk.
  * @param tensor Contiguous 1D-4D tensor (U8, I32, or F32) to serialize.
  * @param filepath Destination .npy file path.
@@ -180,7 +180,7 @@ RCRE_NODISCARD int rcre_io_save_npy(
 );
 
 /**
- * @brief Loads a NumPy .npy file (v1.0 or v2.0) into a 64-byte aligned arena buffer.
+ * @brief Loads an NPY (.npy v1.0 or v2.0) file into a 64-byte aligned arena buffer.
  * @param filepath Source .npy file path.
  * @param arena Destination memory arena.
  * @param out_tensor Output tensor allocated inside arena.

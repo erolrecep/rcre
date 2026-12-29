@@ -5,7 +5,7 @@
  * Honest scope: these are generation-throughput bars (no statistical
  * work). SOTA context: PCG64 is a classic-algorithm benchmark —
  * comparisons of interest are (a) RCRE's own C implementation vs
- * numpy's C implementation if numpy is present, (b) skip-ahead and
+ * NPY's C implementation if NPY is present, (b) skip-ahead and
  * substream derivation costs, (c) quasi-MC point generation rates.
  */
 

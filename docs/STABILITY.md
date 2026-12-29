@@ -24,7 +24,7 @@ RCRE is engineered specifically for high-performance scientific computing, AI/ML
 
 ### Tier 1 — Production-Stable Core
 
-Battle-tested, zero-`malloc` in hot paths, ASan+UBSan verified, and (where applicable) numerically verified against OpenCV / NumPy / SciPy / Scikit-Learn reference oracles:
+Battle-tested, zero-`malloc` in hot paths, ASan+UBSan verified, and (where applicable) numerically verified against mathematical specs & golden vectors reference oracles:
 
 | Subsystem | Header(s) | Guarantees | Verification |
 | :--- | :--- | :--- | :--- |
@@ -33,10 +33,10 @@ Battle-tested, zero-`malloc` in hot paths, ASan+UBSan verified, and (where appli
 | **Hardware HAL & ThreadPool** | `rcre.h` (`rcre_hal`, `RCRE_ThreadPool`) | Race-free atomic `rcre_hal_init()`, NEON/AVX2/AVX-512/WASM dispatch, QoS hints | `test_hal`, `test_threadpool`, TSan-clean |
 | **Scientific I/O** | `rcre_io.h` | Zero-copy `mmap`, `.npy`, `.safetensors`, SIMD CSV, `RCRZ`, DLPack & Arrow bridges | `test_io`, `fuzz_io`, `bench_io` |
 | **HPC Math (H0–H4)** | `rcre.h`, `rcre_sparse.h` | F64 BLAS/GEMM, Kahan-Neumaier, PCG64/Sobol', F64 FFT/Bluestein, LU/Chol/QR/SYEV, PCG/BiCGStab/GMRES, Multigrid | `test_linalg`, `test_rng`, `test_fft_f64`, `test_direct`, `test_h4`, `test_sparse` |
-| **Classical ML & Search** | `rcre.h`, `rcre_stat.h`, `rcre_prep.h`, `rcre_metric.h` | Flat GBDT, HNSW, e-Means (0-ULP parity), k-Means, PCA, OLS/L1/SVM, Random Forest | `test_gbdt`, `test_hnsw`, `test_emeans`, `test_cluster`, `test_ml_linear`, `test_stat`, `test_metric`, `test_against_scipy_opencv.py` |
+| **Classical ML & Search** | `rcre.h`, `rcre_stat.h`, `rcre_prep.h`, `rcre_metric.h` | Flat GBDT, HNSW, e-Means (0-ULP parity), k-Means, PCA, OLS/L1/SVM, Random Forest | `test_gbdt`, `test_hnsw`, `test_emeans`, `test_cluster`, `test_ml_linear`, `test_stat`, `test_metric`, `test_math_conformance.c` |
 | **HPC NLP Engine** | `rcre_nlp.h` | Zero-malloc BM25 (incl. reusable `RCRE_BM25Scratch`), TF-IDF->CSR, Aho–Corasick DFA, Myers64, NMF, LDA, Sparse NB/Softmax, TextRank | `test_nlp`, `fuzz_nlp`, `bench_nlp` |
 | **DataFrames & Profiler** | `rcre_df.h`, `rcre_prof.h` | Columnar DataFrames (Arrow bitmaps, Radix Sort), `<7 ns` hardware cycle profiler | `test_df`, `test_profiler` |
-| **Core Computer Vision** | `rcre.h` (`src/cv/color,filter,geom,features,homography,optical_flow`) | 0-LSB OpenCV grayscale parity, bilinear resize, Sobel/Blur, ORB/Harris, RANSAC homography | `test_cv_*`, `test_against_scipy_opencv.py` |
+| **Core Computer Vision** | `rcre.h` (`src/cv/color,filter,geom,features,homography,optical_flow`) | 0-LSB Rec.601 grayscale exactness, bilinear resize, Sobel/Blur, ORB/Harris, RANSAC homography | `test_cv_*`, `test_math_conformance.c` |
 
 ### Tier 2 — Preview / Active Hardening
 

@@ -2,7 +2,7 @@
 
 > **A 100% Pure C23, Zero-Dependency, Real-Time Biomechanical Affective Analysis Pipeline**  
 > Built natively on RCRE Core Tensor Math (`src/core/tensor.c`), Spatial Convolutions (`src/cv/filter.c`), and Hardware Camera Capture (`src/extras/cam_*`).  
-> Zero Python, Zero PyTorch, Zero OpenCV, Zero MediaPipe, Zero external machine learning dependencies.
+> Zero Python, Zero framework, Zero standard CV, Zero MediaPipe, Zero external machine learning dependencies.
 
 ---
 

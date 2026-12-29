@@ -17,7 +17,7 @@ class Rcre < Formula
       #include <rcre.h>
       int main(void) {
         rcre_hal_init();
-        return rcre_abi_version() >= 0x020000U ? 0 : 1;
+        return rcre_abi_version() >= 0x030000U ? 0 : 1;
       }
     EOS
     system ENV.cc, "-std=c2x", "probe.c", "-I#{include}", "-L#{lib}", "-lrcre", "-lm", "-lpthread", "-o", "probe"

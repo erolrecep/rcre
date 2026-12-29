@@ -25,12 +25,12 @@ static size_t ti_numel(const RCRE_GGUFTensorInfo* ti) {
     return n;
 }
 
-static void dequant_any_f32(RCRE_GGMLType t, const void* src, float* dst, size_t n) {
-    if (t == RCRE_GGML_TYPE_F32)       memcpy(dst, src, n * sizeof(float));
-    else if (t == RCRE_GGML_TYPE_F16)  rcre_f16_to_f32(src, dst, n);
-    else if (t == RCRE_GGML_TYPE_BF16) rcre_bf16_to_f32(src, dst, n);
-    else if (t == RCRE_GGML_TYPE_Q4_0) rcre_dequantize_q4_0(src, dst, n);
-    else if (t == RCRE_GGML_TYPE_Q8_0) rcre_dequantize_q8_0(src, dst, n);
+static void dequant_any_f32(RCRE_QuantType t, const void* src, float* dst, size_t n) {
+    if (t == RCRE_QTYPE_F32)       memcpy(dst, src, n * sizeof(float));
+    else if (t == RCRE_QTYPE_F16)  rcre_f16_to_f32(src, dst, n);
+    else if (t == RCRE_QTYPE_BF16) rcre_bf16_to_f32(src, dst, n);
+    else if (t == RCRE_QTYPE_Q4_0) rcre_dequantize_q4_0(src, dst, n);
+    else if (t == RCRE_QTYPE_Q8_0) rcre_dequantize_q8_0(src, dst, n);
     else memset(dst, 0, n * sizeof(float));
 }
 
@@ -54,11 +54,11 @@ void flux_dequant_row_f32(const RCRE_GGUFFile* g, const RCRE_GGUFTensorInfo* ti,
 
     size_t row_bytes = 0;
     switch (ti->type) {
-        case RCRE_GGML_TYPE_F32:  row_bytes = cols * 4U; break;
-        case RCRE_GGML_TYPE_F16:
-        case RCRE_GGML_TYPE_BF16: row_bytes = cols * 2U; break;
-        case RCRE_GGML_TYPE_Q4_0: row_bytes = (cols / 32U) * sizeof(RCRE_BlockQ4_0); break;
-        case RCRE_GGML_TYPE_Q8_0: row_bytes = (cols / 32U) * sizeof(RCRE_BlockQ8_0); break;
+        case RCRE_QTYPE_F32:  row_bytes = cols * 4U; break;
+        case RCRE_QTYPE_F16:
+        case RCRE_QTYPE_BF16: row_bytes = cols * 2U; break;
+        case RCRE_QTYPE_Q4_0: row_bytes = (cols / 32U) * sizeof(RCRE_BlockQ4_0); break;
+        case RCRE_QTYPE_Q8_0: row_bytes = (cols / 32U) * sizeof(RCRE_BlockQ8_0); break;
         default: return;
     }
     dequant_any_f32(ti->type, base + row * row_bytes, dst, cols);
@@ -129,7 +129,7 @@ int flux_conv2d_chw_f32(
             const float* src = in + c * HW;
             for (size_t p = 0; p < HW; ++p) col[p * C_in + c] = src[p];
         }
-        int rc = rcre_gpu_linear_quant(HW, C_out, C_in, col, weight, RCRE_GGML_TYPE_F32, bias, tmp);
+        int rc = rcre_gpu_linear_quant(HW, C_out, C_in, col, weight, RCRE_QTYPE_F32, bias, tmp);
         if (rc == RCRE_OK) {
             for (size_t c = 0; c < C_out; ++c) {
                 float* dst = out + c * HW;
@@ -175,7 +175,7 @@ int flux_conv2d_chw_f32(
             }
         }
 
-        int rc = rcre_gpu_linear_quant(M, C_out, K, col, weight, RCRE_GGML_TYPE_F32, bias, tmp);
+        int rc = rcre_gpu_linear_quant(M, C_out, K, col, weight, RCRE_QTYPE_F32, bias, tmp);
         if (rc != RCRE_OK) { free(col); free(tmp); return rc; }
 
         for (size_t co = 0; co < C_out; ++co) {
@@ -236,7 +236,7 @@ int flux_conv2d_chw_s2_f32(
             }
         }
 
-        int rc = rcre_gpu_linear_quant(M, C_out, K, col, weight, RCRE_GGML_TYPE_F32, bias, tmp);
+        int rc = rcre_gpu_linear_quant(M, C_out, K, col, weight, RCRE_QTYPE_F32, bias, tmp);
         if (rc != RCRE_OK) { free(col); free(tmp); return rc; }
 
         for (size_t co = 0; co < C_out; ++co) {

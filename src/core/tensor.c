@@ -207,7 +207,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_tensor_transpose(const RCRE_Tensor* src,
 }
 
 /* ========================================================================= */
-/* NumPy-Style Broadcasting (up to RCRE_MAX_DIMS = 8)                        */
+/* Right-Aligned Multidimensional Broadcasting (up to RCRE_MAX_DIMS = 8)    */
 /* ========================================================================= */
 
 RCRE_NODISCARD int rcre_tensor_broadcast_shape(

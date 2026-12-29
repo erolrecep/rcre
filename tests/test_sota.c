@@ -16,12 +16,12 @@
 
 static void test_phase0_1_abi_nd8_broadcast_hal(void) {
     assert(rcre_abi_version() == RCRE_ABI_VERSION);
-    assert(rcre_abi_version() >= 0x020000U);
+    assert(rcre_abi_version() >= 0x030000U);
 
     RCRE_Arena* arena = rcre_arena_create(8 * 1024 * 1024);
     assert(arena != nullptr);
 
-    /* 1. 6D Tensor + NumPy Broadcasting */
+    /* 1. 6D Tensor + NPY/canonical Broadcasting */
     size_t s6[6] = {2, 1, 2, 1, 3, 2};
     RCRE_Tensor t6 = rcre_tensor_create(s6, 6, RCRE_DTYPE_F32, RCRE_LAYOUT_TABULAR, arena);
     assert(t6.data != nullptr && t6.ndim == 6 && rcre_tensor_numel(&t6) == 24);
@@ -170,18 +170,18 @@ static void test_phase2_quant_gguf_bpe_llm_sampler(void) {
         { .key = "general.name", .str_val = "rcre-tiny-q8", .is_str = true }
     };
     RCRE_GGUFWriteTensor ts[12] = {
-        { "token_embd.weight", RCRE_GGML_TYPE_F32, 2, {32, 64, 0, 0}, orig->tok_emb, 64 * 32 * 4 },
-        { "output_norm.weight", RCRE_GGML_TYPE_F32, 1, {32, 0, 0, 0}, orig->rms_final, 32 * 4 },
-        { "output.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, 64, 0, 0}, orig->lm_head, 64 * rb_dim },
-        { "blk.0.attn_norm.weight", RCRE_GGML_TYPE_F32, 1, {32, 0, 0, 0}, orig->layers[0].rms_att, 32 * 4 },
-        { "blk.0.ffn_norm.weight", RCRE_GGML_TYPE_F32, 1, {32, 0, 0, 0}, orig->layers[0].rms_ffn, 32 * 4 },
-        { "blk.0.attn_q.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, 32, 0, 0}, orig->layers[0].wq, 32 * rb_dim },
-        { "blk.0.attn_k.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, kv_dim, 0, 0}, orig->layers[0].wk, kv_dim * rb_dim },
-        { "blk.0.attn_v.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, kv_dim, 0, 0}, orig->layers[0].wv, kv_dim * rb_dim },
-        { "blk.0.attn_output.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, 32, 0, 0}, orig->layers[0].wo, 32 * rb_dim },
-        { "blk.0.ffn_gate.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, 64, 0, 0}, orig->layers[0].w_gate, 64 * rb_dim },
-        { "blk.0.ffn_up.weight", RCRE_GGML_TYPE_Q8_0, 2, {32, 64, 0, 0}, orig->layers[0].w_up, 64 * rb_dim },
-        { "blk.0.ffn_down.weight", RCRE_GGML_TYPE_Q8_0, 2, {64, 32, 0, 0}, orig->layers[0].w_down, 32 * rb_hid }
+        { "token_embd.weight", RCRE_QTYPE_F32, 2, {32, 64, 0, 0}, orig->tok_emb, 64 * 32 * 4 },
+        { "output_norm.weight", RCRE_QTYPE_F32, 1, {32, 0, 0, 0}, orig->rms_final, 32 * 4 },
+        { "output.weight", RCRE_QTYPE_Q8_0, 2, {32, 64, 0, 0}, orig->lm_head, 64 * rb_dim },
+        { "blk.0.attn_norm.weight", RCRE_QTYPE_F32, 1, {32, 0, 0, 0}, orig->layers[0].rms_att, 32 * 4 },
+        { "blk.0.ffn_norm.weight", RCRE_QTYPE_F32, 1, {32, 0, 0, 0}, orig->layers[0].rms_ffn, 32 * 4 },
+        { "blk.0.attn_q.weight", RCRE_QTYPE_Q8_0, 2, {32, 32, 0, 0}, orig->layers[0].wq, 32 * rb_dim },
+        { "blk.0.attn_k.weight", RCRE_QTYPE_Q8_0, 2, {32, kv_dim, 0, 0}, orig->layers[0].wk, kv_dim * rb_dim },
+        { "blk.0.attn_v.weight", RCRE_QTYPE_Q8_0, 2, {32, kv_dim, 0, 0}, orig->layers[0].wv, kv_dim * rb_dim },
+        { "blk.0.attn_output.weight", RCRE_QTYPE_Q8_0, 2, {32, 32, 0, 0}, orig->layers[0].wo, 32 * rb_dim },
+        { "blk.0.ffn_gate.weight", RCRE_QTYPE_Q8_0, 2, {32, 64, 0, 0}, orig->layers[0].w_gate, 64 * rb_dim },
+        { "blk.0.ffn_up.weight", RCRE_QTYPE_Q8_0, 2, {32, 64, 0, 0}, orig->layers[0].w_up, 64 * rb_dim },
+        { "blk.0.ffn_down.weight", RCRE_QTYPE_Q8_0, 2, {64, 32, 0, 0}, orig->layers[0].w_down, 32 * rb_hid }
     };
     const char* gguf_p = "/tmp/rcre_test_model.gguf";
     assert(rcre_gguf_save_v3(gguf_p, kvs, 8, ts, 12) == RCRE_OK);

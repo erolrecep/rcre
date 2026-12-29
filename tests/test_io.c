@@ -228,7 +228,7 @@ static void test_io_simd_csv_and_parallel_threadpool(void) {
 }
 
 /* ========================================================================= */
-/* 4. NumPy (.npy v1.0 & v2.0) Zero-Copy Views & Adversarial Tests (IO-REQ-03)*/
+/* 4. NPY/canonical (.npy v1.0 & v2.0) Zero-Copy Views & Adversarial Tests (IO-REQ-03)*/
 /* ========================================================================= */
 
 static void test_io_npy_roundtrip_zero_copy_and_adversarial(void) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rcre VERSION 2.0.0 LANGUAGES C)
+project(rcre VERSION 3.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ set(RCRE_CORE_SRCS
     src/core/io.c
     src/cv/color.c
     src/cv/geom.c
-    src/cv/resize_gm.c
+    src/cv/resize_windowed.c
     src/cv/strip_pipeline.c
     src/cv/filter.c
     src/cv/fft.c
@@ -108,7 +108,7 @@ add_library(rcre_shared SHARED ${RCRE_CORE_SRCS})
 set_target_properties(rcre_shared PROPERTIES
     OUTPUT_NAME rcre
     VERSION ${PROJECT_VERSION}
-    SOVERSION 2
+    SOVERSION 3
 )
 
 foreach(tgt rcre rcre_shared)

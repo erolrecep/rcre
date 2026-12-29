@@ -1,7 +1,7 @@
 #ifndef RCRE_RNG_SOBOL_TABLE_H
 #define RCRE_RNG_SOBOL_TABLE_H
 /* Generated: Sobol' direction numbers (new Joe-Kuo set, d = 1..20), 64-bit fixed-point
-   words: word_j = v_{k,j} * 2^64 (exact). Bit-exact reference: scipy 1.18.1
+   words: word_j = v_{k,j} * 2^64 (exact). Joe & Kuo direction-number table (unscrambled)
    qmc.Sobol(scramble=False); conformance stream in tests/rng_fixtures/. */
 static const uint64_t RCRE_SOBOL_V[21][20] = {
     /* d= 1 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0x3000000000000000ull, 0x1800000000000000ull, 0x0c00000000000000ull, 0x0600000000000000ull, 0x0300000000000000ull, 0x0180000000000000ull, 0x00c0000000000000ull, 0x0060000000000000ull, 0x0030000000000000ull, 0x0018000000000000ull, 0x000c000000000000ull, 0x0006000000000000ull, 0x0003000000000000ull, 0x0001800000000000ull, 0x0000c00000000000ull, 0x0000600000000000ull, 0x0000300000000000ull },

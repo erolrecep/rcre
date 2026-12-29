@@ -54,7 +54,7 @@ typedef struct {
     size_t         hash_cap;
 } ST_Model;
 
-/** Resolved MLX affine quantized linear/embedding weight triplet. */
+/** Resolved group-64 affine quantized linear/embedding weight triplet. */
 typedef struct {
     const ST_TensorInfo* weight; /* U32 packed nibbles/bytes */
     const ST_TensorInfo* scales; /* BF16 scales per group_size */
@@ -100,7 +100,7 @@ float* st_load_f32(const ST_Model* model, const char* name, size_t* out_numel);
 /** Copies an I64 tensor to newly malloc'd int64_t array. */
 int64_t* st_load_i64(const ST_Model* model, const char* name, size_t* out_numel);
 
-/** Dequantizes a single row of a 2D MLX affine quantized tensor (e.g. embed_tokens). */
+/** Dequantizes a single row of a 2D group-64 affine quantized tensor (e.g. embed_tokens). */
 void st_dequant_row_f32(const ST_Model* model, const ST_QWeight* qw, uint64_t row, float* dst);
 
 /* --- Direct-NVMe / mmap Engram (PLE) N-gram Table --- */

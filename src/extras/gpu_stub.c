@@ -34,7 +34,7 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
     size_t M, size_t N, size_t K,
     const float* X,
     const void* W_raw,
-    uint32_t ggml_wtype,
+    uint32_t qtype,
     const float* bias,
     float* Y
 ) {
@@ -43,11 +43,11 @@ RCRE_NODISCARD int rcre_gpu_linear_quant(
     float* w_f32 = (float*)malloc(numel * sizeof(float));
     if (!w_f32) return RCRE_ERR_OUT_OF_MEMORY;
 
-    if (ggml_wtype == RCRE_GGML_TYPE_F32)       memcpy(w_f32, W_raw, numel * sizeof(float));
-    else if (ggml_wtype == RCRE_GGML_TYPE_F16)  rcre_f16_to_f32(W_raw, w_f32, numel);
-    else if (ggml_wtype == RCRE_GGML_TYPE_BF16) rcre_bf16_to_f32(W_raw, w_f32, numel);
-    else if (ggml_wtype == RCRE_GGML_TYPE_Q4_0) rcre_dequantize_q4_0(W_raw, w_f32, numel);
-    else if (ggml_wtype == RCRE_GGML_TYPE_Q8_0) rcre_dequantize_q8_0(W_raw, w_f32, numel);
+    if (qtype == RCRE_QTYPE_F32)       memcpy(w_f32, W_raw, numel * sizeof(float));
+    else if (qtype == RCRE_QTYPE_F16)  rcre_f16_to_f32(W_raw, w_f32, numel);
+    else if (qtype == RCRE_QTYPE_BF16) rcre_bf16_to_f32(W_raw, w_f32, numel);
+    else if (qtype == RCRE_QTYPE_Q4_0) rcre_dequantize_q4_0(W_raw, w_f32, numel);
+    else if (qtype == RCRE_QTYPE_Q8_0) rcre_dequantize_q8_0(W_raw, w_f32, numel);
     else { free(w_f32); return RCRE_ERR_INVALID_ARG; }
 
     rcre_hal_init();
@@ -103,18 +103,18 @@ RCRE_NODISCARD int rcre_gpu_linear_quant_backward_x(
     size_t M, size_t N, size_t K,
     const float* dY,
     const void* W_raw,
-    uint32_t ggml_wtype,
+    uint32_t qtype,
     float* dX)
 {
     if (!dY || !W_raw || !dX || M == 0 || N == 0 || K == 0) return RCRE_ERR_INVALID_ARG;
     size_t w_numel = N * K;
     float* w_f32 = (float*)malloc(w_numel * sizeof(float));
     if (!w_f32) return RCRE_ERR_OUT_OF_MEMORY;
-    if (ggml_wtype == RCRE_GGML_TYPE_F32)       memcpy(w_f32, W_raw, w_numel * sizeof(float));
-    else if (ggml_wtype == RCRE_GGML_TYPE_F16)  rcre_f16_to_f32(W_raw, w_f32, w_numel);
-    else if (ggml_wtype == RCRE_GGML_TYPE_BF16) rcre_bf16_to_f32(W_raw, w_f32, w_numel);
-    else if (ggml_wtype == RCRE_GGML_TYPE_Q4_0) rcre_dequantize_q4_0(W_raw, w_f32, w_numel);
-    else if (ggml_wtype == RCRE_GGML_TYPE_Q8_0) rcre_dequantize_q8_0(W_raw, w_f32, w_numel);
+    if (qtype == RCRE_QTYPE_F32)       memcpy(w_f32, W_raw, w_numel * sizeof(float));
+    else if (qtype == RCRE_QTYPE_F16)  rcre_f16_to_f32(W_raw, w_f32, w_numel);
+    else if (qtype == RCRE_QTYPE_BF16) rcre_bf16_to_f32(W_raw, w_f32, w_numel);
+    else if (qtype == RCRE_QTYPE_Q4_0) rcre_dequantize_q4_0(W_raw, w_f32, w_numel);
+    else if (qtype == RCRE_QTYPE_Q8_0) rcre_dequantize_q8_0(W_raw, w_f32, w_numel);
     else { free(w_f32); return RCRE_ERR_INVALID_ARG; }
     rcre_hal_init();
     rcre_hal.gemm_f32(M, K, N, 1.0f, dY, N, w_f32, K, 0.0f, dX, K);

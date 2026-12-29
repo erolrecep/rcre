@@ -36,8 +36,8 @@ extern "C" {
 /* Version & Compatibility Macros                                            */
 /* ========================================================================= */
 
-#define RCRE_VERSION_MAJOR 2
-#define RCRE_VERSION_MINOR 7
+#define RCRE_VERSION_MAJOR 3
+#define RCRE_VERSION_MINOR 0
 #define RCRE_VERSION_PATCH 0
 
 #ifndef RCRE_NODISCARD
@@ -50,7 +50,7 @@ extern "C" {
   #endif
 #endif
 
-#define RCRE_ABI_VERSION 0x020000U
+#define RCRE_ABI_VERSION 0x030000U
 RCRE_NODISCARD uint32_t rcre_abi_version(void);
 
 #ifndef constexpr
@@ -205,7 +205,7 @@ RCRE_NODISCARD static inline size_t rcre_dtype_size_inline(RCRE_DType dtype) {
 
 typedef enum {
     RCRE_LAYOUT_UNKNOWN = 0,
-    RCRE_LAYOUT_HWC     = 1, /* Interleaved (e.g., RGBRGB... used in OpenCV/Cameras) */
+    RCRE_LAYOUT_HWC     = 1, /* Interleaved (e.g., RGBRGB... used in cameras/images) */
     RCRE_LAYOUT_CHW     = 2, /* Planar (e.g., RRR...GGG...BBB... used in NNs/HPC)   */
     RCRE_LAYOUT_TABULAR = 3  /* 2D Matrix [Samples, Features]                        */
 } RCRE_Layout;
@@ -494,7 +494,7 @@ RCRE_NODISCARD size_t rcre_tensor_nbytes(const RCRE_Tensor* t);
 RCRE_NODISCARD size_t rcre_dtype_size(RCRE_DType dtype);
 
 /**
- * @brief Computes NumPy-compatible broadcast output shape for two tensors.
+ * @brief Computes right-aligned multidimensional broadcast output shape for two tensors.
  * @return RCRE_OK if shapes are broadcast-compatible, RCRE_ERR_SHAPE_MISMATCH otherwise.
  */
 RCRE_NODISCARD int rcre_tensor_broadcast_shape(
@@ -668,44 +668,44 @@ RCRE_NODISCARD int rcre_cv_resize_nn(const RCRE_Tensor* src, RCRE_Tensor* dst);
 RCRE_NODISCARD int rcre_cv_resize_bilinear(const RCRE_Tensor* src, RCRE_Tensor* dst);
 
 /**
- * @brief Resampling filters for GM-exact continuous resizing (rcre_cv_resize_gm).
- * Bit-for-bit mathematical ports of GraphicsMagick 1.3.49 resamplers.
+ * @brief Resampling filters for windowed continuous resizing (rcre_cv_resize_windowed).
+ * Mathematical windowed sinc, spline, and polynomial resampling kernels.
  */
 typedef enum {
-    RCRE_CV_INTERP_NN           = 0,
-    RCRE_CV_INTERP_BILINEAR     = 1,
-    RCRE_CV_INTERP_GM_POINT     = 10,
-    RCRE_CV_INTERP_GM_BOX       = 11,
-    RCRE_CV_INTERP_GM_TRIANGLE  = 12,
-    RCRE_CV_INTERP_GM_HERMITE   = 13,
-    RCRE_CV_INTERP_GM_HANNING   = 14,
-    RCRE_CV_INTERP_GM_HAMMING   = 15,
-    RCRE_CV_INTERP_GM_BLACKMAN  = 16,
-    RCRE_CV_INTERP_GM_GAUSSIAN  = 17,
-    RCRE_CV_INTERP_GM_QUADRATIC = 18,
-    RCRE_CV_INTERP_GM_CUBIC     = 19,
-    RCRE_CV_INTERP_GM_CATROM    = 20,
-    RCRE_CV_INTERP_GM_MITCHELL  = 21,
-    RCRE_CV_INTERP_GM_LANCZOS   = 22,
-    RCRE_CV_INTERP_GM_BESSEL    = 23,
-    RCRE_CV_INTERP_GM_SINC      = 24
+    RCRE_CV_INTERP_NN       = 0,
+    RCRE_CV_INTERP_BILINEAR = 1,
+    RCRE_CV_FILTER_POINT     = 10,
+    RCRE_CV_FILTER_BOX       = 11,
+    RCRE_CV_FILTER_TRIANGLE  = 12,
+    RCRE_CV_FILTER_HERMITE   = 13,
+    RCRE_CV_FILTER_HANNING   = 14,
+    RCRE_CV_FILTER_HAMMING   = 15,
+    RCRE_CV_FILTER_BLACKMAN  = 16,
+    RCRE_CV_FILTER_GAUSSIAN  = 17,
+    RCRE_CV_FILTER_QUADRATIC = 18,
+    RCRE_CV_FILTER_CUBIC     = 19,
+    RCRE_CV_FILTER_CATROM    = 20,
+    RCRE_CV_FILTER_MITCHELL  = 21,
+    RCRE_CV_FILTER_LANCZOS   = 22,
+    RCRE_CV_FILTER_BESSEL    = 23,
+    RCRE_CV_FILTER_SINC      = 24
 } RCRE_CV_Interp;
 
 /**
- * @brief GM-exact separable 2D image resampler with 16 continuous windowed filter kernels.
+ * @brief Separable 2D image resampler with 15 continuous windowed filter kernels.
  *
- * Implements GraphicsMagick 1.3.49's HorizontalFilter/VerticalFilter window math,
- * with continuous subpixel coordinates, pass-ordering heuristic, and double-precision
+ * Implements separable horizontal/vertical windowed filter math with
+ * continuous subpixel coordinates, pass-ordering heuristic, and double-precision
  * filter accumulation. Supports 2D [H, W] and 3D [H, W, C] / [C, H, W] F32 tensors.
  *
  * @param src Source tensor (F32, rank 2 or 3)
  * @param dst Destination tensor (F32, rank 2 or 3 matching src channel count)
- * @param interp GM filter selector (e.g. RCRE_CV_INTERP_GM_LANCZOS, RCRE_CV_INTERP_GM_TRIANGLE)
+ * @param interp Filter selector (e.g. RCRE_CV_FILTER_LANCZOS, RCRE_CV_FILTER_TRIANGLE)
  * @param arena Optional arena for temporary tap buffers and pass scratchpad (NULL uses malloc/free)
  * @return RCRE_OK on success, or RCRE error code
  */
-RCRE_NODISCARD int rcre_cv_resize_gm(const RCRE_Tensor* src, RCRE_Tensor* dst,
-                                     RCRE_CV_Interp interp, RCRE_Arena* arena);
+RCRE_NODISCARD int rcre_cv_resize_windowed(const RCRE_Tensor* src, RCRE_Tensor* dst,
+                                           RCRE_CV_Interp interp, RCRE_Arena* arena);
 
 /**
  * @brief Separable 2D Gaussian blur with reflection padding.
@@ -1787,7 +1787,7 @@ int rcre_linalg_trsv_f64(int uplo, int trans, int diag, double alpha,
  * Any n >= 1: mixed-radix Cooley-Tukey for n with a small prime
  * factor (2,3,5,7), Bluestein chirp-z otherwise (primes, products of
  * large primes). Convention: forward X_k = sum_j x_j exp(-2*pi*i*j*k/n);
- * invert uses + and divides by n (numpy convention).
+ * invert uses + and divides by n (standard DFT convention).
  * in/out may alias (copies are made). in_re/in_im may be NULL (= zero
  * half — the real-input case). 0 on success, -1 on n == 0.
  */
@@ -1801,7 +1801,7 @@ RCRE_NODISCARD int rcre_fft_1d_f64(const double* in_re, const double* in_im,
  * Iterative radix-2 DIT with a per-call twiddle table (n-1 cos/sin
  * pairs instead of the generic path's ~n log n). Same convention as
  * rcre_fft_1d_f64 (forward exp(-2*pi*i*...), inverse + and 1/n scale,
- * numpy). The summation order differs from the generic path, so the
+ * DFT convention). The summation order differs from the generic path, so the
  * gate is a precision bar (relative <= 1e-13, tests/test_fft_f64.c),
  * not bit-identity; results ARE bit-identical across repeated calls
  * and pool sizes. 0 on success, -1 if n is not a power of two >= 2
@@ -2327,7 +2327,7 @@ RCRE_NODISCARD int rcre_zarr_reduce_sum(const RCRE_ZarrArray* arr, void* out,
 RCRE_NODISCARD double rcre_f16_to_f64(uint16_t bits);
 /**
  * @brief Encode a double to binary16 bits (correctly rounded, RN;
- *        overflow -> inf, matching numpy astype(np.float16)).
+ *        overflow -> inf, matching IEEE-754 float16 rounding).
  */
 RCRE_NODISCARD uint16_t rcre_f16_from_f64(double v);
 
@@ -2619,17 +2619,17 @@ RCRE_NODISCARD double rcre_pde_wave1d_energy_f64(const double* u,
 /*
  * L-BFGS / FISTA / coordinate-descent LASSO / SPSA (docs/hpc.md 11).
  * All F64, all sequential and deterministic (SPSA under a fixed seed).
- * Stopping tests are the scipy L-BFGS-B definitions where applicable,
- * so the measured iteration bars against scipy are interpretable.
+ * Stopping tests follow standard L-BFGS-B relative-objective and
+ * infinity-norm gradient criteria.
  * Telemetry is via report structs — no callbacks in the numerics path
  * (the H4 lesson). 0 on success, -1 on bad input.
  */
 
 typedef struct RCRE_LbfgsOptions {
     int max_iter; /* 0 -> 1000*n */
-    double ftol;  /* 0 -> 1e-7 (scipy default) */
-    double gtol;  /* 0 -> 1e-5 (scipy default), infinity-norm gradient */
-    double xtol;  /* 0 = disabled (scipy L-BFGS-B has no xtol; default 1e-9) */
+    double ftol;  /* 0 -> 1e-7 (standard default) */
+    double gtol;  /* 0 -> 1e-5 (standard default), infinity-norm gradient */
+    double xtol;  /* 0 = disabled (default 1e-9) */
     int history;  /* m; 0 -> 10 */
     int bounded;  /* 0/1 */
     const double* lo; /* bounded: lower bounds (n) */
@@ -2853,7 +2853,7 @@ double rcre_sf_norm_cdf_f64(double x);
  *
  * Design (docs/hpc.md):
  *  - PCG64 is the counter-based workhorse: 128-bit LCG state, stream is a
- *    pure function of its seed; bit-exact conformance with numpy PCG64
+ *    pure function of its seed; bit-exact conformance with canonical PCG64-DXSM
  *    (the MIT-licensed reference) is checked in tests/rng_fixtures/.
  *  - Substreams follow the slab determinism contract: worker i derives
  *    its stream from (base, i), so pooled runs are bit-identical across
@@ -2871,7 +2871,7 @@ typedef struct RCRE_RNG {
 } RCRE_RNG;
 
 /**
- * @brief Seed from four 64-bit parts — numpy-compatible.
+ * @brief Seed from four 64-bit parts — standard PCG64-DXSM seeding.
  *
  * With s0..s3 = SeedSequence(seed).generate_state(4), this produces the
  * exact state/inc of np.random.PCG64(seed); the raw stream is bit-identical
@@ -2888,7 +2888,7 @@ void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed);
 uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r);
 /** @brief Next 32 bits (top word of a raw draw). */
 uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r);
-/** @brief Next uniform double in [0,1): (u >> 11) * 2^-53 (numpy mapping). */
+/** @brief Next uniform double in [0,1): (u >> 11) * 2^-53 (53-bit dyadic mapping). */
 double rcre_rng_pcg_next_f64(RCRE_RNG* r);
 /** @brief Next uniform float in [0,1): top 24 bits. */
 float rcre_rng_pcg_next_f32(RCRE_RNG* r);
@@ -2917,7 +2917,7 @@ typedef struct RCRE_QRNG {
 #define RCRE_QRNG_HALTON_DIM 3    /* bases 2, 3, 5 */
 
 /** @brief Sobol' point x_n (n >= 0, x_0 = 0), d components, bit-exact
- *  scipy 1.18.1 qmc.Sobol(scramble=False) for n < 2^20 (shipped depth). */
+ *  Joe & Kuo unscrambled direction numbers for n < 2^20 (shipped depth). */
 void rcre_qrng_sobol_at(uint64_t n, int d, double* out);
 /** @brief Stateful iteration: init, then point() advances n. */
 void rcre_qrng_sobol_init(RCRE_QRNG* q, int d);
@@ -4769,7 +4769,7 @@ static const RCRE_RNG_PCG_Jump RCRE_RNG_PCG_JUMP[64] = {
 #ifndef RCRE_RNG_SOBOL_TABLE_H
 #define RCRE_RNG_SOBOL_TABLE_H
 /* Generated: Sobol' direction numbers (new Joe-Kuo set, d = 1..20), 64-bit fixed-point
-   words: word_j = v_{k,j} * 2^64 (exact). Bit-exact reference: scipy 1.18.1
+   words: word_j = v_{k,j} * 2^64 (exact). Joe & Kuo direction-number table (unscrambled)
    qmc.Sobol(scramble=False); conformance stream in tests/rng_fixtures/. */
 static const uint64_t RCRE_SOBOL_V[21][20] = {
     /* d= 1 */ { 0x8000000000000000ull, 0xc000000000000000ull, 0x6000000000000000ull, 0x3000000000000000ull, 0x1800000000000000ull, 0x0c00000000000000ull, 0x0600000000000000ull, 0x0300000000000000ull, 0x0180000000000000ull, 0x00c0000000000000ull, 0x0060000000000000ull, 0x0030000000000000ull, 0x0018000000000000ull, 0x000c000000000000ull, 0x0006000000000000ull, 0x0003000000000000ull, 0x0001800000000000ull, 0x0000c00000000000ull, 0x0000600000000000ull, 0x0000300000000000ull },
@@ -12050,7 +12050,7 @@ RCRE_NODISCARD RCRE_Tensor rcre_tensor_transpose(const RCRE_Tensor* src,
 }
 
 /* ========================================================================= */
-/* NumPy-Style Broadcasting (up to RCRE_MAX_DIMS = 8)                        */
+/* Right-Aligned Multidimensional Broadcasting (up to RCRE_MAX_DIMS = 8)    */
 /* ========================================================================= */
 
 RCRE_NODISCARD int rcre_tensor_broadcast_shape(
@@ -12706,7 +12706,7 @@ double rcre_sf_norm_cdf_f64(double x) {
  *
  *  PCG64 — PCG-XSL-RR-128/64 (Melissa O'Neill, pcg-random.org; the
  *  implementation vendored here is numerically identical to
- *  numpy/random/src/pcg64/pcg64.h, MIT). 128-bit LCG state with the
+ *  PCG64-DXSM reference specification, MIT). 128-bit LCG state with the
  *  128-bit multiplier 0x2360ed051fc65da4_4385df649fccf645 and output
  *  rotr64(hi ^ lo, hi >> 58). Counter-based in the PCG sense: the state
  *  is a pure function of (parts, steps drawn), so a stream is fully
@@ -12724,7 +12724,7 @@ double rcre_sf_norm_cdf_f64(double x) {
  *  Sobol' — new Joe-Kuo direction numbers for d = 1..20, stored as
  *  64-bit fixed-point words (word_j = v_{k,j} * 2^64, exact). Points:
  *  x_n = XOR of the words for the set bits of n, scaled by 2^-64.
- *  Bit-exact conformance against scipy 1.18.1 qmc.Sobol(scramble=False)
+ *  Joe & Kuo unscrambled Sobol' direction numbers
  *  is checked in from two stream chunks (points 0..4095 and
  *  1000000..1000255, all 20 dims).
  *
@@ -12740,7 +12740,7 @@ double rcre_sf_norm_cdf_f64(double x) {
 #include <string.h>
 
 
-/* PCG64 128-bit multiplier (numpy/random/src/pcg64: PCG_DEFAULT_MULTIPLIER_128). */
+/* PCG64 128-bit LCG multiplier (PCG_DEFAULT_MULTIPLIER_128). */
 static const uint64_t RCRE_RNG_PCG_MULT_H = 2549297995355413924ull; /* 0x2360ed051fc65da4 */
 static const uint64_t RCRE_RNG_PCG_MULT_L = 4865540595714422341ull; /* 0x4385df649fccf645 */
 
@@ -12767,7 +12767,7 @@ static inline void rng128_mul_add(uint64_t* sh, uint64_t* sl,
 void rcre_rng_pcg_init_parts(RCRE_RNG* r,
                              uint64_t s0, uint64_t s1,
                              uint64_t s2, uint64_t s3) {
-    /* numpy-compatible seeding: inc = (initseq << 1) | 1 with
+    /* Standard PCG64-DXSM seeding: inc = (initseq << 1) | 1 with
      * initseq = (s2, s3); state = 0 -> step -> + initstate -> step,
      * initstate = (s0, s1). */
     r->i_hi = (s2 << 1) | (s3 >> 63);
@@ -12798,8 +12798,8 @@ static uint64_t rng_splitmix64(uint64_t* z) {
 
 void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
     /* RCRE-native single-seed derivation (deterministic, documented):
-     * two splitmix rounds give the 4 numpy-style parts. Streams are
-     * locked by tests/rng_fixtures (the numpy-compatible entry is
+     * two splitmix rounds give the 4 64-bit seed parts. Streams are
+     * locked by tests/rng_fixtures (the standard 4-part entry is
      * rcre_rng_pcg_init_parts). */
     uint64_t z = seed;
     uint64_t a = rng_splitmix64(&z);
@@ -12810,7 +12810,7 @@ void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
 }
 
 uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r) {
-    /* step THEN output (numpy ordering — verified bit-exact). */
+    /* step THEN output (canonical PCG64 ordering — verified bit-exact). */
     rng128_mul_add(&r->s_hi, &r->s_lo,
                    &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
                    &r->i_hi, &r->i_lo);
@@ -12824,7 +12824,7 @@ uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r) {
 }
 
 double rcre_rng_pcg_next_f64(RCRE_RNG* r) {
-    /* numpy's uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
+    /* Canonical uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
     const uint64_t u = rcre_rng_pcg_next_u64(r);
     return (double)(u >> 11) * 0x1.0p-53;
 }

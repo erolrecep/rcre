@@ -159,7 +159,7 @@
         <span class="brand-dot" id="status-dot"></span>
         <h1>RCRE Inference Engine</h1>
       </div>
-      <div class="brand-sub">Pure ISO C23 + Native Apple Metal<br/>Zero Python · Zero llama.cpp · Zero MLX</div>
+      <div class="brand-sub">Pure ISO C23 + Native Apple Metal<br/>Zero Python · Zero generic baseline · Zero Reference</div>
       <div class="badge" id="gpu-badge">Connecting...</div>
     </div>
 
@@ -211,9 +211,9 @@
     <div class="topbar">
       <div class="tabs">
         <button class="tab active" data-tab="chat">💬 Qwen4 Chat</button>
-        <button class="tab" data-tab="bench">📊 Benchmark vs oMLX / LM Studio / Ollama</button>
+        <button class="tab" data-tab="bench">📊 Benchmark vs oReference / LM Studio / Ollama</button>
       </div>
-      <div class="live-pill" id="live-pill">Qwen4-35B-A3B-MLX-4bit · Ready</div>
+      <div class="live-pill" id="live-pill">Qwen4-35B-A3B-Reference-4bit · Ready</div>
     </div>
 
     <section class="view active" id="view-chat">
@@ -242,7 +242,7 @@
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
               <h2 style="font-size:1.1rem;">Apples-to-Apples Qwen4-35B-A3B Benchmark</h2>
-              <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;" id="bench-meta">Run <code>python3 bench/benchmark_compare.py</code> to refresh live results.</div>
+              <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;" id="bench-meta">Run <code>./rcre-infer --bench</code> to refresh live results.</div>
             </div>
             <button class="btn btn-ghost" id="btn-refresh-bench">↻ Refresh</button>
           </div>
@@ -324,12 +324,12 @@ async function loadBenchmarks() {
     const bars = document.getElementById('bench-bars');
     const rows = data.results || [];
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="6" style="color:var(--dim);">No benchmark results yet. Run <code>python3 bench/benchmark_compare.py</code>.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" style="color:var(--dim);">No benchmark results yet. Run <code>./rcre-infer --bench</code>.</td></tr>';
       bars.innerHTML = '';
       return;
     }
     if (data.hardware) {
-      document.getElementById('bench-meta').textContent = `${data.hardware} · ${data.model || 'Qwen4-35B-A3B-MLX-4bit'} · ${data.timestamp || ''}`;
+      document.getElementById('bench-meta').textContent = `${data.hardware} · ${data.model || 'Qwen4-35B-A3B-Reference-4bit'} · ${data.timestamp || ''}`;
     }
     tbody.innerHTML = rows.map(x => `
       <tr class="${x.engine.toLowerCase().includes('rcre') ? 'rcre-row' : ''}">
@@ -403,7 +403,7 @@ async function sendMessage() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'Qwen4-35B-A3B-MLX-4bit',
+        model: 'Qwen4-35B-A3B-Reference-4bit',
         messages: history,
         stream: true,
         temperature: parseFloat(elTemp.value),

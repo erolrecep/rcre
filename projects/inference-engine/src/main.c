@@ -22,7 +22,7 @@ static bool cli_print_cb(int32_t tok_id, const char* piece, size_t len, void* ud
 static void print_usage(void) {
     printf("rcre-infer — Native ISO C23 + Apple Metal Qwen4-35B-A3B Inference Engine\n\n"
            "Usage:\n"
-           "  rcre-infer --serve 8088 [--model-dir ~/.lmstudio/models/lmstudio-community/Qwen4-35B-A3B-MLX-4bit]\n"
+           "  rcre-infer --serve 8088 [--model-dir /path/to/qwen4-q4]\n"
            "  rcre-infer --prompt \"Explain Gated DeltaNet\" [--max-tokens 128] [--temp 0.0] [--effort off|low|high]\n"
            "  rcre-infer --bench [--max-tokens 128] [--mmap-engram]\n"
            "  rcre-infer --verify-logits \"Hello world\"\n");
@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
     const char* home = getenv("HOME");
     char default_model[512];
     snprintf(default_model, sizeof(default_model),
-             "%s/.lmstudio/models/lmstudio-community/Qwen4-35B-A3B-MLX-4bit",
+             getenv("RCRE_INFER_MODEL_DIR") ? getenv("RCRE_INFER_MODEL_DIR") : (home ? home : "."),
              home ? home : ".");
 
     const char* model_dir   = default_model;

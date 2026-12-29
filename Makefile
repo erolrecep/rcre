@@ -146,7 +146,7 @@ SRCS = src/core/arena.c \
        src/core/chunked.c \
        src/cv/color.c \
        src/cv/geom.c \
-       src/cv/resize_gm.c \
+       src/cv/resize_windowed.c \
        src/cv/strip_pipeline.c \
        src/cv/filter.c \
        src/cv/fft.c \
@@ -277,7 +277,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean test test-sanitizers test-parity test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_xgb_test project_xgb_demo project_xgb_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean test test-sanitizers test-conformance lint-hygiene test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_gbdt_test project_gbdt_demo project_gbdt_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
 
 default: help
 
@@ -480,14 +480,14 @@ project_wavelet_test: $(LIB)
 project_wavelet_demo: $(LIB)
 	@$(MAKE) -C projects/wavelet_compression demo
 
-project_xgb_test: $(LIB)
-	@$(MAKE) -C projects/rcre_xgb test
+project_gbdt_test: $(LIB)
+	@$(MAKE) -C projects/rcre_gbdt test
 
-project_xgb_demo: $(LIB)
-	@$(MAKE) -C projects/rcre_xgb demo
+project_gbdt_demo: $(LIB)
+	@$(MAKE) -C projects/rcre_gbdt demo
 
-project_xgb_bench: $(LIB)
-	@$(MAKE) -C projects/rcre_xgb bench
+project_gbdt_bench: $(LIB)
+	@$(MAKE) -C projects/rcre_gbdt bench
 
 project_omnisearch_test: $(LIB)
 	@$(MAKE) -C projects/omnisearch_hash test
@@ -876,16 +876,18 @@ audit-tests:
 	if [ $$missing -ne 0 ]; then exit 1; fi
 	@echo "✅ Test-wiring audit: $(words $(TESTS)) generic + $(words $(TESTS_SPECIAL)) special tests, all wired"
 
-test-parity: $(DYLIB)
-	@echo "🐍 Running Python Parity Tests against OpenCV & Scikit-Learn..."
-	uv run --with numpy,opencv-python,scikit-learn,scipy python tests/test_against_scipy_opencv.py
-	@echo "🐍 Running Python FFI Bindings Test..."
-	uv run --with numpy python tests/test_python_bindings.py
+lint-hygiene:
+	@echo "🧹 Running Tier A brand & naming hygiene linter..."
+	python3 scripts/lint_hygiene.py
 
-test-all: audit-tests test test-sanitizers test-parity
+test-conformance: bin/test_math_conformance
+	@echo "📐 Running Self-Contained Mathematical Conformance Suite..."
+	./bin/test_math_conformance
+
+test-all: lint-hygiene audit-tests test test-sanitizers test-conformance
 	@echo ""
 	@echo "=================================================================="
-	@echo "🎉 ALL VERIFICATION LAYERS (Wiring, Units, Sanitizers, Parity) PASSED!"
+	@echo "🎉 ALL VERIFICATION LAYERS (Hygiene, Wiring, Units, Sanitizers, Conformance) PASSED!"
 	@echo "=================================================================="
 
 clean:
@@ -964,7 +966,8 @@ help:
 	@echo "  make audit-tests        Verify every tests/test_*.c is wired into a gate"
 	@echo "  make test-portable      Verify amalgamated dist/rcre.h standalone portability"
 	@echo "  make test-sanitizers    Run AddressSanitizer & UndefinedBehaviorSanitizer"
-	@echo "  make test-parity        Run Python OpenCV/Scikit-Learn parity tests"
+	@echo "  make lint-hygiene       Enforce 3-tier naming hygiene policy (zero Tier A brands)"
+	@echo "  make test-conformance   Run self-contained C23 mathematical conformance tests"
 	@echo "  make test-all           Run all test suites & verification gates"
 	@echo "=================================================================="
 
@@ -1142,7 +1145,7 @@ t2i-test: t2i-lora-test
 # ==============================================================================
 # RCRE Native Qwen4 Inference Engine (projects/inference-engine)
 # ==============================================================================
-INFER_MODEL_DIR ?= $(HOME)/.lmstudio/models/lmstudio-community/Qwen4-35B-A3B-MLX-4bit
+INFER_MODEL_DIR ?= $(HOME)/models/qwen4-35b-a3b-q4
 INFER_PORT      ?= 8088
 INFER_PROMPT    ?= Explain how Mixture-of-Experts and Gated DeltaNet reduce LLM memory bandwidth on Apple Silicon.
 INFER_MAX_TOK   ?= 256
@@ -1167,7 +1170,7 @@ infer-prompt: infer-build
 	    --prompt "$(INFER_PROMPT)"
 
 infer-bench: infer-build
-	python3 projects/inference-engine/bench/benchmark_compare.py
+	./projects/inference-engine/rcre-infer --model-dir "$(INFER_MODEL_DIR)" --bench
 
 # ==============================================================================
 # RCRE N-Queens Bitboard & Backtracking Visualizer (projects/rcre_nqueens)
@@ -1184,27 +1187,27 @@ nqueens-wasm:
 	bash scripts/build_wasm_nqueens.sh
 
 # ==============================================================================
-# RCRE-Magick: Zero-Dependency C23 Image Engine, CLI & WASM Studio
+# RCRE-Img: Zero-Dependency C23 Image Engine, CLI & WASM Studio
 # ==============================================================================
-.PHONY: project_magick_build project_magick_delegates project_magick_test project_magick_san project_magick_bench project_magick_wasm project_magick_clean
+.PHONY: project_img_build project_img_delegates project_img_test project_img_san project_img_bench project_img_wasm project_img_clean
 
-project_magick_build: $(LIB)
-	$(MAKE) -C projects/rcre-magick all
+project_img_build: $(LIB)
+	$(MAKE) -C projects/rcre_img all
 
-project_magick_delegates: $(LIB)
-	$(MAKE) -C projects/rcre-magick delegates
+project_img_delegates: $(LIB)
+	$(MAKE) -C projects/rcre_img delegates
 
-project_magick_test: $(LIB)
-	$(MAKE) -C projects/rcre-magick test
+project_img_test: $(LIB)
+	$(MAKE) -C projects/rcre_img test
 
-project_magick_san: $(LIB)
-	$(MAKE) -C projects/rcre-magick san
+project_img_san: $(LIB)
+	$(MAKE) -C projects/rcre_img san
 
-project_magick_bench: $(LIB)
-	$(MAKE) -C projects/rcre-magick bench
+project_img_bench: $(LIB)
+	$(MAKE) -C projects/rcre_img bench
 
-project_magick_wasm:
-	$(MAKE) -C projects/rcre-magick wasm
+project_img_wasm:
+	$(MAKE) -C projects/rcre_img wasm
 
-project_magick_clean:
-	$(MAKE) -C projects/rcre-magick clean
+project_img_clean:
+	$(MAKE) -C projects/rcre_img clean

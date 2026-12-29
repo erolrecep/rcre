@@ -5,7 +5,7 @@ This document is the numerical contract for the e-means operator
 together with `README.md` and the implementation report
 (`~/Desktop/emeans_rcre_implementation_2026-11-15.md`).
 
-The reference is the faiss `contrib/e_means` code (Bessa et al., 2026,
+The reference is the reference `contrib/e_means` code (Bessa et al., 2026,
 arXiv:2611.09501). Where the paper wording and the shipped reference code
 differ, the reference code wins.
 

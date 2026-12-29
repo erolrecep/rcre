@@ -6,7 +6,7 @@
  * the compensated-reduction comparison at a size where naive accumulation
  * measurably drifts (n = 2^20, alternating sign-magnitude pairs). The
  * per-release bar (docs/benchmarks.md) is:
- *   - dgemm  >= 80% of OpenBLAS on the same core (H2 will close the gap;
+ *   - dgemm  >= 80% of BLAS on the same core (H2 will close the gap;
  *     H0 reports the blocked-scalar baseline);
  *   - ddot/axpy/scale: vector/scalar speedup >= 3x (memory-bound ops);
  *   - Neumaier: accurate to floor at n = 2^20 (naive drifts ~1e-11).

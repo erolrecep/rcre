@@ -17,7 +17,7 @@ Unlike the unit benchmarks in `examples/`, each project here is a fully function
 | **`rcre-perf`** | [`c_performance/`](c_performance/) | Systems microarchitecture, cache hierarchy, strided view & SIMD benchmark suite | Memory Arenas, ShapeTracker Views, HAL SIMD Dispatch, Perfetto Telemetry |
 | **`rcre-sr`** | [`document_super_resolution/`](document_super_resolution/) | Document image super-resolution, Wiener deconvolution, Lanczos-3 & adaptive OCR pipeline | Separable Lanczos-3 / Bicubic, Wiener Deconvolution (2D FFT), Guided Denoise, CLAHE, Otsu & Adaptive Threshold |
 | **`rcre-wavelet`** | [`wavelet_compression/`](wavelet_compression/) | Reversible multi-resolution integer wavelet image codec (lossless to 32x lossy) | LeGall 5/3 Integer Lifting, 2D DWT Pyramid, Dead-Zone Quant, Run-Length Codec |
-| **`rcre-xgb`** | [`rcre_xgb/`](rcre_xgb/) | XGBoost-style regularized second-order gradient boosted decision trees | Quantile Histograms, Newton Updates, Missing NaN Routing, Flat-Array Predictor |
+| **`rcre-gbdt`** | [`rcre_gbdt/`](rcre_gbdt/) | second-order regularized regularized second-order gradient boosted decision trees | Quantile Histograms, Newton Updates, Missing NaN Routing, Flat-Array Predictor |
 | **`rcre-omnisearch`** | [`omnisearch_hash/`](omnisearch_hash/) | 30M multimodal vector search & LSH hash engine for mixed text and images | L2 Spherical Normalization, Random Hyperplanes, Arena Hash Table, SIMD ADC |
 | **`rcre-galton`** | [`rcre_galtonboard/`](rcre_galtonboard/) | High-speed Galton Board (Quincunx) flow simulator, Bernoulli trials & Central Limit Theorem | xoshiro256** PRNG, SIMD Bit-Level Popcount, Dynamic Histograms, Chi-Square Goodness-of-Fit, WebAssembly Canvas2D |
 | **`rcre-emeans`** | [`rcre_emeans/`](rcre_emeans/) | Fast mini-batch EMA k-means clustering with scaling-law recipes & dead-cluster revival | EMA Updates, Gumbel-Max Revival, Dual-Kernel Argmin, ThreadPool Determinism |
@@ -25,7 +25,7 @@ Unlike the unit benchmarks in `examples/`, each project here is a fully function
 | **`rcre-gen-studio`** | [`rcre_gen_studio/`](rcre_gen_studio/) | End-to-end generative & vision AI studio (ConvAE, ConvVAE, Diffusion Tiny U-Net, ViT, DiT) | Tensor Tape Autograd, Reparameterization, DDPM/DDIM, Batched MHSA, AdaLN-Zero, PNG/SafeTensors |
 | **`rcre-server-bench`** | [`rcre_server_vs_go_benchmark/`](rcre_server_vs_go_benchmark/) | High-performance C23 HTTP/1.1 kqueue reactor vs Go 1.27 web server benchmark | Zero-malloc SPSC kqueue reactor, BM25 Index, GBDT Inference, Arena Allocator |
 | **`rcre-cam-stream`** | [`rcre_cam_stream/`](rcre_cam_stream/) | Zero-copy camera stream & live studio with GPU shaders & lock-free SPSC ring buffer | SPSC Atomic Ring, AVFoundation/V4L2 HAL, OpenGL 3.3 Fragment Filters, Snapshot Codec |
-| **`rcre-magick`** | [`rcre-magick/`](rcre-magick/) | Zero-dependency C23 GraphicsMagick-class image engine, CLI, strip-streaming DAG & 55.3 KB WASM SIMD128 studio | RGBA-in-Register NEON/WASM SIMD, 16 GM Filters, Separable Blur, Strip Streaming, e-Means Palette, EXIF, QR, Sixel/Kitty |
+| **`rcre-img`** | [`rcre-img/`](rcre-img/) | Zero-dependency C23 zero-dependency raster image engine, CLI, strip-streaming DAG & 55.3 KB WASM SIMD128 studio | RGBA-in-Register NEON/WASM SIMD, 16 GM Filters, Separable Blur, Strip Streaming, e-Means Palette, EXIF, QR, Sixel/Kitty |
 
 ---
 
@@ -34,7 +34,7 @@ Unlike the unit benchmarks in `examples/`, each project here is a fully function
 A zero-dependency CLI application to index folders of photos and search visually similar images in sub-millisecond query time.
 
 ### Key Capabilities
-* **Zero Deep-Learning Dependencies**: No PyTorch, no ONNX, no Python runtimes.
+* **Zero Deep-Learning Dependencies**: No C23, no ONNX, no Python runtimes.
 * **Deterministic 64-D Spatial Pyramid Descriptors**: Extracts regional color moments and Sobel contour energies across $4 \times 4$ spatial grid cells.
 * **Logarithmic Proximity Graph Retrieval**: Powered by RCRE's in-memory HNSW index.
 * **Zero Heap Allocations in Hot Paths**: Feature extraction and vector searching run entirely inside 64-byte aligned linear scratchpad memory arenas (`RCRE_Arena`).
@@ -76,14 +76,14 @@ make project_facex_demo
 
 ## 3. `rcre-mobilenet` (MobileNet CIFAR-100 Inference & Training Pipeline)
 
-A zero-heap, sub-4ms MobileNet inference engine and PyTorch training pipeline on CIFAR-100 ($32 \times 32$ image classification) implemented in ISO C23.
+A zero-heap, sub-4ms MobileNet inference engine and C23 training pipeline on CIFAR-100 ($32 \times 32$ image classification) implemented in ISO C23.
 
 ### Key Capabilities
 * **Zero-Heap Allocations**: Entire inference graph runs inside linear memory arenas (`RCRE_Arena`) with zero runtime heap allocations.
 * **Zero-Cost Edge BatchNorm Folding**: Fuses BatchNorm scale and shift directly into Conv2D and Depthwise Conv weights and biases.
 * **SIMD Hardware Acceleration**: Pointwise convolutions accelerated via ARM NEON / AVX2 `axpy_f32`, and linear head accelerated via `dot_f32`.
 * **High-Throughput Sub-4ms Latency**: Executes forward pass in ~3.24 ms (>300 FPS) on Apple Silicon CPU.
-* **End-to-End Pipeline**: Includes full PyTorch training script with learning rate scheduling, model checkpointing, weight export, and test sample generation.
+* **End-to-End Pipeline**: Includes full C23 training script with learning rate scheduling, model checkpointing, weight export, and test sample generation.
 
 ### Quick Start
 ```bash
@@ -207,7 +207,7 @@ For complete CLI documentation, mathematical formulas, and benchmark tables, see
 
 ---
 
-## 8. `rcre-xgb` (XGBoost-Style Gradient Boosted Decision Trees)
+## 8. `rcre-gbdt` (GBDT-Style Gradient Boosted Decision Trees)
 
 A pure C23, zero-dependency second-order gradient boosted decision tree engine implementing regularized Newton updates, histogram-based split finding, missing value default direction learning, and flat-array zero-allocation inference.
 
@@ -223,22 +223,22 @@ A pure C23, zero-dependency second-order gradient boosted decision tree engine i
 ### Quick Start
 ```bash
 # Compile library, CLI, tests, and benchmarks:
-make -C projects/rcre_xgb all
+make -C projects/rcre_gbdt all
 
 # Run complete 55-check verification suite:
-make project_xgb_test
+make project_gbdt_test
 
 # Run synthetic regression + binary classification demo:
-make project_xgb_demo
+make project_gbdt_demo
 
 # Run scaling, per-stage timing, and RCRE parity benchmarks:
-make project_xgb_bench
+make project_gbdt_bench
 
 # Train on a custom CSV dataset:
-./projects/rcre_xgb/bin/xgb_cli train data.csv --task binary --label 3 --rounds 50 --depth 4 --eta 0.3 --out model.rcxg
+./projects/rcre_gbdt/bin/gbdt_cli train data.csv --task binary --label 3 --rounds 50 --depth 4 --eta 0.3 --out model.rcxg
 ```
 
-For complete design documents, benchmark tables, and CLI guides, see [`projects/rcre_xgb/xgboost_report.md`](rcre_xgb/xgboost_report.md).
+For complete design documents, benchmark tables, and CLI guides, see [`projects/rcre_gbdt/gbdt_report.md`](rcre_gbdt/gbdt_report.md).
 
 ---
 
@@ -342,7 +342,7 @@ A high-performance ISO C23 implementation of modern non-linear dimensionality re
 * **PaCMAP 3-Tier Multi-Scale Annealing**: Dynamic loss scheduling across neighbor pairs, mid-near pairs ($k \dots 6k$), and further pairs, preserving both local cluster boundaries and global inter-cluster topologies.
 * **Step-by-Step Interactive Untangling**: Incremental `rcre_manifold_step()` engine allowing real-time animation frames in browser WebAssembly playgrounds or terminal ASCII visualizers.
 * **100% Linear Arena Allocation**: Zero heap fragmentation; all graphs, CSR edges, and Quadtree pools are allocated inside 64-byte aligned `RCRE_Arena`.
-* **Zero Runtime Dependencies**: No Python, no BLAS/LAPACK, no PyTorch, no C++ runtime.
+* **Zero Runtime Dependencies**: No Python, no BLAS/dense direct, no C23, no C++ runtime.
 
 ### Quick Start
 ```bash
@@ -474,21 +474,21 @@ For full documentation and control shortcuts, see [`projects/rcre_cam_stream/REA
 
 ---
 
-## 16. `rcre-magick` (Zero-Dependency C23 Image Engine, CLI & WASM Studio)
+## 16. `rcre-img` (Zero-Dependency C23 Image Engine, CLI & WASM Studio)
 
-A full, production-grade GraphicsMagick-class image engine built natively on **RCRE v2.7.0** — replacing the archived `rcvc` codebase with a 64-byte-aligned RGBA `float32` internal pipeline, hardware-specialized SIMD128 kernels, true separable Gaussian blur (zero `RotateImage` transpositions), fused strip-streaming DAG execution, opt-in native codecs (`libpng`/`libjpeg`/`libtiff`/`libwebp`), and a **55.3 KB gzipped WebAssembly SIMD128 browser studio**.
+A full, production-grade zero-dependency raster image engine built natively on **RCRE v2.7.0** — replacing the archived `rcvc` codebase with a 64-byte-aligned RGBA `float32` internal pipeline, hardware-specialized SIMD128 kernels, true separable Gaussian blur (zero `RotateImage` transpositions), fused strip-streaming DAG execution, opt-in native codecs (`libpng`/`libjpeg`/`libtiff`/`libwebp`), and a **55.3 KB gzipped WebAssembly SIMD128 browser studio**.
 
 ### Quick Start
 ```bash
-make project_magick_build     # Zero-dependency native CLI (bin/rcre-magick)
-make project_magick_delegates # With +libpng +libjpeg +libtiff +libwebp (bin/rcre-magick-full)
-make project_magick_test      # 11/11 unit tests + 8/8 GM 1.3.x conformance PSNR gates
-make project_magick_san       # ASan + UBSan clean (0 leaks, 0 UB)
-make project_magick_bench     # 4K in-process kernel + streaming vs eager benchmark
-make project_magick_wasm      # Build web/rcre_magick.wasm (55.3 KB gzip)
+make project_img_build     # Zero-dependency native CLI (bin/rcre-img)
+make project_img_delegates # With +libpng +libjpeg +libtiff +libwebp (bin/rcre-img-full)
+make project_img_test      # 11/11 unit tests + 8/8 GM 1.3.x conformance PSNR gates
+make project_img_san       # ASan + UBSan clean (0 leaks, 0 UB)
+make project_img_bench     # 4K in-process kernel + streaming vs eager benchmark
+make project_img_wasm      # Build web/rcre_img.wasm (55.3 KB gzip)
 ```
 
-For full architecture diagrams, copy-pasteable recipes, measured benchmarks, and the interactive browser studio guide, see [**`rcre-magick-guideline.md`**](../rcre-magick-guideline.md) and [`projects/rcre-magick/README.md`](rcre-magick/README.md).
+For full architecture diagrams, copy-pasteable recipes, measured benchmarks, and the interactive browser studio guide, see [**`docs/image_engine.md`**](../docs/image_engine.md) and [`projects/rcre-img/README.md`](rcre-img/README.md).
 
 
 

@@ -21,7 +21,7 @@
  *    ||Au - b||inf / ||b||inf <= 1e-13 (A = 7-point stencil via
  *    rcre_pde_stencil7_f64) and the solution BIT-IDENTICAL across
  *    pool sizes {NULL, 1, 2, 4, 8, 18}. Cross-check against an
- *    external DST-I reference (numpy fixture, irregular 33x31x29)
+ *    external DST-I reference (npy_ref fixture, irregular 33x31x29)
  *    within 1e-12 relative. The cross-MACHINE bit-reproducibility
  *    half of the game-plan bar is deferred to the RPi5 device
  *    (measured there when the runner is registered; same binary,
@@ -450,7 +450,7 @@ static void test_poisson3d_256(void) {
     free(a);
 }
 
-/* irregular 33x31x29 cross-check against the numpy DST-I fixture */
+/* irregular 33x31x29 cross-check against the npy_ref DST-I fixture */
 static void test_poisson3d_fixture(void) {
     printf("test_poisson3d_fixture:\n");
     const size_t nx = 33, ny = 31, nz = 29;
@@ -486,7 +486,7 @@ static void test_poisson3d_fixture(void) {
             double d = fabs(u[i] - ufix[i]) / scale;
             if (d > err) err = d;
         }
-        printf("  [33x31x29 vs numpy DST-I fixture] max rel err = %.3e\n", err);
+        printf("  [33x31x29 vs npy_ref DST-I fixture] max rel err = %.3e\n", err);
         CHECK(nonfinite == 0, "no non-finite values (NaN-aware gate)");
         CHECK(err <= 1e-12, "irregular grid matches external reference");
     } else {

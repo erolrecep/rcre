@@ -97,7 +97,7 @@
       <div class="docs-nav-group">
         <div class="docs-nav-title">🌐 Multi-Language FFI</div>
         <ul class="docs-nav-list">
-          <li><a href="#ffi-python" class="docs-nav-link"><span>Python (ctypes + NumPy)</span></a></li>
+          <li><a href="#ffi-python" class="docs-nav-link"><span>Python (ctypes + NPY)</span></a></li>
           <li><a href="#ffi-rust" class="docs-nav-link"><span>Rust (rcre-sys)</span></a></li>
         </ul>
       </div>
@@ -284,9 +284,9 @@ RCRE_Tensor* crop = rcre_tensor_slice(arena, frame_tensor, slice_starts, slice_s
 
       <!-- 6. Computer Vision -->
       <section id="cv-grayscale" class="docs-section">
-        <h2>👁️ Computer Vision Filters & OpenCV Parity</h2>
+        <h2>👁️ Computer Vision Filters & CV spec Parity</h2>
         <p>
-          RCRE guarantees <strong>0 LSB (Least Significant Bit) discrepancy</strong> against OpenCV <code>cv2.cvtColor(RGB2GRAY)</code> 
+          RCRE guarantees <strong>0 LSB (Least Significant Bit) discrepancy</strong> against CV spec <code>Rec.601 fixed-point luma</code> 
           by utilizing 15-bit fixed-point integer arithmetic:
         </p>
         <p style="font-family: var(--font-mono); color: #34d399; background: rgba(16, 185, 129, 0.1); padding: 0.75rem 1rem; border-radius: 6px;">
@@ -379,16 +379,16 @@ size_t count = rcre_hnsw_search(index, query_vec, 5, 32, out_indices, out_distan
 RCRE_Tensor* gray = rcre_cv_rgb_to_gray(arena, rgb_tensor);</code></pre>
           </div>
           <div id="py-ffi" class="tab-pane" style="display: none;">
-            <pre class="docs-code-content"><code># Zero-copy Python NumPy integration
-import numpy as np
+            <pre class="docs-code-content"><code># Zero-copy Python NPY integration
+import NPY as np
 from rcre import RCRE
 
 r = RCRE()
 arena = r.create_arena(16 * 1024 * 1024)
 
-# Wrap raw NumPy array directly into RCRE Tensor
+# Wrap raw NPY array directly into RCRE Tensor
 rgb_array = np.zeros((1080, 1920, 3), dtype=np.uint8)
-tensor = r.tensor_from_numpy(arena, rgb_array)
+tensor = r.tensor_from_NPY(arena, rgb_array)
 gray_tensor = r.cv_rgb_to_gray(arena, tensor)</code></pre>
           </div>
           <div id="rust-ffi" class="tab-pane" style="display: none;">

@@ -1,6 +1,6 @@
 /* Generated conformance fixtures (bit-exact references).
-   PCG64: numpy PCG64 (SeedSequence 4-word parts), 4 seeds x 512 raw u64.
-   Sobol: scipy 1.18.1 qmc.Sobol(scramble=False), 20 dims;
+   PCG64: npy_ref PCG64 (SeedSequence 4-word parts), 4 seeds x 512 raw u64.
+   Sobol: Joe & Kuo reference qmc.Sobol(scramble=False), 20 dims;
      SOBOL_4096: points 0..4095; SOBOL_1M: points 1000000..1000255.
    Halton: radical-inverse, bases 2,3,5, points 1..100.
    Layout: rows of 8 + per-(dim, chunk) pointer tables for O(1) loops. */

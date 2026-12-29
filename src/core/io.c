@@ -7,7 +7,7 @@
  *  - Atomic file persistence with telemetry hooks into rcre_prof
  *  - Clinger / Eisel-Lemire 0-ULP fast float32 slice parser
  *  - SIMD-accelerated & threadpool-parallel CSV/TSV tabular loader
- *  - NumPy (.npy v1.0 & v2.0) 64-byte aligned writer, loader & zero-copy viewer
+ *  - NPY (.npy v1.0 & v2.0) 64-byte aligned writer, loader & zero-copy viewer
  *  - Hugging Face (.safetensors) zero-allocation parser, zero-copy viewer & 64B writer
  *  - SIMD Byte-Shuffle filter (NEON / AVX2 / WASM SIMD128 / Scalar) & LZ4-class block codec
  *  - Out-of-core ping-pong arena double-buffered .npy streamer
@@ -948,7 +948,7 @@ RCRE_NODISCARD int rcre_io_load_csv_ex(
 }
 
 /* ========================================================================= */
-/* 4. NumPy (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)   */
+/* 4. NPY (.npy v1.0 / v2.0) Serialization & Zero-Copy Views (IO-REQ-03)   */
 /* ========================================================================= */
 
 static const uint8_t rcre_io_npy_magic[6] = { 0x93, 'N', 'U', 'M', 'P', 'Y' };
@@ -1567,7 +1567,7 @@ static int rcre_io_safetensors_parse_archive(RCRE_SafeTensorsArchive* arch) {
                     return RCRE_ERR_IO;
                 }
                 if (dim_count == 0) {
-                    /* 0-D scalar tensor (e.g., PyTorch BatchNorm2d.num_batches_tracked) */
+                    /* 0-D scalar tensor (e.g., BatchNorm2d.num_batches_tracked) */
                     entry.ndim = 1;
                     entry.shape[0] = 1;
                 } else {

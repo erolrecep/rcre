@@ -2,7 +2,7 @@
  *
  * Measured bars (docs/hpc.md 11): wall time per problem + rate.
  * -O3, M5 Max. The iteration/accuracy bars live in tests/test_h8.c
- * (vs the scipy fixture); this benchmark is the speed side.
+ * (vs the math ref fixture); this benchmark is the speed side.
  */
 #include "rcre.h"
 

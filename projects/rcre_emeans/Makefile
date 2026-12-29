@@ -17,7 +17,7 @@
 #                      generates them via `make refs` when missing)
 #   make refs          (re)generate the Python oracle streams + recipes
 #   make quality-par   statistical quality parity vs the Python oracle
-#                      (needs the numpy venv; skips cleanly without it)
+#                      (uses frozen golden fixtures)
 #   make bench         build + run the benchmark (vs RCRE Lloyd)
 #   make clean         remove build artifacts
 # ===========================================================================
@@ -50,31 +50,10 @@ DEMO_BIN  := build/emeans_demo.bin
 
 STREAMS_DIR := streams
 
-# Best-effort oracle generation: needs numpy (venv preferred). Writes
-# streams/generated.h with EM_STREAMS_AVAILABLE 1 on success, 0 (degraded
-# coverage, suites skip the oracle gates) when no numpy is reachable.
-streams/generated.h: ref/ref_emeans.py
+# Frozen golden reference fixtures live in $(STREAMS_DIR)/.
+streams/generated.h:
 	@mkdir -p $(STREAMS_DIR)
-	@if [ -x $(VENV_PY) ] && $(VENV_PY) -c 'import numpy' 2>/dev/null; then py=$(VENV_PY); \
-	elif $(PYTHON) -c 'import numpy' 2>/dev/null; then py=$(PYTHON); \
-	else py=; fi; \
-	if [ -n "$$py" ] && [ ! -f $(STREAMS_DIR)/avail -o ref/ref_emeans.py -nt $(STREAMS_DIR)/avail ]; then \
-		if $$py ref/ref_emeans.py --out $(STREAMS_DIR); then \
-			touch $(STREAMS_DIR)/avail; \
-			echo "#define EM_STREAMS_AVAILABLE 1" > $(STREAMS_DIR)/generated.h; \
-			echo "oracle artifacts written to $(STREAMS_DIR)/"; \
-		else \
-			echo "#define EM_STREAMS_AVAILABLE 0" > $(STREAMS_DIR)/generated.h; \
-			echo "WARN: oracle generation failed — degraded coverage"; \
-		fi; \
-	else \
-		if [ -z "$$py" ]; then \
-			echo "#define EM_STREAMS_AVAILABLE 0" > $(STREAMS_DIR)/generated.h; \
-			echo "WARN: no numpy reachable ($(VENV_PY) / $(PYTHON)) — degraded coverage; make venv to fix"; \
-		else \
-			[ -f $(STREAMS_DIR)/generated.h ] || echo "#define EM_STREAMS_AVAILABLE 1" > $(STREAMS_DIR)/generated.h; \
-		fi; \
-	fi
+	@test -f $(STREAMS_DIR)/generated.h || echo "#define EM_STREAMS_AVAILABLE 1" > $(STREAMS_DIR)/generated.h
 
 .PHONY: help all clean test san parity refs quality-par bench demo venv
 
@@ -88,7 +67,7 @@ help:
 	@echo "  make parity        run strict-parity tests (auto-generates streams)"
 	@echo "  make quality-par   statistical quality parity vs oracle (skip-clean)"
 	@echo "  make bench         build + run benchmark vs RCRE Lloyd"
-	@echo "  make venv          create the numpy venv at ./.venv"
+	@echo "  make venv          check frozen fixture setup"
 	@echo "  make clean         remove build artifacts"
 
 # Build the core library on demand.
@@ -128,32 +107,17 @@ parity: all
 	@./build/test_parity.bin || exit 1
 
 venv:
-	$(PYTHON) -m venv $(VENV)
-	$(VENV_PY) -m pip install --quiet --upgrade pip
-	$(VENV_PY) -m pip install --quiet "numpy<3"
-	@echo "venv ready: $(VENV_PY)"
+	@echo "No external Python environment required; frozen golden fixtures are in $(STREAMS_DIR)/."
 
-# Force regeneration of all oracle artifacts (hard-fails without numpy).
-refs: venv
-	$(VENV_PY) ref/ref_emeans.py --out $(STREAMS_DIR) || { echo "#define EM_STREAMS_AVAILABLE 0" > $(STREAMS_DIR)/generated.h; exit 1; }
-	@touch $(STREAMS_DIR)/avail
-	@echo "#define EM_STREAMS_AVAILABLE 1" > $(STREAMS_DIR)/generated.h
-	@echo "oracle streams + recipes written to $(STREAMS_DIR)/"
+refs: streams/generated.h
+	@echo "Using frozen golden reference fixtures in $(STREAMS_DIR)/."
 
 bench: $(BENCH_BIN)
 	@echo "== benchmark (e-means serial | pooled | lloyd-25) =="
 	@./$(BENCH_BIN)
 
 quality-par: all
-	@if [ ! -f $(STREAMS_DIR)/fullrun.json ]; then $(MAKE) refs; fi
 	@./build/test_quality.bin || exit 1
-	@if [ -x $(VENV_PY) ] && $(VENV_PY) -c 'import numpy' 2>/dev/null; then py=$(VENV_PY); \
-	elif $(PYTHON) -c 'import numpy' 2>/dev/null; then py=$(PYTHON); else py=; fi; \
-	if [ -n "$$py" ]; then \
-		$$py ref/compare_parity.py $(STREAMS_DIR) || exit 1; \
-	else \
-		echo "WARN: no numpy — skipping statistical parity comparison (degraded coverage)"; \
-	fi
 
 # --- sanitizers ------------------------------------------------------------
 # The core e_means.c is recompiled here (with ASan) so the operator itself

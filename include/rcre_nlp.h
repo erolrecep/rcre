@@ -11,7 +11,7 @@
  *   - NLP-REQ-02: Flat CSR-layout arena BM25 inverted index (RCRE_BM25Index)
  *                 and deterministic Reciprocal Rank Fusion (rcre_nlp_rrf_fuse)
  *                 for hybrid lexical + HNSW vector search.
- *   - NLP-REQ-03: Scikit-Learn-parity TF-IDF vectorizer (RCRE_TfidfVectorizer)
+ *   - NLP-REQ-03: Standard smooth/sublinear TF-IDF vectorizer (RCRE_TfidfVectorizer)
  *                 emitting 64-byte aligned RCRE_CSRMatrix, plus lock-free signed
  *                 Feature Hashing (Weinberger trick).
  *   - NLP-REQ-04: Flat-table DFA Aho-Corasick multi-pattern matcher & single-pass
@@ -207,7 +207,7 @@ RCRE_NODISCARD int rcre_nlp_rrf_fuse(
 );
 
 /* ========================================================================= */
-/* 3. Scikit-Learn Parity TF-IDF Vectorizer & Feature Hashing (NLP-REQ-03)   */
+/* 3. Standard TF-IDF Vectorizer & Signed Feature Hashing (NLP-REQ-03)       */
 /* ========================================================================= */
 
 typedef enum RCRE_NlpNorm {

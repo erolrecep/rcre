@@ -33,7 +33,7 @@ def build_vocab(rng: random.Random) -> list[str]:
         "bandwidth", "roofline", "profile", "telemetry", "benchmark", "server",
         "client", "request", "response", "header", "payload", "json", "utf8",
         "codec", "compress", "quantize", "neural", "attention", "transformer",
-        "gradient", "descent", "entropy", "softmax", "sigmoid", "eigen",
+        "gradient", "descent", "entropy", "softmax", "sigmoid", "spectrum",
         "fourier", "wavelet", "convolution", "filter", "sobel", "resize",
         "bilinear", "homography", "optical", "flow", "cluster", "kmeans",
         "manifold", "umap", "tsne", "pca", "svd", "cholesky", "krylov",

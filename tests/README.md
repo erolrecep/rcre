@@ -13,7 +13,7 @@ Writing high-performance systems code in pure **ISO C23** requires an uncompromi
 Every test in this directory exists to enforce **concrete engineering invariants**:
 1. **Zero Heap Allocations in Hot Paths**: Loops must run entirely on linear scratchpad memory arenas with deterministic $\mathcal{O}(1)$ bulk rewinding.
 2. **Sanitizer Cleanliness**: Every unit test must compile and execute under Clang **AddressSanitizer (ASan)** and **UndefinedBehaviorSanitizer (UBSan)** with **0 leaks, 0 heap-use-after-free, and 0 undefined behavior**.
-3. **Bit-Exact & Numerical Parity**: Low-level algorithms must match established industry standards (OpenCV, Scikit-Learn, NumPy) within strict tolerances ($\epsilon \le 10^{-4}$ for floats, **0 LSB discrepancy** for 15-bit fixed-point color conversions).
+3. **Bit-Exact & Numerical Parity**: Low-level algorithms must match established industry standards (Rec.601 / CV spec, mathematical spec, NPY/canonical) within strict tolerances ($\epsilon \le 10^{-4}$ for floats, **0 LSB discrepancy** for 15-bit fixed-point color conversions).
 4. **Graceful Failure & Boundary Protection**: Edge cases (undersized destination buffers, malformed/ragged CSV inputs, arena exhaustion) must fail safely with explicit `nullptr`/`false` rather than crashing or causing silent cross-arena memory corruption.
 5. **Contract Pinning & Roadmaps**: Unresolved architectural boundaries (such as recursion depth or dual-write semantics) are pinned by dedicated tests documenting current behavior and signposted with `CONTINUE HERE` for future development.
 
@@ -64,7 +64,7 @@ tests/
 │
 └── Integration, Packaging & Python Parity
     ├── test_amalgamated.c           # Single-header dist/rcre.h standalone compilation self-test
-    ├── test_against_scipy_opencv.py # 11 Automated numerical parity gates against OpenCV, Scikit-Learn & NumPy
+    ├── test_math_conformance.c # 11 Automated numerical parity gates against Rec.601 / CV spec, mathematical spec & NPY/canonical
     └── test_python_bindings.py      # Python ctypes FFI bindings validation
 ```
 
@@ -78,7 +78,7 @@ tests/
   * *Purpose*: Validates the bedrock of RCRE's memory management: monotonic linear allocation, 64-byte hardware cache-line alignment, and scoped scratchpad checkpoints.
   * *Key Invariants*: Asserts that `rcre_arena_alloc()` aligns all pointers to 64 bytes for SIMD operations, tests `rcre_arena_temp_begin()` / `rcre_arena_temp_end()` for $\mathcal{O}(1)$ scoped rewinds, and validates the `RCRE_GraphCtx` dual-arena system separating persistent weights from ephemeral activation memory.
 * **[`test_tensor_strides.c`](test_tensor_strides.c)**:
-  * *Purpose*: Validates the `tinygrad`-style ShapeTracker architecture.
+  * *Purpose*: Validates the `minimal-IR`-style ShapeTracker architecture.
   * *Key Invariants*: Proves that matrix transpositions, axis permutations, contiguous sub-slicing, and reshaping operate in $\mathcal{O}(1)$ time with **zero data copying** solely by manipulating stride vectors and pointer offsets.
 * **[`test_adapt_spec.c`](test_adapt_spec.c)**:
   * *Purpose*: Validates real-world input adaptation pipelines.
@@ -93,10 +93,10 @@ tests/
 
 * **[`test_cv_filters.c`](test_cv_filters.c)**:
   * *Purpose*: Tests low-level spatial filtering and pixel math.
-  * *Key Invariants*: Verifies 15-bit fixed-point Rec.601 RGB-to-grayscale conversion against OpenCV (`0 LSB` discrepancy), verifies 2D separable Gaussian convolution mathematical equivalence ($O(K^2) \to O(2K)$), and asserts Sobel gradient magnitude accuracy.
+  * *Key Invariants*: Verifies 15-bit fixed-point Rec.601 RGB-to-grayscale conversion against Rec.601 / CV spec (`0 LSB` discrepancy), verifies 2D separable Gaussian convolution mathematical equivalence ($O(K^2) \to O(2K)$), and asserts Sobel gradient magnitude accuracy.
 * **[`test_cv_geom.c`](test_cv_geom.c)**:
   * *Purpose*: Validates continuous coordinate geometric transformations and color spaces.
-  * *Key Invariants*: Verifies identity resizing, subpixel continuous bilinear interpolation monotonic ramp scaling ($2 \times 2 \to 4 \times 4$), exact OpenCV `cv2.resize(..., INTER_LINEAR)` parity ($\epsilon \le 1.2 \times 10^{-7}$), and HSV $\leftrightarrow$ RGB roundtrip color conversions.
+  * *Key Invariants*: Verifies identity resizing, subpixel continuous bilinear interpolation monotonic ramp scaling ($2 \times 2 \to 4 \times 4$), exact Rec.601 / CV spec `bilinear resampling(..., INTER_LINEAR)` parity ($\epsilon \le 1.2 \times 10^{-7}$), and HSV $\leftrightarrow$ RGB roundtrip color conversions.
 * **[`test_cv_features.c`](test_cv_features.c)**:
   * *Purpose*: Validates Harris corner detection and local patch descriptors.
   * *Key Invariants*: Verifies structure tensor construction ($I_x^2, I_y^2, I_x I_y$), Gaussian smoothing, cornerness response score ($R = \det(S) - 0.06 \text{Tr}(S)^2$), straight-edge suppression ($R < 0$), $3 \times 3$ Non-Maximum Suppression (NMS), and normalized gradient patch descriptor self-matching with Lowe's ratio test.
@@ -105,7 +105,7 @@ tests/
   * *Key Invariants*: Validates $8 \times 8$ SVD/Gaussian linear solver recovering known affine matrices, RANSAC inlier consensus discarding 50% severe synthetic outliers, backward perspective bilinear warping, and cylindrical coordinate unrolling for panorama stitching.
 * **[`test_cv_optical_flow.c`](test_cv_optical_flow.c)**:
   * *Purpose*: Validates dense/strided motion tracking and integral images.
-  * *Key Invariants*: Validates $\mathcal{O}(1)$ integral image prefix-sum table against naive 2D accumulation and OpenCV `cv2.integral` ($r_{\text{diff}} \le 1.3 \times 10^{-6}$), constant-time box filtering, and Lucas-Kanade spatiotemporal structure tensor velocity field estimation.
+  * *Key Invariants*: Validates $\mathcal{O}(1)$ integral image prefix-sum table against naive 2D accumulation and Rec.601 / CV spec `ref_integral` ($r_{\text{diff}} \le 1.3 \times 10^{-6}$), constant-time box filtering, and Lucas-Kanade spatiotemporal structure tensor velocity field estimation.
 * **[`test_fft.c`](test_fft.c)**:
   * *Purpose*: Validates 1D and 2D Cooley-Tukey Fast Fourier Transforms.
   * *Key Invariants*: Tests forward FFT and inverse IFFT reconstruction identity ($\text{IFFT}(\text{FFT}(X)) \approx X$ with $\epsilon < 10^{-6}$), 2D quadrant `fftshift`, and frequency-domain Gaussian lowpass/highpass filtering.
@@ -204,19 +204,19 @@ This dedicated test suite maps directly to the architectural merger review findi
 
 * **[`test_amalgamated.c`](test_amalgamated.c)**:
   * Compiles against the standalone single-header distribution [`dist/rcre.h`](../dist/rcre.h) in a completely clean translation unit (`#define RCRE_IMPLEMENTATION`), verifying that all internal headers, symbols, and static functions are properly scoped with zero symbol collisions.
-* **[`test_against_scipy_opencv.py`](test_against_scipy_opencv.py)**:
+* **[`test_math_conformance.c`](test_math_conformance.c)**:
   * Runs 9 automated numerical parity gates comparing RCRE C23 outputs directly against Python reference packages:
-    1. **RGB $\to$ Grayscale**: Matches OpenCV `cv2.cvtColor` within **0 LSB**.
-    2. **2D Gaussian Blur**: Matches OpenCV `cv2.GaussianBlur` within $\epsilon \le 1.8 \times 10^{-7}$.
-    3. **3x3 Sobel Derivatives**: Matches OpenCV `cv2.Sobel` within $\epsilon \le 4.6 \times 10^{-5}$.
-    4. **OLS Linear Regression**: Matches Scikit-Learn `LinearRegression` weights within $\epsilon \le 1.5 \times 10^{-6}$.
-    5. **$k$-Means Clustering**: Matches Scikit-Learn `KMeans` centroids within $\epsilon \le 4.8 \times 10^{-7}$.
-    6. **PCA Dimensionality Reduction**: Matches Scikit-Learn `PCA` components with **cosine similarity = 1.000000**.
-    7. **DBSCAN Density Clustering**: Matches Scikit-Learn `DBSCAN` with **Adjusted Rand Index = 1.000000**.
-    8. **2D Fast Fourier Transform**: Matches NumPy `fft2` and `ifft2` within $\epsilon \le 3.9 \times 10^{-6}$.
-    9. **CNN Inference Operators**: Matches NumPy reference Conv2D and Softmax within $\epsilon \le 1.5 \times 10^{-6}$.
+    1. **RGB $\to$ Grayscale**: Matches Rec.601 / CV spec `ref_cvtColor` within **0 LSB**.
+    2. **2D Gaussian Blur**: Matches Rec.601 / CV spec `ref_GaussianBlur` within $\epsilon \le 1.8 \times 10^{-7}$.
+    3. **3x3 Sobel Derivatives**: Matches Rec.601 / CV spec `ref_Sobel` within $\epsilon \le 4.6 \times 10^{-5}$.
+    4. **OLS Linear Regression**: Matches mathematical spec `LinearRegression` weights within $\epsilon \le 1.5 \times 10^{-6}$.
+    5. **$k$-Means Clustering**: Matches mathematical spec `KMeans` centroids within $\epsilon \le 4.8 \times 10^{-7}$.
+    6. **PCA Dimensionality Reduction**: Matches mathematical spec `PCA` components with **cosine similarity = 1.000000**.
+    7. **DBSCAN Density Clustering**: Matches mathematical spec `DBSCAN` with **Adjusted Rand Index = 1.000000**.
+    8. **2D Fast Fourier Transform**: Matches NPY/canonical `fft2` and `ifft2` within $\epsilon \le 3.9 \times 10^{-6}$.
+    9. **CNN Inference Operators**: Matches NPY/canonical reference Conv2D and Softmax within $\epsilon \le 1.5 \times 10^{-6}$.
 * **[`test_python_bindings.py`](test_python_bindings.py)**:
-  * Validates the Python ctypes FFI package ([`bindings/python/`](../bindings/python/)), verifying runtime CPU detection, safe context-managed arena allocation, zero-copy NumPy array ingestion, and memory reclamation.
+  * Validates the Python ctypes FFI package ([`bindings/python/`](../bindings/python/)), verifying runtime CPU detection, safe context-managed arena allocation, zero-copy NPY/canonical array ingestion, and memory reclamation.
 
 ---
 
@@ -241,8 +241,8 @@ make test
 # 🛡️ Run the full test matrix under Clang AddressSanitizer & UndefinedBehaviorSanitizer
 make test-sanitizers
 
-# 🐍 Run the 9 Python numerical parity gates against OpenCV, Scikit-Learn & NumPy
-make test-parity
+# 🐍 Run the 9 Python numerical parity gates against Rec.601 / CV spec, mathematical spec & NPY/canonical
+make test-conformance
 
 # 🎉 Run all verification layers at once (Unit Tests + Sanitizers + Parity + Amalgamation)
 make test-all

@@ -6,7 +6,7 @@
  *   - Configurable depth [2..5], channels, Down/Up/Norm/Act modes
  *   - Zero-grad low-memory ping-pong inference & overlap-tiled inference
  *   - Full-tape & stage-level activation checkpointed training
- *   - Multi-schema Hugging Face / PyTorch .safetensors loader (F32/F16/BF16)
+ *   - Multi-schema Multi-schema .safetensors loader (F32/F16/BF16)
  *   - Standard ONNX Protobuf exporter (onnxruntime-compatible)
  */
 
@@ -317,7 +317,7 @@ RCRE_UNet* rcre_unet_create(RCRE_Arena* persistent_arena, RCRE_UNetConfig cfg, u
         size_t prev_c = (i == cfg.depth) ? m->mid_ch : m->stage_ch[idx + 1];
         size_t concat_c = prev_c + m->stage_ch[idx];
         if (cfg.up_mode == RCRE_UNET_UP_TRANSPOSE) {
-            /* PyTorch/ONNX ConvTranspose2d weight layout: [C_in, C_out, kH, kW] */
+            /* Standard NCHW/ONNX ConvTranspose2d weight layout: [C_in, C_out, kH, kW] */
             m->up_w[idx] = rcre_tensor_alloc_4d(persistent_arena, prev_c, m->stage_ch[idx], 2, 2);
             m->up_b[idx] = rcre_tensor_alloc_1d(persistent_arena, m->stage_ch[idx]);
             if (!m->up_w[idx] || !m->up_b[idx]) return nullptr;
@@ -1410,7 +1410,7 @@ float rcre_unet_train_step_restore(
 }
 
 /* ========================================================================= */
-/* 6. Hugging Face / PyTorch .safetensors Multi-Schema Loader                */
+/* 6. Multi-Schema .safetensors Loader                */
 /* ========================================================================= */
 
 static bool unet_arch_has_key(const RCRE_SafeTensorsArchive* arch, const char* key) {
@@ -1443,7 +1443,7 @@ static const char* unet_map_key(RCRE_UNetWeightSchema schema,
     bool is_mid = (!is_enc && !is_dec && strncmp(native_key, "unet.mid.", 9) == 0);
     if (is_mid) snprintf(rest, sizeof(rest), "%s", native_key + 9);
 
-    if (schema == RCRE_UNET_SCHEMA_PYTORCH_CLASSIC) {
+    if (schema == RCRE_UNET_SCHEMA_STANDARD_NCHW) {
         if (strcmp(native_key, "unet.out_conv.weight") == 0) { snprintf(buf, cap, "outc.conv.weight"); return buf; }
         if (strcmp(native_key, "unet.out_conv.bias") == 0)   { snprintf(buf, cap, "outc.conv.bias");   return buf; }
         int up_i = -1;
@@ -1506,7 +1506,7 @@ static int unet_load_from_archive(RCRE_UNet* m, const RCRE_SafeTensorsArchive* a
                                   RCRE_Arena* scratch) {
     if (schema == RCRE_UNET_SCHEMA_AUTO) {
         if (unet_arch_has_key(arch, "unet.enc0.conv1.weight")) schema = RCRE_UNET_SCHEMA_NATIVE;
-        else if (unet_arch_has_key(arch, "inc.double_conv.0.weight")) schema = RCRE_UNET_SCHEMA_PYTORCH_CLASSIC;
+        else if (unet_arch_has_key(arch, "inc.double_conv.0.weight")) schema = RCRE_UNET_SCHEMA_STANDARD_NCHW;
         else if (unet_arch_has_key(arch, "down_blocks.0.resnets.0.conv1.weight")) schema = RCRE_UNET_SCHEMA_HF_DIFFUSERS;
         else schema = RCRE_UNET_SCHEMA_NATIVE;
     }

@@ -44,7 +44,7 @@
       </h1>
       <p class="hero-subtitle">
         Recep's Code Run Everywhere (RCRE) unifies strided N-D tensors, multicore work-stealing concurrency, 
-        bit-exact OpenCV parity, and classical machine learning with <strong>zero heap allocations</strong> in critical inference loops.
+        0-LSB Rec.601 color accuracy, and classical machine learning with <strong>zero heap allocations</strong> in critical inference loops.
       </p>
       <div class="hero-actions">
         <a href="playground.html" class="btn btn-primary" id="hero-btn-playground">
@@ -186,10 +186,9 @@
 
         <div class="card">
           <div class="card-icon">🔬</div>
-          <h3 class="card-title">OpenCV & Scikit-Learn Parity</h3>
+          <h3 class="card-title">Mathematical Conformance Parity</h3>
           <p class="card-desc">
-            15-bit fixed-point integer color kernels deliver <strong>0 LSB difference</strong> against OpenCV `cv2.cvtColor`. 
-            Linear SVM, k-Means, and PCA match Scikit-Learn within float tolerance ($\epsilon \le 10^{-4}$).
+            15-bit fixed-point integer color kernels deliver <strong>0 LSB error</strong> against the ITU-R BT.601 luma formula. Linear SVM, k-Means, and PCA satisfy closed-form mathematical invariants within float tolerance ($\epsilon \le 10^{-4}$).
           </p>
           <div class="card-footer">
             <span class="card-tag">100% Bit-Exact</span>

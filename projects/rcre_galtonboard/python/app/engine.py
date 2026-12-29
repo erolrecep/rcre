@@ -3,7 +3,7 @@
 import math
 import time
 from typing import Tuple, List, Generator
-import numpy as np
+import random
 
 from app.models import SimulationConfig, SimulationStats, BinDistributionItem
 
@@ -57,35 +57,40 @@ class GaltonEngine:
 
     def __init__(self, config: SimulationConfig | None = None):
         self.config = config or SimulationConfig()
-        self.rng = np.random.default_rng(self.config.seed)
+        self.rng = random.Random(self.config.seed)
         self.num_bins = self.config.rows + self.config.start_pins
-        self.bin_counts = np.zeros(self.num_bins, dtype=np.int64)
+        self.bin_counts = [0] * self.num_bins
         self.total_dropped = 0
 
     def reset(self, config: SimulationConfig | None = None) -> None:
         """Reset accumulated counts and optionally reconfigure."""
         if config:
             self.config = config
-            self.rng = np.random.default_rng(config.seed)
+            self.rng = random.Random(config.seed)
             self.num_bins = config.rows + config.start_pins
-        self.bin_counts = np.zeros(self.num_bins, dtype=np.int64)
+        self.bin_counts = [0] * self.num_bins
         self.total_dropped = 0
 
-    def simulate_batch(self, n_balls: int) -> Tuple[np.ndarray, float]:
+    def simulate_batch(self, n_balls: int) -> Tuple[List[int], float]:
         """Execute a batch of Monte-Carlo Bernoulli drops."""
         t0 = time.perf_counter()
         
-        # High-performance NumPy vectorization of Binomial(n, p) + uniform apex pins
-        b_outcomes = self.rng.binomial(n=self.config.rows, p=self.config.bias, size=n_balls)
-        if self.config.start_pins > 1:
-            u_offsets = self.rng.integers(0, self.config.start_pins, size=n_balls)
-            outcomes = b_outcomes + u_offsets
-        else:
-            outcomes = b_outcomes
+        # Pure stdlib Bernoulli-trial batch simulation
+        rows = self.config.rows
+        bias = self.config.bias
+        sp = self.config.start_pins
+        counts = [0] * self.num_bins
+        rand = self.rng.random
+        randrange = self.rng.randrange
+        for _ in range(n_balls):
+            pos = randrange(sp) if sp > 1 else 0
+            for _ in range(rows):
+                if rand() < bias:
+                    pos += 1
+            counts[pos] += 1
 
-        counts = np.bincount(outcomes, minlength=self.num_bins)
-
-        self.bin_counts += counts
+        for i in range(self.num_bins):
+            self.bin_counts[i] += counts[i]
         self.total_dropped += n_balls
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -93,8 +98,8 @@ class GaltonEngine:
 
     def drop_single(self) -> Tuple[int, List[int]]:
         """Simulate a single ball dropping and record deflection path (0=left, 1=right)."""
-        init_pin = int(self.rng.integers(0, self.config.start_pins)) if self.config.start_pins > 1 else 0
-        rands = self.rng.random(self.config.rows)
+        init_pin = self.rng.randrange(self.config.start_pins) if self.config.start_pins > 1 else 0
+        rands = [self.rng.random() for _ in range(self.config.rows)]
         path = [1 if r < self.config.bias else 0 for r in rands]
         landed_bin = init_pin + sum(path)
 

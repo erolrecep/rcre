@@ -36,7 +36,7 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | Algorithm / Mechanism | Method & Key Details | Source |
 | :--- | :--- | :--- |
 | **Linear Bump Arena Allocator** | Power-of-two aligned bump allocation, caller-backed freestanding buffers, $\mathcal{O}(1)$ bulk reset & temp checkpoints, dual-arena graph context | `src/core/arena.c` |
-| **Strided N-D Tensor Views & Broadcasting** | Rank 1–8 zero-copy `slice`, `reshape`, `permute`, `transpose`, 0-stride NumPy broadcasting (`add`/`mul`) | `src/core/tensor.c` |
+| **Strided N-D Tensor Views & Broadcasting** | Rank 1–8 zero-copy `slice`, `reshape`, `permute`, `transpose`, 0-stride NPY broadcasting (`add`/`mul`) | `src/core/tensor.c` |
 | **Deterministic Input Adaptation** | Aspect-preserving letterboxing, HWC $\leftrightarrow$ CHW layout conversion, dtype cast, per-channel normalization | `src/core/adapt.c` |
 | **Lock-Free Atomic Work-Stealing ThreadPool** | Cache-line-padded atomic fetch-and-add 1D (`parallel_for`, indexed) & 2D spatial tile scheduler, nested-call serial guard, OS QoS / P-E core steering | `src/core/threadpool.c` |
 | **Lock-Free SPSC Frame Ring Buffer** | `<stdatomic.h>` triple-buffer circular queue with drop-oldest latest-frame semantics | `src/extras/rcre_ringbuf.c` |
@@ -100,9 +100,9 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 ### 8. Random Number Generation, Quasi-Monte Carlo & MCMC
 | Algorithm / Mechanism | Method & Key Details | Source |
 | :--- | :--- | :--- |
-| **PCG64 (`PCG-XSL-RR-128/64`)** | NumPy bit-exact 128-bit LCG, SplitMix64 seeding, deterministic worker substreams, $\mathcal{O}(\mathrm{popcount}(n))$ skip-ahead | `src/core/rng.c`, `src/core/rng_pcg_table.h` |
+| **PCG64 (`PCG-XSL-RR-128/64`)** | NPY bit-exact 128-bit LCG, SplitMix64 seeding, deterministic worker substreams, $\mathcal{O}(\mathrm{popcount}(n))$ skip-ahead | `src/core/rng.c`, `src/core/rng_pcg_table.h` |
 | **Philox-4x32-10 Counter RNG** | cuRAND bit-compatible 10-round counter-based PRNG (CPU & CUDA bit-identical) | `src/core/rng.c` |
-| **Sobol' ($d=1..20$) & Halton ($d=1..3$) QMC** | Stateless Joe–Kuo direction-number Sobol' (SciPy bit-exact) and prime-base radical-inverse Halton sequences | `src/core/rng.c`, `src/core/rng_sobol_table.h` |
+| **Sobol' ($d=1..20$) & Halton ($d=1..3$) QMC** | Stateless Joe–Kuo direction-number Sobol' (canonical Joe–Kuo unscrambled) and prime-base radical-inverse Halton sequences | `src/core/rng.c`, `src/core/rng_sobol_table.h` |
 | **Metropolis–Hastings (MH)** | Symmetric Gaussian random-walk MCMC chain | `src/core/mcmc.c` |
 | **Hamiltonian Monte Carlo (HMC)** | Symplectic leapfrog trajectory sampler with exact Metropolis/slice acceptance | `src/core/mcmc.c` |
 | **No-U-Turn Sampler (NUTS)** | Hoffman–Gelman recursive binary leapfrog tree, U-turn check, slice sampling, dual-averaging step-size adaptation, divergence guard | `src/core/mcmc.c` |
@@ -134,7 +134,7 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | **Arena String Interning Pool (`RCRE_StrPool`)** | Seeded 64-bit hash + power-of-two open-addressed zero-malloc interning table | `src/core/str.c` |
 | **Pull Tokenizers, N-Grams & Sentence Splitter** | Zero-copy word, character n-gram, word n-gram ring-buffer, and sentence iterators | `src/core/nlp.c` |
 | **Okapi BM25 Inverted Index & RRF Fusion** | Two-pass CSR posting-list index, reusable $\mathcal{O}(\text{touched})$ scratch + min-heap top-$k$, multi-list Reciprocal Rank Fusion | `src/core/nlp.c` |
-| **TF-IDF Vectorizer & Signed Feature Hashing** | Scikit-Learn-parity smooth/sublinear TF-IDF $\to$ `RCRE_CSRMatrix`, Weinberger signed hashing, sparse CSR cosine similarity | `src/core/nlp.c` |
+| **TF-IDF Vectorizer & Signed Feature Hashing** | standard smooth/sublinear TF-IDF $\to$ `RCRE_CSRMatrix`, Weinberger signed hashing, sparse CSR cosine similarity | `src/core/nlp.c` |
 | **Aho–Corasick Flat-Table DFA** | 256-transition 1-load/byte multi-pattern automaton with streaming scan and single-pass redactor | `src/core/nlp.c` |
 | **Fuzzy String Similarity Metrics** | Myers 64-bit bit-parallel Levenshtein (+ 2-row DP fallback), Jaro–Winkler, and n-gram Jaccard | `src/core/nlp.c` |
 | **Dataset Deduplication & RAG Chunking** | 64-bit Charikar SimHash + popcount Hamming, $K$-permutation MinHash, UTF-8 word-boundary sliding-window chunker | `src/core/nlp.c` |
@@ -145,9 +145,9 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 ### 12. Computer Vision, Image Processing & Codecs
 | Algorithm / Mechanism | Method & Key Details | Source |
 | :--- | :--- | :--- |
-| **Color Conversions** | SIMD 15-bit fixed-point Rec.601 RGB $\to$ Gray (0-LSB OpenCV parity), RGB $\leftrightarrow$ BGR, RGB $\leftrightarrow$ HSV | `src/cv/color.c`, `src/hal/kernels_*.c` |
+| **Color Conversions** | SIMD 15-bit fixed-point Rec.601 RGB $\to$ Gray (0-LSB Rec.601 exact), RGB $\leftrightarrow$ BGR, RGB $\leftrightarrow$ HSV | `src/cv/color.c`, `src/hal/kernels_*.c` |
 | **Spatial Filtering & Convolution** | Separable 2D Gaussian blur, 3×3 Sobel gradients, general 2D convolution, Box/Sharpen/Emboss/High-Pass kernels | `src/cv/filter.c` |
-| **Continuous Resampling (16 GM Kernels)** | Nearest/Bilinear subpixel resize + GraphicsMagick-exact separable resampler (Point, Box, Triangle, Hermite, Hanning, Hamming, Blackman, Gaussian, Quadratic, Cubic, Catmull-Rom, Mitchell, Lanczos, Bessel $J_1$, Sinc) | `src/cv/geom.c`, `src/cv/resize_gm.c` |
+| **Continuous Resampling (16 GM Kernels)** | Nearest/Bilinear subpixel resize + windowed continuous separable resampler (Point, Box, Triangle, Hermite, Hanning, Hamming, Blackman, Gaussian, Quadratic, Cubic, Catmull-Rom, Mitchell, Lanczos, Bessel $J_1$, Sinc) | `src/cv/geom.c`, `src/cv/resize_windowed.c` |
 | **Bounded Strip-Streaming CV DAG Pipeline** | Automatic cumulative halo computation & per-strip tiled parallel execution across 32 stages (color, blur, sharpen, Sobel, morphology, custom) | `src/cv/strip_pipeline.c` |
 | **Feature Detection & Binary Descriptors** | Harris corners + patch matching (Lowe's ratio); FAST-9 corners + intensity-centroid orientation + 256-bit rotated BRIEF (**ORB**) + Hamming matching | `src/cv/features.c` |
 | **Homography, RANSAC & Panorama Stitching** | 8-DOF DLT (Gauss–Jordan partial pivoting), RANSAC inlier consensus, projective bilinear warp, cylindrical projection, 2-image stitcher | `src/cv/homography.c` |
@@ -170,7 +170,7 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | :--- | :--- | :--- |
 | **Scalar Reverse-Mode Autograd DAG** | `micrograd`-style scalar nodes, explicit-stack iterative topological sort (cycle-checked), Graphviz export | `src/autograd/scalar_autograd.c` |
 | **Dynamic Tensor Tape VJP Autograd** | 35+ differentiable ops (`matmul`, strip-chunked `im2col`/`col2im` BLIS-GEMM `conv2d` & `conv_transpose2d`, `maxpool2d`, `upsample2d_bilinear`, `center_crop_4d`, `pad_4d`, `attention`, `mhsa`, `layernorm`, `groupnorm`, `film`, `adaln`, `patchify`/`unpatchify`, `reparameterize`, activations), optional MT/GPU exec ctx & Xavier/He init | `src/autograd/tensor_autograd.c` |
-| **General-Purpose Production U-Net (`RCRE_UNet`)** | Depth 2–5 configurable encoder–decoder (MaxPool/AvgPool/Strided, Bilinear/Nearest/ConvTranspose, GroupNorm/None/BN-infer, ReLU/SiLU/LeakyReLU, residual & global-residual modes), zero-grad ping-pong & overlap-tiled inference, stage-checkpointed training, multi-schema `.safetensors` (Native/PyTorch/HF Diffusers/Custom, F32/F16/BF16) & ONNX Protobuf export | `src/nn/unet.c`, `include/rcre_unet.h` |
+| **General-Purpose Production U-Net (`RCRE_UNet`)** | Depth 2–5 configurable encoder–decoder (MaxPool/AvgPool/Strided, Bilinear/Nearest/ConvTranspose, GroupNorm/None/BN-infer, ReLU/SiLU/LeakyReLU, residual & global-residual modes), zero-grad ping-pong & overlap-tiled inference, stage-checkpointed training, multi-schema `.safetensors` (Native / Standard NCHW / Diffusers / Custom, F32/F16/BF16) & ONNX Protobuf export | `src/nn/unet.c`, `include/rcre_unet.h` |
 | **Losses, Metrics & Deep Learning Optimizers** | MSE, BCE, BCE-with-Logits, Cross-Entropy, Spatial CE, Soft Dice (binary/multi-class), L1, Charbonnier, $\beta$-VAE KL, IoU/Dice eval; **SGD w/ Momentum**, **Decoupled AdamW**, **Lion**, factored **Adafactor**, global $L_2$ grad-norm clipping | `src/nn/loss.c`, `src/nn/optim.c` |
 
 ### 15. Transformers & LLM Inference / Training
@@ -179,7 +179,7 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | **Pre-LayerNorm GPT (Train & Infer)** | Analytical forward/backward kernels, causal MHSA, cosine-warmup AdamW, SafeTensors weight binding, batched prefill + single-token decode | `src/transformer/nn.c`, `model.c`, `optim.c`, `generate.c` |
 | **Multi-Precision SIMD KV-Cache** | `F32`, `F16`, and per-slot quantized `Q8` KV-cache (`2.0×`/`3.8×` memory reduction) | `src/transformer/kv_cache.c` |
 | **LLaMA Architecture & Flash-Attention GQA** | `RMSNorm`, **RoPE**, **SwiGLU**, tiled online-softmax **Flash-Attention GQA** ($\mathcal{O}(1)$ score memory), LoRA fine-tuning, BF16 activation checkpointing | `src/transformer/llm.c` |
-| **GGML Block Quantization & GGUF v2/v3** | `Q8_0`/`Q4_0` block-32 quantize/dequantize, fused SIMD quantized dot/GEMV, zero-copy GGUF v2/v3 reader & writer | `src/transformer/llm.c`, `gguf.c` |
+| **Block-32 Quantization & GGUF v2/v3** | `Q8_0`/`Q4_0` block-32 quantize/dequantize, fused SIMD quantized dot/GEMV, zero-copy GGUF v2/v3 reader & writer | `src/transformer/llm.c`, `gguf.c` |
 | **Tokenizers & Sampling** | Character, subword BPE, and hash-indexed `RCRE_ByteBPE`; Temperature, Top-K, Top-P (nucleus), **Min-P**, and windowed Repetition Penalty sampler | `src/transformer/tokenizer.c`, `llm.c`, `generate.c` |
 
 ### 16. Generative Models, Diffusion & FLUX.1-schnell
@@ -221,14 +221,14 @@ RCRE maintains two living inventories of algorithms as the engine evolves:
 | :--- | :--- | :--- |
 | **Hybrid Strassen–Winograd Matrix Multiply** | 15-addition Winograd recursion (`F64`/`F32`), odd-dimension peeling, HAL BLIS cutoff fallback, 7-way ThreadPool dispatch | `projects/rcre-strassen/src/strassen.c` |
 | **UMAP, Barnes–Hut t-SNE & PaCMAP** | Fuzzy simplicial set SGD (UMAP), 2D quadtree repulsion + perplexity search (t-SNE), 3-tier near/mid-near/further pair annealing (PaCMAP) | `projects/rcre_manifold/src/manifold.c` |
-| **XGBoost Quantile-Histogram GBDT Trainer** | Second-order Newton leaf updates ($\alpha/\lambda/\gamma$), 256-bin quantile histograms, learned NaN default routing, regression/logistic/softmax | `projects/rcre_xgb/src/xgb_*.c` |
+| **GBDT Quantile-Histogram GBDT Trainer** | Second-order Newton leaf updates ($\alpha/\lambda/\gamma$), 256-bin quantile histograms, learned NaN default routing, regression/logistic/softmax | `projects/rcre_gbdt/src/xgb_*.c` |
 | **Document Super-Resolution & OCR Restoration** | Separable Lanczos-3 & Bicubic ($a=-0.5$), $\mathcal{O}(N)$ Integral-Image Guided Filter, FFT-Wiener Deconvolution, Projection-Profile Deskew, CLAHE, Otsu & Local Adaptive Thresholding, SSIM/PSNR | `projects/document_super_resolution/src/sr_*.c` |
 | **Reversible Integer Wavelet Codec (`RDWT`)** | Multi-level 2D LeGall 5/3 integer-to-integer lifting DWT, dead-zone quantization, run-length entropy coding | `projects/wavelet_compression/wavelet_codec.c` |
 | **Block-Patch PCA Image Codec (`.rpca`)** | $B\times B$ spatial patch PCA compression with per-component 8-bit uniform quantization | `projects/pca_compression/pca_compressor.c` |
 | **Random-Hyperplane LSH Multimodal Search** | 64-bit Gaussian hyperplane LSH, multi-probe Hamming candidate retrieval, SIMD cosine/MIPS/L2 re-ranking | `projects/omnisearch_hash/src/` |
 | **Bitboard & $D_4$-Symmetry N-Queens Solvers** | Explicit-stack Naive, $\mathcal{O}(1)$ bitwise bitboard, and $D_4$ mirror-pruned canonical fundamental solution solvers | `projects/rcre_nqueens/src/nqueens_core.c` |
 | **Qwen4-35B-A3B Native Metal LLM Engine** | Single-CommandBuffer Metal forward pass: 4-stream Hyper-Connections, Gated DeltaNet recurrence, QSA 16:2 GQA, 256-Expert Top-8 MoE, `F_NOCACHE` NVMe-streamed 20B PLE/Engram | `projects/inference-engine/src/qwen4_metal.m` |
-| **ISO QR Encoder, Reed–Solomon & Dithering** | ISO/IEC 18004 QR (v1–v10, GF(256) Reed–Solomon ECC, BCH format, N1–N4 masks), serpentine Floyd–Steinberg dithering, Porter–Duff compositing, EXIF TIFF/IFD parser | `projects/rcre-magick/src/` |
+| **ISO QR Encoder, Reed–Solomon & Dithering** | ISO/IEC 18004 QR (v1–v10, GF(256) Reed–Solomon ECC, BCH format, N1–N4 masks), serpentine Floyd–Steinberg dithering, Porter–Duff compositing, EXIF TIFF/IFD parser | `projects/rcre_img/src/` |
 | **FACS Facial Expression Pipeline** | YCbCr skin-locus + SAT face detector & NMS, 13-point dark-valley landmarks, FACS Action Units, 6-class softmax classifier | `projects/facial_expression_analysis/` |
 | **Spatial Pyramid Visual Search** | 4×4 RGB color moments + Sobel edge energy 64-D visual descriptor paired with HNSW | `projects/reverse_image_search/` |
 | **Galton Board Monte Carlo & $\chi^2$ Engine** | `xoshiro256**` PRNG, unrolled Bernoulli lattice, exact log-gamma Binomial PMF, Pearson $\chi^2$ goodness-of-fit via incomplete gamma | `projects/rcre_galtonboard/src/galton_core.c` |

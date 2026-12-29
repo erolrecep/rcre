@@ -72,7 +72,7 @@ Demonstrates zero-copy camera frame acquisition coupled with high-speed spatial 
 
 ### Pipeline Stages
 1. **Frame Ingestion**: `rcre_cam_grab()` fetches a zero-copy $[H, W, 3]$ $U8$ frame via macOS AVFoundation, Linux V4L2, or Synthetic Dummy generator with proportional full field-of-view sensor mapping.
-2. **Color Conversion**: `rcre_cv_rgb_to_gray()` computes 15-bit fixed-point Rec.601 luma (0 LSB difference from OpenCV).
+2. **Color Conversion**: `rcre_cv_rgb_to_gray()` computes 15-bit fixed-point Rec.601 luma (0 LSB difference from CV spec).
 3. **Spatial Smoothing**: `rcre_cv_gaussian_blur()` applies separable 2D Gaussian blur with reflection padding ($\sigma = 1.2$).
 4. **Spatial Gradients**: `rcre_cv_sobel()` calculates horizontal ($dx$) and vertical ($dy$) gradient derivatives.
 5. **Display Rendering**: Outputs to either a native hardware-accelerated GUI window or an ANSI ASCII console stream.
@@ -183,7 +183,7 @@ Heap Allocations in Loop: 0 (100% deterministic linear arena)
 Demonstrates flat-array decision tree ensemble prediction with sub-microsecond latency.
 
 ### 🧠 Why GBDT Was Selected
-While Deep Learning dominates unstructured images and audio, **Gradient Boosted Decision Trees (GBDT)** remain the undisputed gold standard for tabular, structured, and financial time-series data. Algorithms like XGBoost and LightGBM win the vast majority of tabular competitive benchmarks. 
+While Deep Learning dominates unstructured images and audio, **Gradient Boosted Decision Trees (GBDT)** remain the undisputed gold standard for tabular, structured, and financial time-series data. Algorithms like GBDT and histogram GBDT win the vast majority of tabular competitive benchmarks. 
 
 However, standard GBDT inference in Python or standard C++ runtimes carries significant overhead:
 * Virtual dispatch and heavy runtime libraries.

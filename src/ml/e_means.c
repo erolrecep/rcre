@@ -4,7 +4,7 @@
  *
  * Implements Algorithm 1 of "e-means: outperforming k-means (in one-tenth
  * the epochs)" (arXiv 2611.09501), reference implementation:
- * faiss/contrib/e_means (base.py, e_means.py). Scope of this port
+ * e-means reference specification (Bessa et al.). Scope of this port
  * (see docs/exactness.md for the full contract and deviations):
  *
  *   - Euclidean, FP32 model state, CPU, single process;
@@ -33,7 +33,7 @@
 #include <stdlib.h>
 
 /* ========================================================================= */
-/* Shipped reference constants (faiss/contrib/e_means/base.py).              */
+/* Shipped reference scaling-law constants.                                 */
 /* Batch laws B = C_B * k^bk * n^bn * T^bt; step law                          */
 /* alpha0 = C_a * k^ak * B^aB * n^an * T^aT clamped to [1e-4, 1].             */
 /* ========================================================================= */
@@ -258,7 +258,7 @@ static void em_revive(EMState* st) {
     for (size_t j = 0; j < st->k; j++) U[j] = em_gumbel_u(st, j);
 
     /* threshold: sequential FP32 sum (index order), then F32 mul/div —
-     * the reference's _numpy_unused_threshold in scalar FP32. */
+     * the reference's unused-cluster threshold in scalar FP32. */
     float total = 0.0f;
     for (size_t j = 0; j < st->k; j++) total += st->N[j];
     float thr = (total * st->recipe.unused_threshold) / (float)st->k;

@@ -8,7 +8,7 @@
  *
  *  PCG64 — PCG-XSL-RR-128/64 (Melissa O'Neill, pcg-random.org; the
  *  implementation vendored here is numerically identical to
- *  numpy/random/src/pcg64/pcg64.h, MIT). 128-bit LCG state with the
+ *  PCG64-DXSM reference specification, MIT). 128-bit LCG state with the
  *  128-bit multiplier 0x2360ed051fc65da4_4385df649fccf645 and output
  *  rotr64(hi ^ lo, hi >> 58). Counter-based in the PCG sense: the state
  *  is a pure function of (parts, steps drawn), so a stream is fully
@@ -26,7 +26,7 @@
  *  Sobol' — new Joe-Kuo direction numbers for d = 1..20, stored as
  *  64-bit fixed-point words (word_j = v_{k,j} * 2^64, exact). Points:
  *  x_n = XOR of the words for the set bits of n, scaled by 2^-64.
- *  Bit-exact conformance against scipy 1.18.1 qmc.Sobol(scramble=False)
+ *  Joe & Kuo unscrambled Sobol' direction numbers
  *  is checked in from two stream chunks (points 0..4095 and
  *  1000000..1000255, all 20 dims).
  *
@@ -45,7 +45,7 @@
 #include "rng_pcg_table.h"
 #include "rng_sobol_table.h"
 
-/* PCG64 128-bit multiplier (numpy/random/src/pcg64: PCG_DEFAULT_MULTIPLIER_128). */
+/* PCG64 128-bit LCG multiplier (PCG_DEFAULT_MULTIPLIER_128). */
 static const uint64_t RCRE_RNG_PCG_MULT_H = 2549297995355413924ull; /* 0x2360ed051fc65da4 */
 static const uint64_t RCRE_RNG_PCG_MULT_L = 4865540595714422341ull; /* 0x4385df649fccf645 */
 
@@ -72,7 +72,7 @@ static inline void rng128_mul_add(uint64_t* sh, uint64_t* sl,
 void rcre_rng_pcg_init_parts(RCRE_RNG* r,
                              uint64_t s0, uint64_t s1,
                              uint64_t s2, uint64_t s3) {
-    /* numpy-compatible seeding: inc = (initseq << 1) | 1 with
+    /* Standard PCG64-DXSM seeding: inc = (initseq << 1) | 1 with
      * initseq = (s2, s3); state = 0 -> step -> + initstate -> step,
      * initstate = (s0, s1). */
     r->i_hi = (s2 << 1) | (s3 >> 63);
@@ -103,8 +103,8 @@ static uint64_t rng_splitmix64(uint64_t* z) {
 
 void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
     /* RCRE-native single-seed derivation (deterministic, documented):
-     * two splitmix rounds give the 4 numpy-style parts. Streams are
-     * locked by tests/rng_fixtures (the numpy-compatible entry is
+     * two splitmix rounds give the 4 64-bit seed parts. Streams are
+     * locked by tests/rng_fixtures (the standard 4-part entry is
      * rcre_rng_pcg_init_parts). */
     uint64_t z = seed;
     uint64_t a = rng_splitmix64(&z);
@@ -115,7 +115,7 @@ void rcre_rng_pcg_init(RCRE_RNG* r, uint64_t seed) {
 }
 
 uint64_t rcre_rng_pcg_next_u64(RCRE_RNG* r) {
-    /* step THEN output (numpy ordering — verified bit-exact). */
+    /* step THEN output (canonical PCG64 ordering — verified bit-exact). */
     rng128_mul_add(&r->s_hi, &r->s_lo,
                    &RCRE_RNG_PCG_MULT_H, &RCRE_RNG_PCG_MULT_L,
                    &r->i_hi, &r->i_lo);
@@ -129,7 +129,7 @@ uint32_t rcre_rng_pcg_next_u32(RCRE_RNG* r) {
 }
 
 double rcre_rng_pcg_next_f64(RCRE_RNG* r) {
-    /* numpy's uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
+    /* Canonical uint64_to_double: (u >> 11) * 2^-53 in [0,1), 53 bits. */
     const uint64_t u = rcre_rng_pcg_next_u64(r);
     return (double)(u >> 11) * 0x1.0p-53;
 }

@@ -49,7 +49,7 @@ static void test_nlp_bm25_and_rrf(void) {
 
     const RCRE_Slice docs[] = {
         RCRE_STR("zero malloc c23 arena allocator simd neon kernel"),
-        RCRE_STR("python pandas dataframe slow interpreter memory overhead"),
+        RCRE_STR("python tabular dataframe slow interpreter memory overhead"),
         RCRE_STR("bm25 inverted index lexical search with arena postings"),
         RCRE_STR("hybrid search fuses bm25 lexical and hnsw vector search"),
         RCRE_STR("neural network transformer attention flash kv cache")
@@ -123,7 +123,7 @@ static void test_nlp_tfidf_and_feature_hashing(void) {
     ASSERT_NOT_NULL(arena);
     ASSERT_NOT_NULL(scratch);
 
-    /* 3-doc mini corpus verified analytically against scikit-learn TfidfVectorizer:
+    /* 3-doc mini corpus verified analytically against mathematical spec TfidfVectorizer:
      * vocab (alphabetical): 0="cat", 1="dog", 2="sat"
      * df: cat=2, dog=1, sat=2; N=3
      * smooth_idf:

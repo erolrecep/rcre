@@ -241,7 +241,7 @@ def stat_describe(data: np.ndarray, arena: Arena) -> dict:
 
 
 def abi_version() -> int:
-    """Returns packed RCRE C ABI version hex (e.g. 0x020000)."""
+    """Returns packed RCRE C ABI version hex (e.g. 0x030000)."""
     return int(_rcre.rcre_abi_version())
 
 

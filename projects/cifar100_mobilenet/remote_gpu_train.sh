@@ -25,7 +25,7 @@ rsync -avz --exclude '.git' --exclude 'bin' --exclude '*.o' "$LOCAL_DIR/" "$REMO
 # 2. Run training on dlbox with CUDA AMP
 echo ""
 echo "🔥 Step 2/4: Commencing CUDA GPU training with AMP FP16 on $REMOTE_HOST..."
-ssh "$REMOTE_HOST" "cd $REMOTE_DIR && ${REMOTE_PYTHON:-python3} train/train_cifar100.py --epochs $EPOCHS --batch-size $BATCH_SIZE --synthetic"
+ssh "$REMOTE_HOST" "cd $REMOTE_DIR && ${REMOTE_PYTHON:-python3} rcre-mobilenet --epochs $EPOCHS --batch-size $BATCH_SIZE --synthetic"
 
 # 3. Pull trained weights and test samples back to local machine
 echo ""

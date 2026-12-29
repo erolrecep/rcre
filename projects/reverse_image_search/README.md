@@ -2,7 +2,7 @@
 
 > **A 100% Pure C23, Zero-Dependency, Sub-Millisecond Visual Retrieval System**  
 > Built natively on top of RCRE Core Computer Vision (`src/cv/*`) and Vector Indexing (`src/ml/hnsw.c`).  
-> Zero Python, Zero PyTorch, Zero ONNX, Zero external ML runtime dependencies.
+> Zero Python, Zero DL framework, Zero ONNX, Zero external ML runtime dependencies.
 
 ---
 

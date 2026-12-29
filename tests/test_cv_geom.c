@@ -115,7 +115,7 @@ static void test_color_hsv_roundtrip(void) {
     rcre_arena_destroy(arena);
 }
 
-static void test_resize_gm_filters(void) {
+static void test_resize_windowed_filters(void) {
     RCRE_Arena* arena = rcre_arena_create(2 * 1024 * 1024);
     ASSERT_NOT_NULL(arena);
 
@@ -138,30 +138,30 @@ static void test_resize_gm_filters(void) {
     }
 
     /* Test GM-Lanczos upscale */
-    int status_lanczos = rcre_cv_resize_gm(&src, &dst_up, RCRE_CV_INTERP_GM_LANCZOS, arena);
+    int status_lanczos = rcre_cv_resize_windowed(&src, &dst_up, RCRE_CV_FILTER_LANCZOS, arena);
     ASSERT_INT_EQ(RCRE_OK, status_lanczos);
 
     /* Test GM-Mitchell downscale */
-    int status_mitchell = rcre_cv_resize_gm(&src, &dst_down, RCRE_CV_INTERP_GM_MITCHELL, arena);
+    int status_mitchell = rcre_cv_resize_windowed(&src, &dst_down, RCRE_CV_FILTER_MITCHELL, arena);
     ASSERT_INT_EQ(RCRE_OK, status_mitchell);
 
     /* Test GM-Bessel with NULL arena (heap fallback) */
-    int status_bessel = rcre_cv_resize_gm(&src, &dst_up, RCRE_CV_INTERP_GM_BESSEL, NULL);
+    int status_bessel = rcre_cv_resize_windowed(&src, &dst_up, RCRE_CV_FILTER_BESSEL, NULL);
     ASSERT_INT_EQ(RCRE_OK, status_bessel);
 
     /* Test GM-Triangle, Box, Hermite, Catrom, Sinc */
-    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_gm(&src, &dst_up, RCRE_CV_INTERP_GM_TRIANGLE, arena));
-    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_gm(&src, &dst_down, RCRE_CV_INTERP_GM_BOX, arena));
-    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_gm(&src, &dst_up, RCRE_CV_INTERP_GM_HERMITE, arena));
-    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_gm(&src, &dst_up, RCRE_CV_INTERP_GM_CATROM, arena));
-    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_gm(&src, &dst_up, RCRE_CV_INTERP_GM_SINC, arena));
+    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_windowed(&src, &dst_up, RCRE_CV_FILTER_TRIANGLE, arena));
+    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_windowed(&src, &dst_down, RCRE_CV_FILTER_BOX, arena));
+    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_windowed(&src, &dst_up, RCRE_CV_FILTER_HERMITE, arena));
+    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_windowed(&src, &dst_up, RCRE_CV_FILTER_CATROM, arena));
+    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_windowed(&src, &dst_up, RCRE_CV_FILTER_SINC, arena));
 
     /* Test 3D CHW planar multichannel resize */
     size_t sh3_in[3] = {3, 4, 4};
     size_t sh3_out[3] = {3, 6, 6};
     RCRE_Tensor src3 = rcre_tensor_create(sh3_in, 3, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
     RCRE_Tensor dst3 = rcre_tensor_create(sh3_out, 3, RCRE_DTYPE_F32, RCRE_LAYOUT_CHW, arena);
-    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_gm(&src3, &dst3, RCRE_CV_INTERP_GM_LANCZOS, arena));
+    ASSERT_INT_EQ(RCRE_OK, rcre_cv_resize_windowed(&src3, &dst3, RCRE_CV_FILTER_LANCZOS, arena));
 
     rcre_arena_destroy(arena);
 }
@@ -171,6 +171,6 @@ int main(void) {
     TEST_RUN(test_resize_identity);
     TEST_RUN(test_resize_bilinear_2x2_to_4x4);
     TEST_RUN(test_color_hsv_roundtrip);
-    TEST_RUN(test_resize_gm_filters);
+    TEST_RUN(test_resize_windowed_filters);
     return test_suite_report();
 }

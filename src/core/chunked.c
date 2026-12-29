@@ -50,7 +50,7 @@
 /* ========================================================================= */
 
 typedef struct {
-    const char* name;   /* numpy-style name (v3 "data_type" field) */
+    const char* name;   /* Zarr v3 "data_type" field name */
     size_t      itemsize;
     int         cls;    /* 1 float, 0 integer, -1 bool */
 } ZarrDType;

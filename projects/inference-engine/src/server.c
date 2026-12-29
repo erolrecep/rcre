@@ -218,7 +218,7 @@ static bool on_stream_token(int32_t tok_id, const char* piece, size_t plen, void
         const char* field = st->in_think ? "reasoning_content" : "content";
         int cl = snprintf(chunk, sizeof(chunk),
             "data: {\"id\":\"rcre-qwen4\",\"object\":\"chat.completion.chunk\","
-            "\"model\":\"Qwen4-35B-A3B-MLX-4bit\","
+            "\"model\":\"Qwen4-35B-A3B-Q4\","
             "\"choices\":[{\"index\":0,\"delta\":{\"%s\":\"%s\"},\"finish_reason\":null}]}\n\n",
             field, esc);
         send_all(st->fd, chunk, (size_t)cl);
@@ -303,12 +303,12 @@ int qwen4_run_http_server(Qwen4Engine* eng, int port, const char* web_dir) {
             char body[512];
             snprintf(body, sizeof(body),
                 "{\"ok\":true,\"engine\":\"RCRE inference-engine (ISO C23 + Metal)\","
-                "\"model\":\"Qwen4-35B-A3B-MLX-4bit\",\"backend\":\"%s\",\"rss_mb\":%.1f}",
+                "\"model\":\"Qwen4-35B-A3B-Q4\",\"backend\":\"%s\",\"rss_mb\":%.1f}",
                 qwen4_engine_gpu_name(eng), qwen4_engine_rss_mb());
             send_json(cli, 200, body);
         } else if (strncmp(req, "GET /v1/models", 14) == 0) {
             send_json(cli, 200,
-                "{\"object\":\"list\",\"data\":[{\"id\":\"Qwen4-35B-A3B-MLX-4bit\","
+                "{\"object\":\"list\",\"data\":[{\"id\":\"Qwen4-35B-A3B-Q4\","
                 "\"object\":\"model\",\"owned_by\":\"rcre-inference-engine\"}]}");
         } else if (strncmp(req, "GET /api/metrics", 16) == 0) {
             char body[1024];
@@ -401,7 +401,7 @@ int qwen4_run_http_server(Qwen4Engine* eng, int port, const char* web_dir) {
                     char* resp = (char*)malloc(resp_cap);
                     snprintf(resp, resp_cap,
                         "{\"id\":\"rcre-qwen4\",\"object\":\"chat.completion\","
-                        "\"model\":\"Qwen4-35B-A3B-MLX-4bit\","
+                        "\"model\":\"Qwen4-35B-A3B-Q4\","
                         "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"%s\"},"
                         "\"finish_reason\":\"stop\"}],"
                         "\"usage\":{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u},"

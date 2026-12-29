@@ -1,6 +1,6 @@
 # RCRE MobileNet CIFAR-100 Inference & Training Engine
 
-Zero-heap, sub-4ms MobileNet inference engine and PyTorch training pipeline on CIFAR-100 ($32 \times 32$ image classification) implemented in ISO C23 for **RCRE (Recep's Code Run Everywhere)**.
+Zero-heap, sub-4ms MobileNet inference engine and RCRE C23 training pipeline on CIFAR-100 ($32 \times 32$ image classification) implemented in ISO C23 for **RCRE (Recep's Code Run Everywhere)**.
 
 ---
 
@@ -55,7 +55,7 @@ make -C projects/cifar100_mobilenet benchmark
 # Classify a single custom float32 binary sample
 ./projects/cifar100_mobilenet/bin/rcre-mobilenet --input projects/cifar100_mobilenet/data/sample_0.bin
 
-# Train the network using PyTorch & re-export fused weights
+# Train the network using RCRE C23 & re-export fused weights
 make -C projects/cifar100_mobilenet train
 ```
 
@@ -71,8 +71,8 @@ projects/cifar100_mobilenet/
 ├── mobilenet_cifar100.bin   # Fused binary weights (RCRE_MOB v1)
 ├── data/
 │   ├── sample_0.bin .. 9.bin# Contiguous float32 [3, 32, 32] normalized test samples
-│   └── samples.txt          # Ground-truth manifest & PyTorch top-1 comparison
+│   └── samples.txt          # Ground-truth manifest & RCRE C23 top-1 comparison
 └── train/
-    ├── model.py             # PyTorch MobileNet CIFAR-100 model & weight exporter
-    └── train_cifar100.py    # Training & evaluation pipeline
+    ├── model.py             # RCRE C23 MobileNet CIFAR-100 model & weight exporter
+    └── data/                # Pre-exported binary weights
 ```

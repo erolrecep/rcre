@@ -56,7 +56,7 @@ pull request** — CI runs the same gates.
 | **Wiring audit** | `make audit-tests` | Every `tests/test_*.c` is built & run; no stale wiring |
 | **Unit tests** | `make test` | Functional correctness across all platforms |
 | **Sanitizers** | `make test-sanitizers` | 0 leaks, 0 use-after-free, 0 undefined behavior |
-| **Parity** | `make test-parity` | Numerical parity vs OpenCV / SciPy / scikit-learn (strict tolerances; 0-ULP bit-exact for binary I/O) |
+| **Parity** | `make test-conformance` | Numerical parity vs mathematical specs & golden vectors (strict tolerances; 0-ULP bit-exact for binary I/O) |
 
 `make test-all` runs the wiring audit and the three test layers in order.
 

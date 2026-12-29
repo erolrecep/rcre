@@ -2,7 +2,7 @@
  * @file direct.c
  * @brief Direct factorizations and symmetric eigendecomposition, F64 (H3)
  *
- * LAPACK-class building blocks for the HPC scientific stack:
+ * Dense direct factorization building blocks for the HPC scientific stack:
  *
  *  - LU with partial pivoting (dgetrf/dgetrs-class): factor + solve.
  *  - Cholesky (dpotrf/dpotrs-class) for symmetric positive-definite.
@@ -376,7 +376,7 @@ static int sytrd_f64(double* A, size_t lda, size_t n, double* d, double* e,
  * @brief Wilkinson-shift implicit QL bulge-chasing iteration on a
  * symmetric tridiagonal matrix (d, e in/out, length n; e[n-1] unused).
  *
- * Standard EISPACK tql2 / LAPACK dsteqr algorithm:
+ * Standard implicit QL tridiagonal eigensolver (tql2/dsteqr):
  *  - Zero scratch heap allocations (O(1) stack state).
  *  - O(n^2) total work for eigenvalues, O(n^3) with eigenvectors.
  *  - Overflow/underflow-safe Givens rotations via hypot().

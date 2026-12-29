@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
         nparams = rcre_textdit_params(m, params, 256);
         if (load_flat_f32_into_params(f32_in, params, nparams) != 0) return 1;
 
-        /* C23 vs PyTorch exact F32 forward parity check */
+        /* C23 vs DL framework exact F32 forward parity check */
         RCRE_TensorTape* tape = rcre_tensor_tape_create(scratch, 4096);
         RCRE_Tensor* x = rcre_tensor_alloc_4d(scratch, 1, cfg.in_channels, cfg.height, cfg.width);
         float* ref = (float*)malloc(x->numel * sizeof(float));

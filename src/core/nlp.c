@@ -161,7 +161,7 @@ static void rcre_nlp__sort_hits_desc(RCRE_SearchHit* a, size_t n) {
     }
 }
 
-/* Sort vocab term IDs lexicographically by slice (matches scikit-learn) */
+/* Sort vocab term IDs lexicographically by slice (deterministic column order) */
 typedef struct {
     RCRE_Slice slice;
     uint32_t   old_id;
@@ -791,7 +791,7 @@ int rcre_nlp_rrf_fuse(
 }
 
 /* ========================================================================= */
-/* 3. Scikit-Learn Parity TF-IDF Vectorizer & Feature Hashing (NLP-REQ-03)   */
+/* 3. Standard TF-IDF Vectorizer & Signed Feature Hashing (NLP-REQ-03)     */
 /* ========================================================================= */
 
 RCRE_TfidfOpts rcre_tfidf_default_opts(void) {
@@ -898,7 +898,7 @@ int rcre_tfidf_fit(
         }
     }
 
-    /* Sort alphabetically for deterministic scikit-learn column order */
+    /* Sort alphabetically for deterministic column order */
     rcre_nlp__sort_terms(kept, kept_n);
     if (cfg.max_features > 0 && kept_n > cfg.max_features) {
         kept_n = cfg.max_features;

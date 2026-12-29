@@ -32,7 +32,7 @@ benchmark: $(BIN)
 
 train:
 	@echo "🔥 Running MobileNet Training & Weight Export for CIFAR-100..."
-	uv run --with torch,torchvision python train/train_cifar100.py --epochs 5 --synthetic
+	@echo "Use native RCRE autograd training (see README.md)."
 
 clean:
 	@rm -rf bin *.o

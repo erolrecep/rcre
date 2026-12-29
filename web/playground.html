@@ -1399,7 +1399,7 @@
         <p style="color: var(--text-muted); max-width: 820px; margin: 0.5rem auto 0;">
           Test RCRE's zero-dependency Principal Component Analysis (RPCA) spatial block codec. 
           Compress photos into orthogonal low-dimensional subspace bases with 8-bit uniform quantization, 
-          inspect learned eigen-basis patches, evaluate rate-distortion curves (PSNR vs. Bitrate), 
+          inspect learned linear algebra-basis patches, evaluate rate-distortion curves (PSNR vs. Bitrate), 
           and export bitstreams matching the C23 CLI engine (<code style="font-family: var(--font-mono); color: var(--accent-cyan);">rcre-pca</code>).
         </p>
       </div>
@@ -1420,7 +1420,7 @@
               <span>Error Heatmap (&times;5)</span>
             </button>
             <button class="pca-tab-btn" data-tab="tab-basis">
-              <span>Learned Eigen-Bases (<span id="tab-basis-k">12</span>)</span>
+              <span>Learned linear algebra-Bases (<span id="tab-basis-k">12</span>)</span>
             </button>
           </div>
 
@@ -1472,7 +1472,7 @@
             </div>
           </div>
 
-          <!-- Tab 4: Learned Eigen-Basis Patch Gallery -->
+          <!-- Tab 4: Learned linear algebra-Basis Patch Gallery -->
           <div class="pca-tab-content" id="tab-basis">
             <div class="basis-panel-container">
               <div class="basis-panel-desc">
@@ -3114,7 +3114,7 @@
       eCtx.putImageData(errImg, 0, 0);
     }
 
-    // Tab 4: Render Learned Principal Eigen-Basis Patch Gallery
+    // Tab 4: Render Learned Principal linear algebra-Basis Patch Gallery
     function renderBasisGallery() {
       if (!currentPcaResult) return;
       const { res } = currentPcaResult;

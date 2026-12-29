@@ -19,7 +19,7 @@ void   flux_dequant_row_f32(const RCRE_GGUFFile* g, const RCRE_GGUFTensorInfo* t
 
 /**
  * Quantized linear projection Y[M, N] = X[M, K] @ W[N, K]^T + bias[N]
- * Looks up weight `w_name` (GGML dims [K, N]) and optional bias `b_name` ([N]).
+ * Looks up weight `w_name` (GGUF dims [K, N]) and optional bias `b_name` ([N]).
  * Dispatches to Apple Metal MPS (16+ TFLOPS) when available, else CPU HAL.
  */
 int flux_linear_gguf(
@@ -146,7 +146,7 @@ int flux_attention_backward(
     float scale, RCRE_ThreadPool* pool
 );
 int flux_linear_lora_backward(
-    const void* W_raw, uint32_t ggml_wtype,
+    const void* W_raw, uint32_t qtype,
     const RCRE_FluxLoRALayer* lora_layer, /* may be NULL if frozen */
     float* grad_A, float* grad_B,         /* may be NULL if frozen; accumulated (+=) */
     const float* X, const float* dY,

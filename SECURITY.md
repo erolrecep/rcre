@@ -77,7 +77,7 @@ properties are **security-relevant invariants** verified by the test suite:
    and machines, which rules out a class of non-deterministic memory bugs.
 
 > **Out of scope**: the optional third-party delegates (`libpng`, `libjpeg`,
-> `libtiff`, `libwebp`, `libzstd`) and the Python/NumPy parity tooling are
+> `libtiff`, `libwebp`, `libzstd`) and the Python/NPY parity tooling are
 > **not** part of the RCRE security surface — report those upstream.
 
 ---

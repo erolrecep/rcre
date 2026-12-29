@@ -10,7 +10,7 @@
  *   T5: Zero-grad inference vs tape forward parity, memory ratio & tiled infer
  *   T6: Stage-level checkpointing grad exactness, 512x512 run & GPU bridge offload
  *   T7: End-to-end training convergence (binary/multiclass seg + denoising PSNR)
- *   T8: SafeTensors (native/PyTorch/HF/custom/F16), RGQ1 quant & ONNX round-trip
+ *   T8: SafeTensors (native/standard NCHW/HF/custom/F16), RGQ1 quant & ONNX round-trip
  */
 
 #include "rcre.h"
@@ -786,7 +786,7 @@ static void test_t8_safetensors_quant_onnx(void) {
     assert(od <= 1e-4f);
     rcre_onnx_free(&om);
 
-    /* 8E: PYTORCH_CLASSIC (Milesial) + BATCH_INFER + SCHEMA_AUTO + ONNX round-trip */
+    /* 8E: DL framework_CLASSIC (Milesial) + BATCH_INFER + SCHEMA_AUTO + ONNX round-trip */
     {
         RCRE_UNetConfig bc = rcre_unet_default_config(3, 2);
         bc.depth = 2; bc.base_channels = 8; bc.num_groups = 1;

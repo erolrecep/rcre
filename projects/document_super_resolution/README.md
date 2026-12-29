@@ -1,7 +1,7 @@
 # RCRE-SR — Document Image Super-Resolution
 
 Crystal-clear, sharp document images with better OCR legibility — built on the
-**RCRE** zero-dependency C image/ML library. No OpenCV, no PIL, no pip. C23,
+**RCRE** zero-dependency C image/ML library. No standard CV, no PIL, no pip. C23,
 portable (clang/gcc), tuned for Apple Silicon.
 
 ```

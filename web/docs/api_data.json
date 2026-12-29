@@ -65,6 +65,36 @@
     "header": "rcre.h"
   },
   {
+    "name": "rcre_arena_alloc_fast",
+    "return_type": "static inline void*",
+    "brief": "Inline overflow-checked bump-pointer allocator powering typed arena macros.",
+    "params": [
+      {
+        "name": "arena",
+        "type": "RCRE_Arena*",
+        "description": ""
+      },
+      {
+        "name": "count",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "elem_size",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "arena->offset",
+        "type": "size_t align) { if (RCRE_UNLIKELY(!arena || !arena->buffer || count == 0 || elem_size == 0)) { return nullptr; } if (RCRE_UNLIKELY(count > SIZE_MAX / elem_size)) { return nullptr; } size_t size = count * elem_size; if (align == 0) { align = RCRE_DEFAULT_ALIGNMENT; } if (RCRE_UNLIKELY((align & (align - 1U)) != 0U)) { return nullptr; } uintptr_t current_ptr = (uintptr_t)(arena->buffer +",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Memory & Arenas",
+    "header": "rcre.h"
+  },
+  {
     "name": "rcre_arena_reset",
     "return_type": "void",
     "brief": "Resets the arena offset back to zero in O(1) time without freeing OS memory.",
@@ -402,7 +432,7 @@
   {
     "name": "rcre_tensor_broadcast_shape",
     "return_type": "int",
-    "brief": "Computes NumPy-compatible broadcast output shape for two tensors.",
+    "brief": "Computes right-aligned multidimensional broadcast output shape for two tensors.",
     "params": [
       {
         "name": "shape_a",
@@ -590,6 +620,21 @@
     "header": "rcre.h"
   },
   {
+    "name": "rcre_threadpool_worker_count",
+    "return_type": "size_t",
+    "brief": "Returns total concurrent participant slots for rcre_threadpool_parallel_for_indexed.",
+    "params": [
+      {
+        "name": "pool",
+        "type": "const RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Concurrency",
+    "header": "rcre.h"
+  },
+  {
     "name": "rcre_threadpool_parallel_for",
     "return_type": "void",
     "brief": "Executes a 1D parallel-for loop across threadpool workers.",
@@ -607,6 +652,36 @@
       {
         "name": "task",
         "type": "rcre_task_fn",
+        "description": ""
+      },
+      {
+        "name": "arg",
+        "type": "void*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Concurrency",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_threadpool_parallel_for_indexed",
+    "return_type": "void",
+    "brief": "Executes a 1D work-stealing parallel-for loop supplying each participant a",
+    "params": [
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      },
+      {
+        "name": "count",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "task",
+        "type": "rcre_task_indexed_fn",
         "description": ""
       },
       {
@@ -875,6 +950,36 @@
     "header": "rcre.h"
   },
   {
+    "name": "rcre_cv_resize_windowed",
+    "return_type": "int",
+    "brief": "Separable 2D image resampler with 15 continuous windowed filter kernels.",
+    "params": [
+      {
+        "name": "src",
+        "type": "const RCRE_Tensor*",
+        "description": "Source tensor (F32, rank 2 or 3)"
+      },
+      {
+        "name": "dst",
+        "type": "RCRE_Tensor*",
+        "description": "Destination tensor (F32, rank 2 or 3 matching src channel count)"
+      },
+      {
+        "name": "interp",
+        "type": "RCRE_CV_Interp",
+        "description": "Filter selector (e.g. RCRE_CV_FILTER_LANCZOS, RCRE_CV_FILTER_TRIANGLE)"
+      },
+      {
+        "name": "arena",
+        "type": "RCRE_Arena*",
+        "description": "Optional arena for temporary tap buffers and pass scratchpad (NULL uses malloc/free)"
+      }
+    ],
+    "returns": "RCRE_OK on success, or RCRE error code",
+    "category": "Computer Vision",
+    "header": "rcre.h"
+  },
+  {
     "name": "rcre_cv_gaussian_blur",
     "return_type": "int",
     "brief": "Separable 2D Gaussian blur with reflection padding.",
@@ -1052,6 +1157,51 @@
     ],
     "returns": "",
     "category": "Computer Vision",
+    "header": "rcre.h"
+  },
+  {
+    "name": "void",
+    "return_type": "typedef",
+    "brief": "Custom stage callback for strip-streaming CV pipelines.",
+    "params": [
+      {
+        "name": "dst",
+        "type": "*rcre_cv_strip_stage_fn)(float*",
+        "description": ""
+      },
+      {
+        "name": "src",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "aux",
+        "type": "float*",
+        "description": ""
+      },
+      {
+        "name": "width",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "buf_height",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "channels",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "user_data",
+        "type": "void*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
     "header": "rcre.h"
   },
   {
@@ -2989,6 +3139,166 @@
     "header": "rcre.h"
   },
   {
+    "name": "rcre_linalg_gemm_f32_ex",
+    "return_type": "void",
+    "brief": "Transposed & arena-scratch-capable BLIS-style GEMM, f32.",
+    "params": [
+      {
+        "name": "transA",
+        "type": "bool",
+        "description": ""
+      },
+      {
+        "name": "transB",
+        "type": "bool",
+        "description": ""
+      },
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "alpha",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "A",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "lda",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "B",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "ldb",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "beta",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "C",
+        "type": "float*",
+        "description": ""
+      },
+      {
+        "name": "ldc",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "scratch",
+        "type": "RCRE_Arena*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_linalg_gemm_f64_ex",
+    "return_type": "void",
+    "brief": "Transposed & arena-scratch-capable BLIS-style GEMM, f64.",
+    "params": [
+      {
+        "name": "transA",
+        "type": "bool",
+        "description": ""
+      },
+      {
+        "name": "transB",
+        "type": "bool",
+        "description": ""
+      },
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "alpha",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "A",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "lda",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "B",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "ldb",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "beta",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "C",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "ldc",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "scratch",
+        "type": "RCRE_Arena*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
     "name": "rcre_linalg_trsm_f64",
     "return_type": "int",
     "brief": "Triangular solve, f64 (H2, 2.2.0). Solve A*X = alpha*X in",
@@ -3070,6 +3380,36 @@
       },
       {
         "name": "out_im",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "invert",
+        "type": "int",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_fft_pow2_f64",
+    "return_type": "int",
+    "brief": "Power-of-two 1-D FFT, F64, IN-PLACE (H9, 2.6.0).",
+    "params": [
+      {
+        "name": "re",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "im",
         "type": "double*",
         "description": ""
       },
@@ -3899,6 +4239,1680 @@
     "header": "rcre.h"
   },
   {
+    "name": "rcre_zarr_create_group_root",
+    "return_type": "int",
+    "brief": "Zarr v3 chunked ND arrays on the POSIX file store, zero-dependency",
+    "params": [
+      {
+        "name": "root_dir",
+        "type": "const char*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_zarr_create",
+    "return_type": "RCRE_ZarrArray*",
+    "brief": "Creates a new Zarr v3 array under <root_dir>/<name> (writes",
+    "params": [
+      {
+        "name": "root_dir",
+        "type": "const char*",
+        "description": ""
+      },
+      {
+        "name": "name",
+        "type": "const char*",
+        "description": ""
+      },
+      {
+        "name": "opt",
+        "type": "const RCRE_ZarrCreate*",
+        "description": ""
+      }
+    ],
+    "returns": "handle on success, NULL on error.",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_zarr_register_codec",
+    "return_type": "int",
+    "brief": "Registers (or re-registers) a codec in the pipeline table.",
+    "params": [
+      {
+        "name": "name",
+        "type": "const char*",
+        "description": ""
+      },
+      {
+        "name": "uint8_t*",
+        "type": "int (*decode)(const",
+        "description": ""
+      },
+      {
+        "name": "size_t",
+        "type": "",
+        "description": ""
+      },
+      {
+        "name": "uint8_t*",
+        "type": "",
+        "description": ""
+      },
+      {
+        "name": "size_t)",
+        "type": "",
+        "description": ""
+      },
+      {
+        "name": "uint8_t*",
+        "type": "int (*encode)(const",
+        "description": ""
+      },
+      {
+        "name": "size_t",
+        "type": "",
+        "description": ""
+      },
+      {
+        "name": "int",
+        "type": "",
+        "description": ""
+      },
+      {
+        "name": "uint8_t**",
+        "type": "",
+        "description": ""
+      },
+      {
+        "name": "size_t*)",
+        "type": "",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_zarr_zstd_ensure_registered",
+    "return_type": "void",
+    "brief": "Ensures the opt-in zstd codec (src/core/zarr_zstd.c) is",
+    "params": [],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_zarr_zstd_set_ensure_hook",
+    "return_type": "void",
+    "brief": "Internal: installs the zstd ensure implementation (the opt-in",
+    "params": [
+      {
+        "name": "(*fn)(void)",
+        "type": "void",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_zarr_write_block",
+    "return_type": "int",
+    "brief": "Writes a dense sub-block: logical indices lo..hi (per dim, hi",
+    "params": [
+      {
+        "name": "arr",
+        "type": "const RCRE_ZarrArray*",
+        "description": ""
+      },
+      {
+        "name": "lo",
+        "type": "const size_t*",
+        "description": ""
+      },
+      {
+        "name": "hi",
+        "type": "const size_t*",
+        "description": ""
+      },
+      {
+        "name": "in",
+        "type": "const void*",
+        "description": "Points at the START of the source array (element 0,0,...),"
+      },
+      {
+        "name": "in_stride0",
+        "type": "size_t",
+        "description": "First-dimension stride of `in` in ELEMENTS; 0 = tight"
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "int",
+    "return_type": "typedef",
+    "brief": "Invokes fn(cidx, chunk_buf, user) once per chunk with the decoded",
+    "params": [
+      {
+        "name": "cidx",
+        "type": "*RCRE_ZarrChunkFn)(const size_t*",
+        "description": ""
+      },
+      {
+        "name": "chunk_buf",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_zarr_reduce_sum",
+    "return_type": "int",
+    "brief": "Slab-parallel total sum of all logical values.",
+    "params": [
+      {
+        "name": "arr",
+        "type": "const RCRE_ZarrArray*",
+        "description": ""
+      },
+      {
+        "name": "out",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_f16_to_f64",
+    "return_type": "double",
+    "brief": "Decode a binary16 bit pattern to double (exact).",
+    "params": [
+      {
+        "name": "bits",
+        "type": "uint16_t",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_f16_from_f64",
+    "return_type": "uint16_t",
+    "brief": "Encode a double to binary16 bits (correctly rounded, RN;",
+    "params": [
+      {
+        "name": "v",
+        "type": "double",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_nb_bh_force_f64",
+    "return_type": "int",
+    "brief": "Barnes-Hut gravitational force on every body (F64, 2D).",
+    "params": [
+      {
+        "name": "x",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "y",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "m",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "G",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "theta",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "soft",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      },
+      {
+        "name": "fx",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "fy",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_nb_verlet_step_f64",
+    "return_type": "int",
+    "brief": "One velocity-Verlet step (symplectic): v += h/2 a^k,",
+    "params": [
+      {
+        "name": "x",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "y",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "vx",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "vy",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "m",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "G",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "theta",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "soft",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "h",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_nb_energy_f64",
+    "return_type": "double",
+    "brief": "EXACT O(n^2) total energy (1/2 sum m v^2 - sum_{i<j} G m_i m_j /",
+    "params": [
+      {
+        "name": "x",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "y",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "vx",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "vy",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "m",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "G",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "soft",
+        "type": "double",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_mcmc_mh_sample_f64",
+    "return_type": "int",
+    "brief": "Random-walk Metropolis-Hastings (Gaussian proposal, symmetric).",
+    "params": [
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*logpdf)(const double*",
+        "description": ""
+      },
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "seed",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "proposal_sd",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "n_samples",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "out_accept",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_mcmc_hmc_sample_f64",
+    "return_type": "int",
+    "brief": "Fixed-trajectory HMC: fresh momentum each iteration, L",
+    "params": [
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*logpdf)(const double*",
+        "description": ""
+      },
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "void (*grad)(const double*",
+        "description": ""
+      },
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "g",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "seed",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "eps",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "L",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "n_samples",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "out_accept",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_mcmc_nuts_sample_f64",
+    "return_type": "int",
+    "brief": "NUTS (H-G 2014): dual-averaging adaptation (target 0.65),",
+    "params": [
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*logpdf)(const double*",
+        "description": ""
+      },
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "void (*grad)(const double*",
+        "description": ""
+      },
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "g",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "seed",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "n_adapt",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "n_samples",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "eps0",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "max_tree",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "out_accept",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "report",
+        "type": "RCRE_NUTSReport*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_mcmc_ess_f64",
+    "return_type": "double",
+    "brief": "Effective sample size (Geyer 1992 initial monotone sequence)",
+    "params": [
+      {
+        "name": "y",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "lag_max",
+        "type": "int",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_mcmc_integrate_f64",
+    "return_type": "int",
+    "brief": "Integrate f over the box [lo,hi]^d. Methods: 0 = plain MC",
+    "params": [
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*f)(const double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "lo",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "hi",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "method",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "seed",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "out_value",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "out_stderr",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "out_n_used",
+        "type": "int*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_p2_create",
+    "return_type": "RCRE_P2Quantile*",
+    "brief": "Create a P^2 (Jain & Chlamtac 1985) online quantile for",
+    "params": [
+      {
+        "name": "p",
+        "type": "double",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_bootstrap_f64",
+    "return_type": "int",
+    "brief": "Bootstrap a statistic of x[0..n): n_boot resamples via",
+    "params": [
+      {
+        "name": "x",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "seed",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "resample_id",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "n_boot",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "block",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "y",
+        "type": "double (*stat)(const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "out_stats",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_stencil5_f64",
+    "return_type": "int",
+    "brief": "5-point Dirichlet stencil (h=1), F64: v = A u with zero",
+    "params": [
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "u",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "v",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_poisson2d_fft_f64",
+    "return_type": "int",
+    "brief": "2D Poisson (Dirichlet, 5-point, h=1) via the 2D DST (H2 FFT).",
+    "params": [
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "b",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "u",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_poisson2d_solve_f64",
+    "return_type": "int",
+    "brief": "Poisson AUTO driver: spectral when nx*ny <= 4M cells, else the",
+    "params": [
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "b",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "u",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      },
+      {
+        "name": "auto_mode",
+        "type": "int",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_heat2d_step_f64",
+    "return_type": "int",
+    "brief": "Heat 2D explicit FTCS step (zero Dirichlet boundary):",
+    "params": [
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "u",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "u1",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "dt",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "h",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_burgers1d_step_f64",
+    "return_type": "int",
+    "brief": "Scalar Burgers 1D (u_t + (1/2 u^2)_x = 0, periodic): one",
+    "params": [
+      {
+        "name": "u",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "u1",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "dt",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "dx",
+        "type": "double",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_burgers_shu_oshers_init",
+    "return_type": "int",
+    "brief": "Shu-Osher piston + oscillation initial data on [0, L).",
+    "params": [
+      {
+        "name": "u",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "L",
+        "type": "double",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_burgers_hopf_lax_f64",
+    "return_type": "int",
+    "brief": "Hopf-Lax exact solution of u_t + (1/2 u^2)_x = 0 with periodic",
+    "params": [
+      {
+        "name": "u0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "L",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "T",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "out",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_wave1d_step_f64",
+    "return_type": "int",
+    "brief": "Wave 1D (u_tt = c^2 u_xx, periodic): one leapfrog step, DDK",
+    "params": [
+      {
+        "name": "u",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "v",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "u1",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "v1",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "c",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "dt",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "dx",
+        "type": "double",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_lbfgs_f64",
+    "return_type": "int",
+    "brief": "Two-loop L-BFGS (Nocedal-Wright) with Armijo backtracking.",
+    "params": [
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*fun)(const double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "void (*grad)(const double*",
+        "description": ""
+      },
+      {
+        "name": "g",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x_out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "opt",
+        "type": "const RCRE_LbfgsOptions*",
+        "description": ""
+      },
+      {
+        "name": "out_f",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "report",
+        "type": "RCRE_OptReport*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_fista_f64",
+    "return_type": "int",
+    "brief": "FISTA (Beck-Teboulle) for min f(x) + g(x): user supplies the",
+    "params": [
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*fun)(const double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "void (*fgrad)(const double*",
+        "description": ""
+      },
+      {
+        "name": "g",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "z",
+        "type": "void (*prox)(const double*",
+        "description": ""
+      },
+      {
+        "name": "step",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x_out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "L",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "max_iter",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "rtol",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "out_f",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "report",
+        "type": "RCRE_OptReport*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_cd_lasso_f64",
+    "return_type": "int",
+    "brief": "Cyclic coordinate descent for LASSO:",
+    "params": [
+      {
+        "name": "A",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "d",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "b",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "lambda",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x_out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "max_iter",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "tol",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "out_obj",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "report",
+        "type": "RCRE_OptReport*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_spsa_f64",
+    "return_type": "int",
+    "brief": "SPSA (Spall) zeroth-order. four_point: 0 = 2-point estimate",
+    "params": [
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "double (*fun)(const double*",
+        "description": ""
+      },
+      {
+        "name": "user)",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "user",
+        "type": "void*",
+        "description": ""
+      },
+      {
+        "name": "x0",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "x_out",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "seed",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "c0",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "a0",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "gamma",
+        "type": "double",
+        "description": ""
+      },
+      {
+        "name": "max_iter",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "four_point",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "out_f",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "report",
+        "type": "RCRE_OptReport*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_dist_spmv_rows_f64",
+    "return_type": "int",
+    "brief": "Distributed SpMV: each rank computes its owned y-block",
+    "params": [
+      {
+        "name": "ctx",
+        "type": "RCRE_MpiCtx*",
+        "description": ""
+      },
+      {
+        "name": "row_ptr",
+        "type": "const size_t*",
+        "description": ""
+      },
+      {
+        "name": "col_idx",
+        "type": "const size_t*",
+        "description": ""
+      },
+      {
+        "name": "values",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "rows",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "r0",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "r1",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "x",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "y_local",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_dist_gather_rows_f64",
+    "return_type": "int",
+    "brief": "Exchange owned y-blocks so every rank holds the full y",
+    "params": [
+      {
+        "name": "ctx",
+        "type": "RCRE_MpiCtx*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "r0",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "r1",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "y_local",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "y_full",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_dist_stencil5_f64",
+    "return_type": "int",
+    "brief": "Distributed 5-point stencil with halo exchange (H7 2-D",
+    "params": [
+      {
+        "name": "ctx",
+        "type": "RCRE_MpiCtx*",
+        "description": ""
+      },
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "u_local",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "v_local",
+        "type": "double*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_stencil7_f64",
+    "return_type": "int",
+    "brief": "7-point Dirichlet stencil (h=1), F64: v = A u with zero",
+    "params": [
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "nz",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "u",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "v",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_pde_poisson3d_fft_f64",
+    "return_type": "int",
+    "brief": "3-D Poisson (Dirichlet, 7-point, h=1): u = A^{-1} b via the",
+    "params": [
+      {
+        "name": "nx",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "ny",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "nz",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "b",
+        "type": "const double*",
+        "description": ""
+      },
+      {
+        "name": "u",
+        "type": "double*",
+        "description": ""
+      },
+      {
+        "name": "pool",
+        "type": "RCRE_ThreadPool*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
     "name": "rcre_sum_neumaier_f64",
     "return_type": "double",
     "brief": "Neumaier-compensated sum (high-accuracy, deterministic).",
@@ -4016,7 +6030,7 @@
   {
     "name": "rcre_rng_pcg_init_parts",
     "return_type": "void",
-    "brief": "Seed from four 64-bit parts \u2014 numpy-compatible.",
+    "brief": "Seed from four 64-bit parts \u2014 standard PCG64-DXSM seeding.",
     "params": [
       {
         "name": "r",
@@ -4066,6 +6080,61 @@
       {
         "name": "out",
         "type": "RCRE_RNG*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_rng_philox4x32",
+    "return_type": "void",
+    "brief": "One-shot Philox-4x32-10: four 32-bit words, a PURE function of",
+    "params": [
+      {
+        "name": "counter",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "key",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "out[4]",
+        "type": "uint32_t",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre.h"
+  },
+  {
+    "name": "rcre_rng_philox4x32_fill",
+    "return_type": "int",
+    "brief": "Fill n uint32 words: word j = philox4x32(counter0 + j/4, key)[j%4].",
+    "params": [
+      {
+        "name": "out",
+        "type": "uint32_t*",
+        "description": ""
+      },
+      {
+        "name": "n",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "counter0",
+        "type": "uint64_t",
+        "description": ""
+      },
+      {
+        "name": "key",
+        "type": "uint64_t",
         "description": ""
       }
     ],
@@ -4221,7 +6290,7 @@
   {
     "name": "rcre_bm25_search",
     "return_type": "int",
-    "brief": "Executes Okapi BM25 top-k search.",
+    "brief": "Executes Okapi BM25 top-k search using a transient scratch arena.",
     "params": [
       {
         "name": "index",
@@ -4251,6 +6320,46 @@
       {
         "name": "scratch",
         "type": "RCRE_Arena*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "HPC Natural Language Processing",
+    "header": "rcre_nlp.h"
+  },
+  {
+    "name": "rcre_bm25_search_scratch",
+    "return_type": "int",
+    "brief": "High-throughput Okapi BM25 top-k search over a reusable RCRE_BM25Scratch.",
+    "params": [
+      {
+        "name": "index",
+        "type": "const RCRE_BM25Index*",
+        "description": ""
+      },
+      {
+        "name": "query",
+        "type": "RCRE_Slice",
+        "description": ""
+      },
+      {
+        "name": "top_k",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "out_hits",
+        "type": "RCRE_SearchHit*",
+        "description": ""
+      },
+      {
+        "name": "out_count",
+        "type": "size_t*",
+        "description": ""
+      },
+      {
+        "name": "scratch",
+        "type": "RCRE_BM25Scratch*",
         "description": ""
       }
     ],
@@ -4898,28 +7007,18 @@
     "header": "rcre_prof.h"
   },
   {
-    "name": "rcre_scalar_val_new",
-    "return_type": "RCRE_ScalarVal*",
+    "name": "rcre_autograd_set_exec_ctx",
+    "return_type": "void",
     "brief": "RCRE Unified Automatic Differentiation & Deep Learning Engine",
     "params": [
       {
         "name": "ctx",
-        "type": "RCRE_GraphCtx*",
-        "description": ""
-      },
-      {
-        "name": "data",
-        "type": "double",
-        "description": ""
-      },
-      {
-        "name": "label",
-        "type": "const char*",
+        "type": "const RCRE_AutogradExecCtx*",
         "description": ""
       }
     ],
     "returns": "",
-    "category": "Autograd & Optimization",
+    "category": "Core",
     "header": "rcre_autograd.h"
   },
   {
@@ -5505,7 +7604,7 @@
   {
     "name": "rcre_io_save_npy",
     "return_type": "int",
-    "brief": "Serializes an RCRE_Tensor to a NumPy .npy file with strict 64-byte",
+    "brief": "Serializes an RCRE_Tensor to an NPY (.npy) file with strict 64-byte",
     "params": [
       {
         "name": "tensor",
@@ -5525,7 +7624,7 @@
   {
     "name": "rcre_io_load_npy",
     "return_type": "int",
-    "brief": "Loads a NumPy .npy file (v1.0 or v2.0) into a 64-byte aligned arena buffer.",
+    "brief": "Loads an NPY (.npy v1.0 or v2.0) file into a 64-byte aligned arena buffer.",
     "params": [
       {
         "name": "filepath",
@@ -6399,7 +8498,7 @@
   {
     "name": "rcre_gpu_is_available",
     "return_type": "bool",
-    "brief": "Optional Hardware GPU Offload Extras (Metal on macOS, WebGPU in browser, CPU fallback)",
+    "brief": "Optional Hardware GPU Compute Extras (H6, 2.3.0)",
     "params": [],
     "returns": "",
     "category": "Core",
@@ -6463,6 +8562,341 @@
       {
         "name": "ldc",
         "type": "size_t",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_linear_quant",
+    "return_type": "int",
+    "brief": "Hardware-accelerated quantized linear projection:",
+    "params": [
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "X",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "W_raw",
+        "type": "const void*",
+        "description": ""
+      },
+      {
+        "name": "qtype",
+        "type": "uint32_t",
+        "description": ""
+      },
+      {
+        "name": "bias",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "Y",
+        "type": "float*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_gemm_nt_f32",
+    "return_type": "int",
+    "brief": "Hardware-accelerated FP32 matrix multiply C[M, N] = A[M, K] * B[N, K]^T + bias[N].",
+    "params": [
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "A",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "B",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "bias",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "C",
+        "type": "float*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_flash_attention",
+    "return_type": "int",
+    "brief": "Hardware-accelerated Flash-Style Multi-Head Attention on Metal GPU:",
+    "params": [
+      {
+        "name": "out",
+        "type": "float*",
+        "description": ""
+      },
+      {
+        "name": "Q",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "V",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "L",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "n_heads",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "head_dim",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "scale",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "causal",
+        "type": "bool",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_register_mmap_region",
+    "return_type": "void",
+    "brief": "Registers a page-aligned read-only mmap'd region (e.g. a GGUF file)",
+    "params": [
+      {
+        "name": "base",
+        "type": "const void*",
+        "description": ""
+      },
+      {
+        "name": "length",
+        "type": "size_t",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_linear_quant_backward_x",
+    "return_type": "int",
+    "brief": "Quantized linear backward w.r.t. input X:",
+    "params": [
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "dY",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "W_raw",
+        "type": "const void*",
+        "description": ""
+      },
+      {
+        "name": "qtype",
+        "type": "uint32_t",
+        "description": ""
+      },
+      {
+        "name": "dX",
+        "type": "float*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_gemm_tn_f32",
+    "return_type": "int",
+    "brief": "FP32 GEMM C[M, N] = alpha * A[K, M]^T * B[K, N] + beta * C[M, N] (for LoRA dA/dB).",
+    "params": [
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "alpha",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "A",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "B",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "beta",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "C",
+        "type": "float*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_gemm_nn_f32",
+    "return_type": "int",
+    "brief": "FP32 GEMM C[M, N] = alpha * A[M, K] * B[K, N] + beta * C[M, N].",
+    "params": [
+      {
+        "name": "M",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "N",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "K",
+        "type": "size_t",
+        "description": ""
+      },
+      {
+        "name": "alpha",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "A",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "B",
+        "type": "const float*",
+        "description": ""
+      },
+      {
+        "name": "beta",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "C",
+        "type": "float*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_gpu.h"
+  },
+  {
+    "name": "rcre_gpu_register_backend",
+    "return_type": "void",
+    "brief": "Internal: backend self-registration (called from backend TUs' C",
+    "params": [
+      {
+        "name": "name",
+        "type": "const char*",
+        "description": ""
+      },
+      {
+        "name": "be",
+        "type": "RCRE_GpuBackend*",
         "description": ""
       }
     ],
@@ -6554,6 +8988,56 @@
     "name": "rcre_cam_backend_name",
     "return_type": "const char*",
     "brief": "Returns the name of the active camera backend.",
+    "params": [
+      {
+        "name": "cam",
+        "type": "const RCRE_Camera*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_cam.h"
+  },
+  {
+    "name": "rcre_cam_start_async",
+    "return_type": "int",
+    "brief": "Starts an asynchronous background capture worker that pushes live frames into a ring buffer.",
+    "params": [
+      {
+        "name": "cam",
+        "type": "RCRE_Camera*",
+        "description": "Active camera handle."
+      },
+      {
+        "name": "ring",
+        "type": "struct RCRE_RingBuf*",
+        "description": "Lock-free SPSC frame ring buffer."
+      }
+    ],
+    "returns": "RCRE_OK on success, error code on failure.",
+    "category": "Core",
+    "header": "rcre_cam.h"
+  },
+  {
+    "name": "rcre_cam_stop_async",
+    "return_type": "void",
+    "brief": "Stops the asynchronous background capture worker.",
+    "params": [
+      {
+        "name": "cam",
+        "type": "RCRE_Camera*",
+        "description": ""
+      }
+    ],
+    "returns": "",
+    "category": "Core",
+    "header": "rcre_cam.h"
+  },
+  {
+    "name": "rcre_cam_is_streaming",
+    "return_type": "int",
+    "brief": "Returns 1 if asynchronous streaming is currently active, 0 otherwise.",
     "params": [
       {
         "name": "cam",

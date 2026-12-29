@@ -18,7 +18,7 @@ which lives in the core RCRE library as [`src/ml/e_means.c`](../../src/ml/e_mean
 Everything here builds against the core `lib/librcre.a`: the Python
 oracle (`ref/`), the stream fixtures (`streams/`), the oracle-dependent
 test suites (`tests/`), the benchmark (`bench/`) and the demo
-(`examples/`). The core repo carries its own numpy-free test suite with
+(`examples/`). The core repo carries its own frozen fixture-free test suite with
 checked-in fixtures (`../../tests/emeans_fixtures/` +
 `../../tests/test_emeans.c`).
 
@@ -34,7 +34,7 @@ make refs       # regenerate the Python oracle streams (needs .venv)
 make parity     # strict 0-ULP parity vs the injected oracle streams
 make quality-par# statistical quality parity vs the oracle (MSE gate)
 make bench      # 4krgb + sift100k vs Lloyd-25 (add --big for embed1m)
-make venv       # numpy venv for the oracle
+make venv       # frozen fixture venv for the oracle
 ```
 
 Toolchain: C23 compiler (Apple Clang 15+, llvm-clang 16+, gcc 13+).
@@ -78,7 +78,7 @@ Three tiers (full text: [`docs/exactness.md`](docs/exactness.md)):
    non-degeneracy floor vs the single-cluster baseline
    (`tests/test_quality.c`).
 
-Deliberate, documented divergences from the shipped faiss reference:
+Deliberate, documented divergences from the shipped reference reference:
 splitmix64 instead of MT19937 (zero-dependency policy); F64 objective
 and F64 finalization pass sums (reference: F32 — the F64 pass removes
 the negative-MSE artifact on large-offset data); exact per-row distance

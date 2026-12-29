@@ -913,23 +913,23 @@ static bool llm_gguf_read_f32_tensor(const RCRE_GGUFFile* g, const char* name, f
     if (!ti) return false;
     const void* raw = rcre_gguf_tensor_data(g, ti);
     if (!raw) return false;
-    if (ti->type == RCRE_GGML_TYPE_F32 && ti->nbytes == expected_elems * 4U) {
+    if (ti->type == RCRE_QTYPE_F32 && ti->nbytes == expected_elems * 4U) {
         memcpy(dst, raw, expected_elems * 4U);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_F16 && ti->nbytes == expected_elems * 2U) {
+    if (ti->type == RCRE_QTYPE_F16 && ti->nbytes == expected_elems * 2U) {
         rcre_f16_to_f32(raw, dst, expected_elems);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_BF16 && ti->nbytes == expected_elems * 2U) {
+    if (ti->type == RCRE_QTYPE_BF16 && ti->nbytes == expected_elems * 2U) {
         rcre_bf16_to_f32(raw, dst, expected_elems);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_Q8_0) {
+    if (ti->type == RCRE_QTYPE_Q8_0) {
         rcre_dequantize_q8_0(raw, dst, expected_elems);
         return true;
     }
-    if (ti->type == RCRE_GGML_TYPE_Q4_0) {
+    if (ti->type == RCRE_QTYPE_Q4_0) {
         rcre_dequantize_q4_0(raw, dst, expected_elems);
         return true;
     }
@@ -939,9 +939,9 @@ static bool llm_gguf_read_f32_tensor(const RCRE_GGUFFile* g, const char* name, f
 static const void* llm_gguf_bind_weight(const RCRE_GGUFFile* g, const char* name, RCRE_LLMWeightType* out_wt) {
     const RCRE_GGUFTensorInfo* ti = rcre_gguf_find_tensor(g, name);
     if (!ti) return nullptr;
-    if (ti->type == RCRE_GGML_TYPE_F32) *out_wt = RCRE_LLM_W_F32;
-    else if (ti->type == RCRE_GGML_TYPE_Q8_0) *out_wt = RCRE_LLM_W_Q8_0;
-    else if (ti->type == RCRE_GGML_TYPE_Q4_0) *out_wt = RCRE_LLM_W_Q4_0;
+    if (ti->type == RCRE_QTYPE_F32) *out_wt = RCRE_LLM_W_F32;
+    else if (ti->type == RCRE_QTYPE_Q8_0) *out_wt = RCRE_LLM_W_Q8_0;
+    else if (ti->type == RCRE_QTYPE_Q4_0) *out_wt = RCRE_LLM_W_Q4_0;
     else return nullptr;
     return rcre_gguf_tensor_data(g, ti);
 }

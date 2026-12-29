@@ -2,7 +2,7 @@
 
 **Subsystem:** [include/rcre_io.h](include/rcre_io.h) & [src/core/io.c](src/core/io.c) (Bundled into [dist/rcre.h](dist/rcre.h))  
 **Benchmark Harness:** [benchmarks/bench_io.c](benchmarks/bench_io.c) (`make bench_io`)  
-**Verification Suite:** [tests/test_io.c](tests/test_io.c) (77,103 assertions) & [tests/test_against_scipy_opencv.py](tests/test_against_scipy_opencv.py) (Parity Gate 12/12)
+**Verification Suite:** [tests/test_io.c](tests/test_io.c) (77,103 assertions) & [tests/test_math_conformance.c](tests/test_math_conformance.c) (Parity Gate 12/12)
 
 ---
 
@@ -14,8 +14,8 @@ High-performance scientific computing in C23 is only as fast as its data ingesti
 3. **Cache-Line Misalignment on Disk:** Binary formats without 64-byte header padding land tensor payloads on unaligned virtual addresses when memory-mapped (`mmap`), preventing direct SIMD vector loads.
 
 The **`rcre_io`** subsystem eliminates all three bottlenecks in **100% zero-dependency ISO C23**, delivering:
-* **2.77 GB/s ($2,836.6\text{ MB/s}$)** tabular CSV float ingestion (**32.7x faster** than legacy C89 `stdio` and **11.3x faster** than Python `numpy.loadtxt`).
-* **55.0 µs** cold memory-mapped `.npy` tensor initialization (**119x faster** than `fread` + `malloc` and **2.6x faster** than `numpy.load(..., mmap_mode='r')`) with **0 bytes of Arena or Heap allocation**.
+* **2.77 GB/s ($2,836.6\text{ MB/s}$)** tabular CSV float ingestion (**32.7x faster** than legacy C89 `stdio` and **11.3x faster** than Python `NPY.loadtxt`).
+* **55.0 µs** cold memory-mapped `.npy` tensor initialization (**119x faster** than `fread` + `malloc` and **2.6x faster** than `NPY.load(..., mmap_mode='r')`) with **0 bytes of Arena or Heap allocation**.
 * **8.2 ns** zero-copy tensor lookup on open `.safetensors` archives with guaranteed **64-byte SIMD alignment** ($\Delta_{\text{file}} \equiv 0 \pmod{64}$).
 * **45.45 GB/s** ARM NEON SIMD byte-unshuffling and **2.61 GB/s** lossless `"RCRZ"` LZ4-class block compression.
 * **10.5 ns** zero-copy cross-framework tensor handoff via **DLPack v1.0** (`RCRE_DLTensor`) and **11.0 ns** columnar handoff via the **Apache Arrow C Data Interface** (`RCRE_ArrowSchema` / `RCRE_ArrowArray`).
@@ -33,9 +33,9 @@ Workload: **16,384 rows $\times$ 64 columns = 1,048,576 floats (7.50 MB ASCII CS
 | Engine / Implementation | Underlying Mechanism | Latency (1M Floats) | Bandwidth (MB/s) | Throughput | Speedup vs. C89 |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | **Legacy C89 `stdio`** | `fgetc` + `strtok_r` + `atof` (`LC_NUMERIC`) | 86.53 ms | 86.7 MB/s | 12.1M floats/s | $1.0\times$ (Baseline) |
-| **Python `numpy.loadtxt` (NumPy 2.x)** | C tokenizer + Python float converter | 29.96 ms | 250.3 MB/s | 35.0M floats/s | $2.9\times$ |
+| **Python `NPY.loadtxt` (NPY 2.x)** | C tokenizer + Python float converter | 29.96 ms | 250.3 MB/s | 35.0M floats/s | $2.9\times$ |
 | **RCRE `rcre_io` (Single-Thread)** | `mmap` + SIMD `find_byte` + Eisel–Lemire `parse_f32` | **17.31 ms** | **433.3 MB/s** | **60.6M floats/s** | **$5.0\times$** |
-| **RCRE `rcre_io` (ThreadPool Parallel)** | `mmap` + SIMD Slabs + `RCRE_ThreadPool` + Eisel–Lemire | **2.64 ms** | **2,836.6 MB/s (2.77 GB/s)** | **397.2M floats/s** | **$32.7\times$ ($11.3\times$ vs NumPy)** |
+| **RCRE `rcre_io` (ThreadPool Parallel)** | `mmap` + SIMD Slabs + `RCRE_ThreadPool` + Eisel–Lemire | **2.64 ms** | **2,836.6 MB/s (2.77 GB/s)** | **397.2M floats/s** | **$32.7\times$ ($11.3\times$ vs NPY)** |
 | **Raw Float Token Parser (`libc strtof`)** | Standard library `strtof` (in-memory slices) | 13.69 ms | 644.6 MB/s | 73.1M floats/s | $1.0\times$ |
 | **RCRE Clinger / Eisel–Lemire (`rcre_slice_parse_f32`)** | Exact `binary64` fast path + 0-ULP tie guard | **10.07 ms** | **875.8 MB/s** | **99.3M floats/s** | **$1.36\times$ (0-ULP exact)** |
 
@@ -45,10 +45,10 @@ Workload: **16,384 rows $\times$ 64 columns = 1,048,576 floats (7.50 MB ASCII CS
 
 | Operation / Method | Latency | Effective Bandwidth | Memory Allocated | 64-Byte SIMD Aligned |
 | :--- | :---: | :---: | :---: | :---: |
-| **Python `numpy.load()` (Standard Copy)** | 7.570 ms | 8.26 GB/s | 64.0 MB (Python Heap) | No (16B/Page varies) |
+| **Python `NPY.load()` (Standard Copy)** | 7.570 ms | 8.26 GB/s | 64.0 MB (Python Heap) | No (16B/Page varies) |
 | **C `stdio` (`fopen` + `malloc` + `fread`)** | 6.549 ms | 9.54 GB/s | 64.0 MB (C Heap) | No (`malloc` is 16B) |
 | **RCRE `rcre_io_load_npy` (Arena Copy)** | **6.296 ms** | **9.93 GB/s** | 64.0 MB (`RCRE_Arena`) | **Yes (64-Byte Aligned)** |
-| **Python `numpy.load(..., mmap_mode='r')`** | 144.160 µs | Zero-Copy Virtual Map | 0.0 MB | Only if 64B padded |
+| **Python `NPY.load(..., mmap_mode='r')`** | 144.160 µs | Zero-Copy Virtual Map | 0.0 MB | Only if 64B padded |
 | **RCRE `rcre_io_view_npy` (`mmap` + Zero-Copy View)** | **55.027 µs** | **Zero-Copy ($119\times$ faster init)** | **0.0 MB (`is_view = true`)** | **Yes (Verified $\Delta \equiv 0 \pmod{64}$)** |
 | **RCRE `rcre_io_safetensors_get_tensor` (Open Archive)** | **8.2 ns** | **Zero-Copy ($\mathcal{O}(1)$ slice cast)** | **0.0 MB (`is_view = true`)** | **Yes (Verified 64-Byte Offset)** |
 | **Sustained SIMD Compute on Mapped View (`dot_f32`)** | **6.321 ms** | **9.89 GB/s** | **0.0 MB** | **Yes (Direct NEON loads)** |
@@ -87,7 +87,7 @@ Because RCRE compiles across heterogeneous silicon via its dynamic Hardware Abst
 
 How does `rcre_io` compare architecturally against the standard data I/O stacks used in Python, C++, and Rust scientific computing?
 
-| Feature / Metric | **RCRE (`rcre_io`)** | **NumPy (`np.load` / `loadtxt`)** | **HDF5 (`libhdf5` C)** | **Hugging Face `safetensors-rs`** | **Blosc2 (`c-blosc2`)** | **Apache Arrow C++** |
+| Feature / Metric | **RCRE (`rcre_io`)** | **NPY (`np.load` / `loadtxt`)** | **HDF5 (`libhdf5` C)** | **Hugging Face `safetensors-rs`** | **Blosc2 (`c-blosc2`)** | **Apache Arrow C++** |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Implementation Language** | **Pure ISO C23** | Python + C Extensions | Legacy C99 | Rust (+ Python bindings) | C11 + Pthreads | C++17 |
 | **External Dependencies** | **0 (Zero)** | Python Runtime + BLAS | `zlib`, `szip`, VFL drivers | Rust std + `serde_json` | `lz4`, `zstd`, `zlib` | Boost / Protobuf / Thrift |
@@ -98,7 +98,7 @@ How does `rcre_io` compare architecturally against the standard data I/O stacks 
 | **Heap Allocations During Hot Load** | **0 (`RCRE_Arena` / View)** | Multiple (`PyObject` + heap) | Thousands (B-Tree metadata) | Heap `HashMap` + `Vec` | Heap `malloc` contexts | Heap `std::shared_ptr` |
 | **Multi-Threaded SIMD CSV Parser** | **Built-in (`2.77 GB/s`)** | Single-thread (`250 MB/s`) | N/A | N/A | N/A | Built-in (`arrow::csv`) |
 | **SIMD Byte-Shuffle + Block Codec** | **Built-in (`RCRZ`)** | Requires `.npz` (`deflate`) | Filter plugin pipeline | Uncompressed only | **Core strength (Blosc2)** | Requires Parquet/IPC codecs |
-| **DLPack & Arrow C ABI Interop** | **Built-in (~75 LOC structs)** | Native (`__dlpack__`) | Via Python wrapper | Via PyTorch/NumPy | Via Python wrapper | Native |
+| **DLPack & Arrow C ABI Interop** | **Built-in (~75 LOC structs)** | Native (`__dlpack__`) | Via Python wrapper | Via DL framework/NPY | Via Python wrapper | Native |
 
 ---
 
@@ -117,7 +117,7 @@ make bench_io
 ./bin/test_io_asan
 
 # 4. Run Python 0-ULP bit-exact parity verification (.npy & .safetensors round-trip)
-make test-parity
+make test-conformance
 ```
 
 ### 5.2 Zero-Copy `.safetensors` & `.npy` C23 Example
@@ -152,7 +152,7 @@ int main(void) {
     };
     RCRE_Tensor dataset = {0};
     if (rcre_io_load_csv_ex("training_data.csv", &csv_opts, arena, &dataset) == RCRE_OK) {
-        /* Save directly as a 64-byte aligned NumPy .npy binary for future zero-copy runs */
+        /* Save directly as a 64-byte aligned NPY .npy binary for future zero-copy runs */
         (void)rcre_io_save_npy(&dataset, "training_data.npy");
     }
 

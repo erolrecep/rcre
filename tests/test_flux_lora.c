@@ -158,7 +158,7 @@ static void test_grad_linear_lora_metal_and_q4_0(void) {
     RCRE_BlockQ4_0* W_q4 = (RCRE_BlockQ4_0*)malloc(n_blocks * sizeof(RCRE_BlockQ4_0));
     rcre_quantize_q4_0(W, W_q4, N * K);
 
-    ASSERT_EQ(flux_linear_lora_backward(W_q4, RCRE_GGML_TYPE_Q4_0, &lay, gA, gB, X, dY, M, K, N, dX), RCRE_OK);
+    ASSERT_EQ(flux_linear_lora_backward(W_q4, RCRE_QTYPE_Q4_0, &lay, gA, gB, X, dY, M, K, N, dX), RCRE_OK);
 
     RCRE_FluxLoRA tmp_lora = { .layers = &lay, .n_layers = 1, .cap_layers = 1 };
     RCRE_FluxLoRASet lset = { .adapters = { &tmp_lora }, .scales = { 1.0f }, .count = 1 };
@@ -168,10 +168,10 @@ static void test_grad_linear_lora_metal_and_q4_0(void) {
         size_t ix = (t * 997U) % (M * K);
         float orig = X[ix];
         X[ix] = orig + eps;
-        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_GGML_TYPE_Q4_0, nullptr, Yp), RCRE_OK);
+        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_QTYPE_Q4_0, nullptr, Yp), RCRE_OK);
         ASSERT_EQ(rcre_flux_lora_apply_linear(&lset, "test.proj.weight", X, M, K, N, Yp), RCRE_OK);
         X[ix] = orig - eps;
-        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_GGML_TYPE_Q4_0, nullptr, Ym), RCRE_OK);
+        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_QTYPE_Q4_0, nullptr, Ym), RCRE_OK);
         ASSERT_EQ(rcre_flux_lora_apply_linear(&lset, "test.proj.weight", X, M, K, N, Ym), RCRE_OK);
         X[ix] = orig;
         double num = (dot_f64(Yp, dY, M * N) - dot_f64(Ym, dY, M * N)) / (2.0 * eps);
@@ -180,10 +180,10 @@ static void test_grad_linear_lora_metal_and_q4_0(void) {
         size_t ia = (t * 67U) % (R * K);
         orig = lay.A[ia];
         lay.A[ia] = orig + eps;
-        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_GGML_TYPE_Q4_0, nullptr, Yp), RCRE_OK);
+        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_QTYPE_Q4_0, nullptr, Yp), RCRE_OK);
         ASSERT_EQ(rcre_flux_lora_apply_linear(&lset, "test.proj.weight", X, M, K, N, Yp), RCRE_OK);
         lay.A[ia] = orig - eps;
-        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_GGML_TYPE_Q4_0, nullptr, Ym), RCRE_OK);
+        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_QTYPE_Q4_0, nullptr, Ym), RCRE_OK);
         ASSERT_EQ(rcre_flux_lora_apply_linear(&lset, "test.proj.weight", X, M, K, N, Ym), RCRE_OK);
         lay.A[ia] = orig;
         num = (dot_f64(Yp, dY, M * N) - dot_f64(Ym, dY, M * N)) / (2.0 * eps);
@@ -192,10 +192,10 @@ static void test_grad_linear_lora_metal_and_q4_0(void) {
         size_t ib = (t * 53U) % (N * R);
         orig = lay.B[ib];
         lay.B[ib] = orig + eps;
-        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_GGML_TYPE_Q4_0, nullptr, Yp), RCRE_OK);
+        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_QTYPE_Q4_0, nullptr, Yp), RCRE_OK);
         ASSERT_EQ(rcre_flux_lora_apply_linear(&lset, "test.proj.weight", X, M, K, N, Yp), RCRE_OK);
         lay.B[ib] = orig - eps;
-        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_GGML_TYPE_Q4_0, nullptr, Ym), RCRE_OK);
+        ASSERT_EQ(rcre_gpu_linear_quant(M, N, K, X, W_q4, RCRE_QTYPE_Q4_0, nullptr, Ym), RCRE_OK);
         ASSERT_EQ(rcre_flux_lora_apply_linear(&lset, "test.proj.weight", X, M, K, N, Ym), RCRE_OK);
         lay.B[ib] = orig;
         num = (dot_f64(Yp, dY, M * N) - dot_f64(Ym, dY, M * N)) / (2.0 * eps);

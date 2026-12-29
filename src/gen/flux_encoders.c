@@ -182,7 +182,7 @@ int rcre_flux_t5_encode(
         return RCRE_ERR_OUT_OF_MEMORY;
     }
 
-    /* rab_w layout from GGML (64, 32): [32 buckets, 64 heads] */
+    /* rab_w layout from GGUF (64, 32): [32 buckets, 64 heads] */
     for (size_t qi = 0; qi < L; ++qi) {
         for (size_t ki = 0; ki < L; ++ki) {
             int b = t5_relative_position_bucket((int)ki - (int)qi, 32, 128);

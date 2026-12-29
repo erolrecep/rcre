@@ -30,7 +30,7 @@ static const char* kQwen4MetalSrc_Part1 =
     "\n"
     "struct QMatParams { uint M; uint N; uint K; uint w_stride; uint s_stride; };\n"
     "\n"
-    "/* Fused 4-bit MLX Affine MatVec (2 rows/simdgroup, 8 rows/TG, 2 words/iter, factored scale+bias) */\n"
+    "/* Fused 4-bit Group-64 Affine MatVec (2 rows/simdgroup, 8 rows/TG, 2 words/iter, factored scale+bias) */\n"
     "kernel void q4_affine_matmul(\n"
     "    device const float*   X      [[buffer(0)]],\n"
     "    device const uint*    W      [[buffer(1)]],\n"
@@ -137,7 +137,7 @@ static const char* kQwen4MetalSrc_Part1 =
     "}\n";
 
 static const char* kQwen4MetalSrc_Part2 =
-    "/* Fused 8-bit MLX Affine MatVec/MatMul (group_size=64, 4 bytes per uint32) */\n"
+    "/* Fused 8-bit Group-64 Affine MatVec/MatMul (group_size=64, 4 bytes per uint32) */\n"
     "kernel void q8_affine_matmul(\n"
     "    device const float*   X      [[buffer(0)]],\n"
     "    device const uint*    W      [[buffer(1)]],\n"
