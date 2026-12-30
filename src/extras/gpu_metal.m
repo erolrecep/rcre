@@ -9,6 +9,7 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include "extras/rcre_gpu.h"
+#include "rcre_ir.h"
 #include "rcre_llm.h"
 #include <math.h>
 #include <stdlib.h>
@@ -1486,7 +1487,120 @@ static RCRE_GpuBackend g_metal_be = {
     metal_be_event_record, metal_be_event_wait
 };
 
+/* ========================================================================= */
+/* Phase 5: Live Metal IR Driver Bridge (PSO cache + reusable shared bufs)   */
+/* ========================================================================= */
+
+#define RCRE_METAL_IR_PSO_CAP 64
+
+typedef struct {
+    uint64_t hash;
+    id<MTLComputePipelineState> __strong pso;
+} MetalIrPsoEntry;
+
+static MetalIrPsoEntry g_ir_pso_cache[RCRE_METAL_IR_PSO_CAP];
+static size_t g_ir_pso_count = 0;
+static id<MTLBuffer> g_ir_out_buf = nil;
+static size_t g_ir_out_cap = 0;
+static id<MTLBuffer> g_ir_in_bufs[RCRE_IR_MAX_INPUTS];
+static size_t g_ir_in_caps[RCRE_IR_MAX_INPUTS];
+
+static int metal_ir_available(void) {
+    rcre_metal_ensure_init();
+    return (g_mtl_device != nil && g_mtl_queue != nil) ? 1 : 0;
+}
+
+static int metal_ir_exec_gemm_f32(size_t m, size_t n, size_t k,
+                                  const float* a, const float* b, float* c) {
+    if (!metal_ir_available()) return RCRE_ERR_UNSUPPORTED_OP;
+    return rcre_gpu_gemm_nn_f32(m, n, k, 1.0f, a, b, 0.0f, c);
+}
+
+static int metal_ir_exec_source(uint64_t key_hash, const char* src, const char* entry_name,
+                                float* out, size_t out_numel,
+                                const float* const* ins, const size_t* in_numels,
+                                uint8_t num_inputs) {
+    if (!src || !entry_name || !out || num_inputs > RCRE_IR_MAX_INPUTS) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    if (out_numel == 0) return RCRE_OK;
+    if (!metal_ir_available()) return RCRE_ERR_UNSUPPORTED_OP;
+
+    @autoreleasepool {
+        id<MTLComputePipelineState> pso = nil;
+        for (size_t i = 0; i < g_ir_pso_count; ++i) {
+            if (g_ir_pso_cache[i].hash == key_hash && g_ir_pso_cache[i].pso) {
+                pso = g_ir_pso_cache[i].pso;
+                break;
+            }
+        }
+        if (!pso) {
+            NSError* err = nil;
+            NSString* nssrc = [NSString stringWithUTF8String:src];
+            id<MTLLibrary> lib = [g_mtl_device newLibraryWithSource:nssrc options:nil error:&err];
+            if (!lib) {
+                return RCRE_ERR_UNSUPPORTED_OP;
+            }
+            NSString* nsentry = [NSString stringWithUTF8String:entry_name];
+            id<MTLFunction> fn = [lib newFunctionWithName:nsentry];
+            if (!fn) return RCRE_ERR_UNSUPPORTED_OP;
+            pso = [g_mtl_device newComputePipelineStateWithFunction:fn error:&err];
+            if (!pso) return RCRE_ERR_UNSUPPORTED_OP;
+            if (g_ir_pso_count < RCRE_METAL_IR_PSO_CAP) {
+                g_ir_pso_cache[g_ir_pso_count].hash = key_hash;
+                g_ir_pso_cache[g_ir_pso_count].pso = pso;
+                g_ir_pso_count++;
+            }
+        }
+
+        size_t out_bytes = out_numel * sizeof(float);
+        id<MTLBuffer> out_buf = ensure_shared_buf(&g_ir_out_buf, &g_ir_out_cap, out_bytes);
+        if (!out_buf) return RCRE_ERR_OUT_OF_MEMORY;
+
+        id<MTLBuffer> in_bufs[RCRE_IR_MAX_INPUTS];
+        for (uint8_t i = 0; i < num_inputs; ++i) {
+            size_t nb = in_numels[i] * sizeof(float);
+            if (!ins[i] || nb == 0) return RCRE_ERR_INVALID_ARG;
+            in_bufs[i] = ensure_shared_buf(&g_ir_in_bufs[i], &g_ir_in_caps[i], nb);
+            if (!in_bufs[i]) return RCRE_ERR_OUT_OF_MEMORY;
+            memcpy([in_bufs[i] contents], ins[i], nb);
+        }
+
+        id<MTLCommandBuffer> cmd = [g_mtl_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pso];
+        [enc setBuffer:out_buf offset:0 atIndex:0];
+        for (uint8_t i = 0; i < num_inputs; ++i) {
+            [enc setBuffer:in_bufs[i] offset:0 atIndex:(NSUInteger)(i + 1)];
+        }
+        uint32_t n_u32 = (uint32_t)out_numel;
+        [enc setBytes:&n_u32 length:sizeof(n_u32) atIndex:(NSUInteger)(num_inputs + 1)];
+
+        NSUInteger tg_max = pso.maxTotalThreadsPerThreadgroup;
+        NSUInteger tg_w = (tg_max >= 256) ? 256 : (tg_max > 0 ? tg_max : 64);
+        NSUInteger grid_w = ((NSUInteger)out_numel + tg_w - 1) / tg_w * tg_w;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)out_numel, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake((grid_w < tg_w) ? grid_w : tg_w, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status == MTLCommandBufferStatusError) {
+            return RCRE_ERR_IO;
+        }
+        memcpy(out, [out_buf contents], out_bytes);
+    }
+    return RCRE_OK;
+}
+
+static const RCRE_IRGpuDriver g_metal_ir_driver = {
+    .name = "Metal-Live-JIT",
+    .available = metal_ir_available,
+    .exec_source = metal_ir_exec_source,
+    .exec_gemm_f32 = metal_ir_exec_gemm_f32
+};
+
 __attribute__((constructor))
 static void rcre_gpu_metal_register(void) {
     rcre_gpu_register_backend("metal", &g_metal_be);
+    rcre_ir_register_gpu_driver(RCRE_DEV_METAL, &g_metal_ir_driver);
 }

@@ -228,6 +228,120 @@ static void test_lazy_mlp_training_loop(void) {
     rcre_arena_destroy(arena);
 }
 
+static int32_t build_transformer_block(RCRE_IRGraph* g, float* p, void* ctx) {
+    /* Tiny pre-norm Transformer block: T=2, D=2, H_ff=2
+     * params layout (total 44 floats):
+     *   x[4], t[4] (not grad), then trainable:
+     *   ln1_g[2], ln1_b[2], wq[4], wk[4], wv[4], ln2_g[2], ln2_b[2], w1[4], w2[4] (32 floats)
+     * For FD check, ctx != NULL passes x/t separately and p holds the 32 trainable floats. */
+    const float* x_d = ctx ? ((const float**)ctx)[0] : (p);
+    const float* t_d = ctx ? ((const float**)ctx)[1] : (p + 4);
+    float* wp = ctx ? p : (p + 8);
+    (void)x_d; (void)t_d;
+
+    size_t s22[2] = {2, 2}, s12[2] = {1, 2};
+    int32_t X   = rcre_ir_buffer(g, (void*)x_d, s22, 2, RCRE_DTYPE_F32, false, "X");
+    int32_t T   = rcre_ir_buffer(g, (void*)t_d, s22, 2, RCRE_DTYPE_F32, false, "T");
+    int32_t g1  = rcre_ir_buffer(g, wp + 0,  s12, 2, RCRE_DTYPE_F32, true, "ln1_g");
+    int32_t b1  = rcre_ir_buffer(g, wp + 2,  s12, 2, RCRE_DTYPE_F32, true, "ln1_b");
+    int32_t Wq  = rcre_ir_buffer(g, wp + 4,  s22, 2, RCRE_DTYPE_F32, true, "Wq");
+    int32_t Wk  = rcre_ir_buffer(g, wp + 8,  s22, 2, RCRE_DTYPE_F32, true, "Wk");
+    int32_t Wv  = rcre_ir_buffer(g, wp + 12, s22, 2, RCRE_DTYPE_F32, true, "Wv");
+    int32_t g2  = rcre_ir_buffer(g, wp + 16, s12, 2, RCRE_DTYPE_F32, true, "ln2_g");
+    int32_t b2  = rcre_ir_buffer(g, wp + 18, s12, 2, RCRE_DTYPE_F32, true, "ln2_b");
+    int32_t W1  = rcre_ir_buffer(g, wp + 20, s22, 2, RCRE_DTYPE_F32, true, "W1");
+    int32_t W2  = rcre_ir_buffer(g, wp + 24, s22, 2, RCRE_DTYPE_F32, true, "W2");
+
+    int32_t n1   = rcre_ir_layernorm(g, X, g1, b1, 1e-4f);
+    int32_t Q    = rcre_ir_matmul(g, n1, Wq);
+    int32_t K    = rcre_ir_matmul(g, n1, Wk);
+    int32_t V    = rcre_ir_matmul(g, n1, Wv);
+    int32_t attn = rcre_ir_attention(g, Q, K, V);
+    int32_t h1   = rcre_ir_binary(g, RCRE_UOP_ADD, X, attn);
+    int32_t n2   = rcre_ir_layernorm(g, h1, g2, b2, 1e-4f);
+    int32_t ffn  = rcre_ir_matmul(g, rcre_ir_gelu(g, rcre_ir_matmul(g, n2, W1)), W2);
+    int32_t out  = rcre_ir_binary(g, RCRE_UOP_ADD, h1, ffn);
+    return rcre_ir_mse_loss(g, out, T);
+}
+
+static void test_ir_transformer_block_train(void) {
+    float x_d[4] = {0.5f, -0.4f, 0.8f, 0.3f};
+    float t_d[4] = {1.0f,  0.2f, -0.3f, 0.7f};
+    float w[28] = {
+        1.0f, 1.0f, 0.0f, 0.0f,                     /* ln1_g, ln1_b */
+        0.3f, -0.2f, 0.1f, 0.4f,                    /* Wq */
+        -0.3f, 0.2f, 0.4f, -0.1f,                   /* Wk */
+        0.2f, 0.3f, -0.2f, 0.4f,                    /* Wv */
+        1.0f, 1.0f, 0.0f, 0.0f,                     /* ln2_g, ln2_b */
+        0.3f, -0.3f, 0.2f, 0.3f,                    /* W1 */
+        -0.2f, 0.3f, 0.3f, -0.1f                    /* W2 */
+    };
+    const float* ctx[2] = {x_d, t_d};
+
+    /* Finite-difference gradient check on W2 (first verify full backward works) */
+    RCRE_Arena* arena = rcre_arena_create(16 * 1024 * 1024);
+    RCRE_Device dev;
+    ASSERT_INT_EQ(RCRE_OK, rcre_device_open(&dev, RCRE_DEV_CPU_SIMD, nullptr));
+
+    /* Spot-check finite-difference gradient on trainable weights */
+    {
+        RCRE_ArenaTemp tmp = rcre_arena_temp_begin(arena);
+        RCRE_IRGraph* g = rcre_ir_graph_create(arena, 2048);
+        int32_t loss = build_transformer_block(g, w, ctx);
+        ASSERT_TRUE(loss >= 0);
+        int32_t gnodes[2048];
+        ASSERT_INT_EQ(RCRE_OK, rcre_ir_backward(g, loss, gnodes, 2048));
+        /* Check loss + W2 grad (last trainable buffer = node 10) */
+        int32_t w2_id = 10;
+        int32_t roots[2] = {loss, gnodes[w2_id]};
+        ASSERT_INT_EQ(RCRE_OK, rcre_ir_realize(&dev, g, roots, 2, arena, nullptr));
+        float ag[4];
+        memcpy(ag, rcre_ir_data_f32(g, gnodes[w2_id]), sizeof(ag));
+        rcre_arena_temp_end(tmp);
+
+        const float eps = 1e-3f;
+        for (int i = 0; i < 4; ++i) {
+            float orig = w[24 + i];
+            w[24 + i] = orig + eps;
+            float lp = ir_eval_scalar_loss(build_transformer_block, w, 28, ctx, arena);
+            w[24 + i] = orig - eps;
+            float lm = ir_eval_scalar_loss(build_transformer_block, w, 28, ctx, arena);
+            w[24 + i] = orig;
+            float fd = (lp - lm) / (2.0f * eps);
+            ASSERT_FLOAT_NEAR(fd, ag[i], 2e-2f);
+        }
+    }
+
+    /* 15 SGD steps: verify loss decreases cleanly */
+    float first_loss = 0.0f, last_loss = 0.0f;
+    const size_t offsets[9] = {0, 2, 4, 8, 12, 16, 18, 20, 24};
+    const size_t lens[9]    = {2, 2, 4, 4,  4,  2,  2,  4,  4};
+    for (int step = 0; step < 15; ++step) {
+        RCRE_ArenaTemp tmp = rcre_arena_temp_begin(arena);
+        RCRE_IRGraph* g = rcre_ir_graph_create(arena, 2048);
+        int32_t loss = build_transformer_block(g, w, ctx);
+        int32_t gnodes[2048];
+        ASSERT_INT_EQ(RCRE_OK, rcre_ir_backward(g, loss, gnodes, 2048));
+        int32_t roots[10];
+        roots[0] = loss;
+        for (int k = 0; k < 9; ++k) roots[1 + k] = gnodes[2 + k];
+        ASSERT_INT_EQ(RCRE_OK, rcre_ir_realize(&dev, g, roots, 10, arena, nullptr));
+        float lv = rcre_ir_data_f32(g, loss)[0];
+        if (step == 0) first_loss = lv;
+        last_loss = lv;
+        const float lr = 0.15f;
+        for (int k = 0; k < 9; ++k) {
+            const float* gp = rcre_ir_data_f32(g, gnodes[2 + k]);
+            for (size_t j = 0; j < lens[k]; ++j) w[offsets[k] + j] -= lr * gp[j];
+        }
+        rcre_arena_temp_end(tmp);
+    }
+    ASSERT_TRUE(last_loss < first_loss * 0.5f);
+
+    rcre_device_close(&dev);
+    rcre_arena_destroy(arena);
+}
+
 int main(void) {
     test_suite_begin("26-Op UOp IR, Rewriter & Primitive Autograd (Phase 3)");
     TEST_RUN(test_uop_pattern_rewrites_and_cse);
@@ -235,5 +349,6 @@ int main(void) {
     TEST_RUN(test_fd_matmul_layernorm_attention);
     TEST_RUN(test_fd_conv2d_groupnorm_film);
     TEST_RUN(test_lazy_mlp_training_loop);
+    TEST_RUN(test_ir_transformer_block_train);
     return test_suite_report();
 }

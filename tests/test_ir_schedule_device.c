@@ -1,11 +1,12 @@
 /**
  * @file test_ir_schedule_device.c
- * @brief Tests lazy fusion, arena liveness reuse, 4-target renderer, C-JIT & pooling.
+ * @brief Tests lazy fusion, arena reuse, 4-target renderer, cached C-JIT, pooling & Metal GPU.
  */
 
 #include "rcre_ir.h"
 #include "test_framework.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static void test_fusion_and_arena_reuse(void) {
@@ -102,22 +103,26 @@ static void test_renderer_all_targets_and_cjit(void) {
     ASSERT_TRUE(len > 0 && strstr(buf, "void rcre_k_") != nullptr);
     ASSERT_INT_EQ(RCRE_OK, rcre_ir_render_kernel(g, &sched.kernels[0], RCRE_TARGET_MSL, buf, sizeof(buf), &len));
     ASSERT_TRUE(len > 0 && strstr(buf, "kernel void rcre_k_") != nullptr);
+    ASSERT_TRUE(strstr(buf, "exp2f(") == nullptr); /* MSL requires exp2(), not exp2f() */
     ASSERT_INT_EQ(RCRE_OK, rcre_ir_render_kernel(g, &sched.kernels[0], RCRE_TARGET_CUDA, buf, sizeof(buf), &len));
     ASSERT_TRUE(len > 0 && strstr(buf, "__global__ void rcre_k_") != nullptr);
     ASSERT_INT_EQ(RCRE_OK, rcre_ir_render_kernel(g, &sched.kernels[0], RCRE_TARGET_WGSL, buf, sizeof(buf), &len));
     ASSERT_TRUE(len > 0 && strstr(buf, "@compute @workgroup_size(64)") != nullptr);
 
-    /* Compare live CPU-SIMD vs CPU-C-JIT */
+    /* Compare live CPU-SIMD vs cached CPU-C-JIT using schedule reuse */
     RCRE_Device d_simd, d_jit;
     ASSERT_INT_EQ(RCRE_OK, rcre_device_open(&d_simd, RCRE_DEV_CPU_SIMD, nullptr));
-    ASSERT_INT_EQ(RCRE_OK, rcre_ir_realize(&d_simd, g, &y, 1, arena, nullptr));
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_simd, g, &sched, arena, nullptr));
     float ref[256];
     memcpy(ref, rcre_ir_data_f32(g, y), sizeof(ref));
 
     g->nodes[y].realized = false;
     g->nodes[y].buf_data = nullptr;
     ASSERT_INT_EQ(RCRE_OK, rcre_device_open(&d_jit, RCRE_DEV_CPU_C_JIT, nullptr));
-    ASSERT_INT_EQ(RCRE_OK, rcre_ir_realize(&d_jit, g, &y, 1, arena, nullptr));
+    RCRE_RealizeStats s_cold = {0}, s_warm = {0};
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_jit, g, &sched, arena, &s_cold));
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_jit, g, &sched, arena, &s_warm));
+    ASSERT_TRUE(s_warm.jit_cache_hits >= 1);
     float* got = rcre_ir_data_f32(g, y);
     for (size_t i = 0; i < N; ++i) ASSERT_FLOAT_NEAR(ref[i], got[i], 1e-5f);
 
@@ -126,10 +131,100 @@ static void test_renderer_all_targets_and_cjit(void) {
     rcre_arena_destroy(arena);
 }
 
+static void test_row_bcast_cached_jit_and_live_gpu(void) {
+    RCRE_Arena* arena = rcre_arena_create(8 * 1024 * 1024);
+    const size_t M = 32, K = 48, N = 64;
+    float* A = RCRE_ARENA_PUSH_ARRAY(arena, float, M * K);
+    float* B = RCRE_ARENA_PUSH_ARRAY(arena, float, K * N);
+    float* bias = RCRE_ARENA_PUSH_ARRAY(arena, float, N);
+    for (size_t i = 0; i < M * K; ++i) A[i] = 0.05f * sinf((float)i * 0.3f);
+    for (size_t i = 0; i < K * N; ++i) B[i] = 0.05f * cosf((float)i * 0.2f);
+    for (size_t i = 0; i < N; ++i) bias[i] = 0.02f * (float)(i % 7) - 0.06f;
+
+    RCRE_IRGraph* g = rcre_ir_graph_create(arena, 128);
+    int32_t gA = rcre_ir_buffer(g, A, (size_t[2]){M, K}, 2, RCRE_DTYPE_F32, false, "A");
+    int32_t gB = rcre_ir_buffer(g, B, (size_t[2]){K, N}, 2, RCRE_DTYPE_F32, false, "B");
+    int32_t gb = rcre_ir_buffer(g, bias, (size_t[2]){1, N}, 2, RCRE_DTYPE_F32, false, "bias");
+    int32_t y  = rcre_ir_silu(g, rcre_ir_binary(g, RCRE_UOP_ADD, rcre_ir_matmul(g, gA, gB), gb));
+
+    RCRE_Schedule sched;
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_schedule(g, &y, 1, arena, &sched));
+    ASSERT_UINT_EQ(2, sched.num_kernels);
+
+    /* CPU-SIMD reference */
+    RCRE_Device d_simd, d_jit;
+    ASSERT_INT_EQ(RCRE_OK, rcre_device_open(&d_simd, RCRE_DEV_CPU_SIMD, nullptr));
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_simd, g, &sched, arena, nullptr));
+    float* ref = RCRE_ARENA_PUSH_ARRAY(arena, float, M * N);
+    memcpy(ref, rcre_ir_data_f32(g, y), M * N * sizeof(float));
+
+    /* Verify CPU-SIMD against naive math */
+    for (size_t r = 0; r < M; ++r) {
+        for (size_t c = 0; c < N; ++c) {
+            float acc = 0.0f;
+            for (size_t k = 0; k < K; ++k) acc += A[r * K + k] * B[k * N + c];
+            float v = acc + bias[c];
+            float expect = v / (1.0f + expf(-v));
+            ASSERT_FLOAT_NEAR(expect, ref[r * N + c], 1e-4f);
+        }
+    }
+
+    /* Cached C-JIT parity on row-broadcast Bias+SiLU */
+    ASSERT_INT_EQ(RCRE_OK, rcre_device_open(&d_jit, RCRE_DEV_CPU_C_JIT, nullptr));
+    RCRE_RealizeStats s1 = {0}, s2 = {0};
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_jit, g, &sched, arena, &s1));
+    ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_jit, g, &sched, arena, &s2));
+    ASSERT_TRUE(s2.jit_cache_hits >= 1);
+    const float* jptr = rcre_ir_data_f32(g, y);
+    for (size_t i = 0; i < M * N; ++i) ASSERT_FLOAT_NEAR(ref[i], jptr[i], 1e-4f);
+
+    /* Live Metal GPU parity (runs whenever Metal driver TU is linked & available) */
+    if (rcre_ir_gpu_driver_available(RCRE_DEV_METAL)) {
+        RCRE_Device d_mtl;
+        ASSERT_INT_EQ(RCRE_OK, rcre_device_open(&d_mtl, RCRE_DEV_METAL, nullptr));
+        RCRE_RealizeStats sm = {0};
+        ASSERT_INT_EQ(RCRE_OK, rcre_ir_exec_schedule(&d_mtl, g, &sched, arena, &sm));
+        ASSERT_TRUE(sm.gpu_kernels >= 2);
+        const float* mptr = rcre_ir_data_f32(g, y);
+        for (size_t i = 0; i < M * N; ++i) ASSERT_FLOAT_NEAR(ref[i], mptr[i], 1e-4f);
+
+        /* Also test 6-op elementwise on live Metal MSL compiler */
+        const size_t EN = 1024;
+        float* ex = RCRE_ARENA_PUSH_ARRAY(arena, float, EN);
+        float* eb = RCRE_ARENA_PUSH_ARRAY(arena, float, EN);
+        for (size_t i = 0; i < EN; ++i) { ex[i] = (float)(i % 32) * 0.1f - 1.5f; eb[i] = 0.25f; }
+        RCRE_IRGraph* ge = rcre_ir_graph_create(arena, 128);
+        int32_t gX = rcre_ir_buffer(ge, ex, (size_t[1]){EN}, 1, RCRE_DTYPE_F32, false, "ex");
+        int32_t gB = rcre_ir_buffer(ge, eb, (size_t[1]){EN}, 1, RCRE_DTYPE_F32, false, "eb");
+        int32_t gy = rcre_ir_binary(ge, RCRE_UOP_MUL,
+            rcre_ir_unary(ge, RCRE_UOP_SQRT,
+                rcre_ir_binary(ge, RCRE_UOP_ADD,
+                    rcre_ir_relu(ge, rcre_ir_binary(ge, RCRE_UOP_ADD,
+                        rcre_ir_binary(ge, RCRE_UOP_MUL, gX, rcre_ir_const_scalar(ge, 1.5f)), gB)),
+                    rcre_ir_const_scalar(ge, 1.0f))),
+            rcre_ir_const_scalar(ge, 2.0f));
+        RCRE_RealizeStats se = {0};
+        ASSERT_INT_EQ(RCRE_OK, rcre_ir_realize(&d_mtl, ge, &gy, 1, arena, &se));
+        ASSERT_UINT_EQ(1, se.gpu_kernels);
+        const float* em = rcre_ir_data_f32(ge, gy);
+        for (size_t i = 0; i < EN; ++i) {
+            float v = ex[i] * 1.5f + eb[i];
+            v = (v > 0.0f ? v : 0.0f) + 1.0f;
+            ASSERT_FLOAT_NEAR(sqrtf(v) * 2.0f, em[i], 1e-4f);
+        }
+        rcre_device_close(&d_mtl);
+    }
+
+    rcre_device_close(&d_simd);
+    rcre_device_close(&d_jit);
+    rcre_arena_destroy(arena);
+}
+
 int main(void) {
-    test_suite_begin("Lazy Scheduler, Fusion, Renderer & Unified Device (Phase 4)");
+    test_suite_begin("Lazy Scheduler, Fusion, Renderer & Unified Device (Phase 4-5)");
     TEST_RUN(test_fusion_and_arena_reuse);
     TEST_RUN(test_pool_bit_identity_and_reduce_fusion);
     TEST_RUN(test_renderer_all_targets_and_cjit);
+    TEST_RUN(test_row_bcast_cached_jit_and_live_gpu);
     return test_suite_report();
 }

@@ -5,6 +5,7 @@
  * CUDA toolkit (RCRE_WITH_CUDA); the kernels live in gpu_kernels.cu (nvcc).
  */
 #include "extras/rcre_gpu.h"
+#include "rcre_ir.h"
 #include <cuda_runtime.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -320,11 +321,73 @@ static RCRE_GpuBackend g_cuda_be = {
     cuda_event_record, cuda_event_wait
 };
 
+/* ========================================================================= */
+/* Phase 5: CUDA IR Driver Bridge (GEMM fast-path; graceful source fallback) */
+/* ========================================================================= */
+
+static float* g_cuda_ir_a = NULL; static size_t g_cuda_ir_a_cap = 0;
+static float* g_cuda_ir_b = NULL; static size_t g_cuda_ir_b_cap = 0;
+static float* g_cuda_ir_c = NULL; static size_t g_cuda_ir_c_cap = 0;
+
+static int cuda_ir_ensure_buf(float** slot, size_t* cap, size_t need) {
+    if (*slot && *cap >= need) return RCRE_OK;
+    if (*slot) { cudaFree(*slot); *slot = NULL; *cap = 0; }
+    if (cudaMalloc((void**)slot, need) != cudaSuccess) return RCRE_ERR_OUT_OF_MEMORY;
+    *cap = need;
+    return RCRE_OK;
+}
+
+static int cuda_ir_available(void) {
+    return cuda_available();
+}
+
+static int cuda_ir_exec_gemm_f32(size_t m, size_t n, size_t k,
+                                 const float* a, const float* b, float* c) {
+    if (!a || !b || !c || !cuda_available()) return RCRE_ERR_UNSUPPORTED_OP;
+    size_t ba = m * k * sizeof(float);
+    size_t bb = k * n * sizeof(float);
+    size_t bc = m * n * sizeof(float);
+    if (cuda_ir_ensure_buf(&g_cuda_ir_a, &g_cuda_ir_a_cap, ba) != RCRE_OK ||
+        cuda_ir_ensure_buf(&g_cuda_ir_b, &g_cuda_ir_b_cap, bb) != RCRE_OK ||
+        cuda_ir_ensure_buf(&g_cuda_ir_c, &g_cuda_ir_c_cap, bc) != RCRE_OK) {
+        return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    if (cudaMemcpy(g_cuda_ir_a, a, ba, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(g_cuda_ir_b, b, bb, cudaMemcpyHostToDevice) != cudaSuccess) {
+        return RCRE_ERR_IO;
+    }
+    int rc = rcre_gpu_cuda_gemm_f32(g_cuda_ir_a, k, g_cuda_ir_b, n, g_cuda_ir_c, n,
+                                    m, n, k, 1.0f, 0.0f, NULL);
+    if (rc != RCRE_OK) return rc;
+    if (cudaMemcpy(c, g_cuda_ir_c, bc, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return RCRE_ERR_IO;
+    }
+    return RCRE_OK;
+}
+
+static int cuda_ir_exec_source(uint64_t key_hash, const char* src, const char* entry_name,
+                               float* out, size_t out_numel,
+                               const float* const* ins, const size_t* in_numels,
+                               uint8_t num_inputs) {
+    /* Graceful per-kernel CPU fallback when runtime CUDA compiler (NVRTC) is not linked. */
+    (void)key_hash; (void)src; (void)entry_name;
+    (void)out; (void)out_numel; (void)ins; (void)in_numels; (void)num_inputs;
+    return RCRE_ERR_UNSUPPORTED_OP;
+}
+
+static const RCRE_IRGpuDriver g_cuda_ir_driver = {
+    .name = "CUDA-Live-GEMM",
+    .available = cuda_ir_available,
+    .exec_source = cuda_ir_exec_source,
+    .exec_gemm_f32 = cuda_ir_exec_gemm_f32
+};
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((constructor))
 #endif
 static void gpu_cuda_register(void) {
     rcre_gpu_register_backend("cuda", &g_cuda_be);
+    rcre_ir_register_gpu_driver(RCRE_DEV_CUDA, &g_cuda_ir_driver);
     struct cudaDeviceProp prop;
     if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess) {
         snprintf(g_desc, sizeof g_desc, "%s (sm_%d%d, %zu MiB)", prop.name,

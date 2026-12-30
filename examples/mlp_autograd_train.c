@@ -1,48 +1,67 @@
 /**
  * @file mlp_autograd_train.c
- * @brief End-to-End Deep MLP Training with Dynamic Tape Autograd & AdamW
- * 
- * Part of RCRE Unified Engine Showcase.
+ * @brief End-to-End Deep MLP Training on the Lazy RCRE_UOp IR & AdamW
+ *
  * Demonstrates:
- *  - 64-byte aligned linear memory arena (RCRE_Arena)
- *  - Multi-layer Perceptron (2 -> 16 -> 1) forward pass with dynamic tape recording
- *  - Vector-Jacobian Product (VJP) reverse-mode automatic differentiation
- *  - Decoupled weight decay AdamW optimization
- *  - In-terminal ANSI training progression and loss visualization
+ *  - 64-byte aligned linear memory arena (RCRE_Arena) with O(1) scoped rewind
+ *  - Multi-layer Perceptron (2 -> 16 -> 1) lowered to 26-primitive RCRE_UOp IR
+ *  - Reverse-mode automatic differentiation via rcre_ir_backward()
+ *  - Lazy kernel fusion & arena liveness slot reuse via rcre_ir_realize()
+ *  - Decoupled weight decay AdamW optimization & terminal ANSI loss curve
  */
 
 #include "rcre.h"
 #include "rcre_autograd.h"
+#include "rcre_ir.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <math.h>
 
 #define N_SAMPLES 200
 #define BATCH_SIZE 32
 #define EPOCHS 100
+#define H_DIM 16
+
+static void adamw_step_f32(float* p, const float* g, float* m, float* v, size_t n,
+                           float lr, float beta1, float beta2, float eps, float wd,
+                           float bc1, float bc2) {
+    for (size_t i = 0; i < n; ++i) {
+        float gi = g[i];
+        m[i] = beta1 * m[i] + (1.0f - beta1) * gi;
+        v[i] = beta2 * v[i] + (1.0f - beta2) * gi * gi;
+        float m_hat = m[i] / bc1;
+        float v_hat = v[i] / bc2;
+        p[i] = p[i] * (1.0f - lr * wd) - lr * (m_hat / (sqrtf(v_hat) + eps));
+    }
+}
 
 int main(void) {
     printf("\033[1;36m==================================================================\033[0m\n");
-    printf("\033[1;36m🧠 RCRE Unified Engine: Deep MLP Training with Tensor Autograd    \033[0m\n");
+    printf("\033[1;36m  RCRE Lazy UOp IR: Deep MLP Training (AdamW + Kernel Fusion)    \033[0m\n");
     printf("\033[1;36m==================================================================\033[0m\n\n");
 
-    /* 1. Initialize HAL dynamic dispatch */
     rcre_hal_init();
-    printf("⚡ Hardware Backend: \033[1;32m%s\033[0m\n", rcre_hal.backend_name);
+    RCRE_Device dev;
+    if (rcre_device_open(&dev, RCRE_DEV_CPU_SIMD, nullptr) != RCRE_OK) {
+        fprintf(stderr, "Failed to open RCRE_Device\n");
+        return 1;
+    }
+    printf("Hardware Backend: \033[1;32m%s (%s)\033[0m\n",
+           rcre_hal.backend_name, rcre_device_name(&dev));
 
-    /* 2. Create memory arenas: 8MB persistent for weights, 16MB ephemeral for tape */
-    RCRE_GraphCtx* ctx = rcre_graph_ctx_create(8 * 1024 * 1024, 16 * 1024 * 1024);
-    if (!ctx) {
-        fprintf(stderr, "Failed to create graph context\n");
+    RCRE_Arena* persist = rcre_arena_create(8 * 1024 * 1024);
+    RCRE_Arena* scratch = rcre_arena_create(32 * 1024 * 1024);
+    if (!persist || !scratch) {
+        fprintf(stderr, "Failed to create arenas\n");
+        rcre_device_close(&dev);
         return 1;
     }
 
-    uint64_t rng = 20261024;
+    uint64_t rng = 20261024ULL;
 
-    /* 3. Generate non-linear synthetic regression dataset: y = sin(x1) + cos(x2) */
-    RCRE_Tensor* X = rcre_tensor_alloc_2d(ctx->persistent_arena, N_SAMPLES, 2);
-    RCRE_Tensor* y = rcre_tensor_alloc_2d(ctx->persistent_arena, N_SAMPLES, 1);
-
+    /* Synthetic regression dataset: y = sin(x1 * pi) + 0.5 * cos(x2 * pi) */
+    RCRE_Tensor* X = rcre_tensor_alloc_2d(persist, N_SAMPLES, 2);
+    RCRE_Tensor* y = rcre_tensor_alloc_2d(persist, N_SAMPLES, 1);
     for (size_t i = 0; i < N_SAMPLES; ++i) {
         float x1 = ((float)(i % 20) / 10.0f) - 1.0f;
         float x2 = ((float)(i / 20) / 5.0f) - 1.0f;
@@ -51,28 +70,35 @@ int main(void) {
         rcre_tensor_f32_data(y)[i] = sinf(x1 * 3.14159f) + 0.5f * cosf(x2 * 3.14159f);
     }
 
-    /* 4. Architecture: Layer 1: [2 -> 16], Layer 2: [16 -> 1] */
-    RCRE_Tensor* W1 = rcre_tensor_alloc_2d(ctx->persistent_arena, 2, 16);
-    RCRE_Tensor* b1 = rcre_tensor_alloc_1d(ctx->persistent_arena, 16);
-    RCRE_Tensor* W2 = rcre_tensor_alloc_2d(ctx->persistent_arena, 16, 1);
-    RCRE_Tensor* b2 = rcre_tensor_alloc_1d(ctx->persistent_arena, 1);
-
-    rcre_tensor_init_xavier(W1, 2, 16, &rng);
-    rcre_tensor_init_xavier(W2, 16, 1, &rng);
+    /* Parameters: [2 -> 16 -> 1] */
+    RCRE_Tensor* W1 = rcre_tensor_alloc_2d(persist, 2, H_DIM);
+    RCRE_Tensor* b1 = rcre_tensor_alloc_2d(persist, 1, H_DIM);
+    RCRE_Tensor* W2 = rcre_tensor_alloc_2d(persist, H_DIM, 1);
+    RCRE_Tensor* b2 = rcre_tensor_alloc_2d(persist, 1, 1);
+    rcre_tensor_init_xavier(W1, 2, H_DIM, &rng);
+    rcre_tensor_init_xavier(W2, H_DIM, 1, &rng);
     rcre_tensor_zeros(b1);
     rcre_tensor_zeros(b2);
 
-    /* 5. Initialize AdamW optimizer */
-    RCRE_Tensor* model_params[4] = { W1, b1, W2, b2 };
-    RCRE_TensorOptim* opt = rcre_tensor_optim_adamw_create(ctx->persistent_arena, model_params, 4,
-                                                           0.02f, 0.9f, 0.999f, 1e-8f, 1e-4f);
+    float* m1 = RCRE_ARENA_PUSH_ARRAY(persist, float, 2 * H_DIM);
+    float* v1 = RCRE_ARENA_PUSH_ARRAY(persist, float, 2 * H_DIM);
+    float* mb1 = RCRE_ARENA_PUSH_ARRAY(persist, float, H_DIM);
+    float* vb1 = RCRE_ARENA_PUSH_ARRAY(persist, float, H_DIM);
+    float* m2 = RCRE_ARENA_PUSH_ARRAY(persist, float, H_DIM);
+    float* v2 = RCRE_ARENA_PUSH_ARRAY(persist, float, H_DIM);
+    float* mb2 = RCRE_ARENA_PUSH_ARRAY(persist, float, 1);
+    float* vb2 = RCRE_ARENA_PUSH_ARRAY(persist, float, 1);
+    for (size_t i = 0; i < 2 * H_DIM; ++i) { m1[i] = 0.0f; v1[i] = 0.0f; }
+    for (size_t i = 0; i < H_DIM; ++i) { mb1[i] = 0.0f; vb1[i] = 0.0f; m2[i] = 0.0f; v2[i] = 0.0f; }
+    mb2[0] = 0.0f; vb2[0] = 0.0f;
 
-    /* 6. Create tensor autograd tape on ephemeral arena */
-    RCRE_TensorTape* tape = rcre_tensor_tape_create(ctx->tape_arena, 64);
-
-    /* 7. Training loop */
+    const float lr = 0.02f, beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f, wd = 1e-4f;
     float loss_history[EPOCHS];
-    printf("🚀 Training Deep MLP (%zu samples, %d epochs, batch_size=%d)...\n\n", (size_t)N_SAMPLES, EPOCHS, BATCH_SIZE);
+    RCRE_RealizeStats last_stats = {0};
+    size_t step_t = 0;
+
+    printf("Training Deep MLP on RCRE_UOp IR (%d samples, %d epochs, batch=%d)...\n\n",
+           N_SAMPLES, EPOCHS, BATCH_SIZE);
 
     for (size_t epoch = 0; epoch < EPOCHS; ++epoch) {
         float epoch_loss = 0.0f;
@@ -80,58 +106,57 @@ int main(void) {
 
         for (size_t start = 0; start < N_SAMPLES; start += BATCH_SIZE) {
             size_t cur_b = (start + BATCH_SIZE <= N_SAMPLES) ? BATCH_SIZE : (N_SAMPLES - start);
+            RCRE_ArenaTemp tmp = rcre_arena_temp_begin(scratch);
 
-            /* Scoped scratchpad checkpoint */
-            RCRE_ArenaTemp temp = rcre_arena_temp_begin(ctx->tape_arena);
+            RCRE_IRGraph* g = rcre_ir_graph_create(scratch, 512);
+            int32_t gX  = rcre_ir_buffer(g, rcre_tensor_f32_data(X) + start * 2,
+                                         (size_t[2]){cur_b, 2}, 2, RCRE_DTYPE_F32, false, "X");
+            int32_t gY  = rcre_ir_buffer(g, rcre_tensor_f32_data(y) + start,
+                                         (size_t[2]){cur_b, 1}, 2, RCRE_DTYPE_F32, false, "Y");
+            int32_t gW1 = rcre_ir_buffer(g, rcre_tensor_f32_data(W1),
+                                         (size_t[2]){2, H_DIM}, 2, RCRE_DTYPE_F32, true, "W1");
+            int32_t gB1 = rcre_ir_buffer(g, rcre_tensor_f32_data(b1),
+                                         (size_t[2]){1, H_DIM}, 2, RCRE_DTYPE_F32, true, "b1");
+            int32_t gW2 = rcre_ir_buffer(g, rcre_tensor_f32_data(W2),
+                                         (size_t[2]){H_DIM, 1}, 2, RCRE_DTYPE_F32, true, "W2");
+            int32_t gB2 = rcre_ir_buffer(g, rcre_tensor_f32_data(b2),
+                                         (size_t[2]){1, 1}, 2, RCRE_DTYPE_F32, true, "b2");
 
-            /* View slice for mini-batch (stack struct, borrows X/y buffers;
-             * must carry dtype F32 for the autograd ops' dtype guard) */
-            RCRE_Tensor batch_x = {
-                .data = rcre_tensor_f32_data(X) + start * 2,
-                .shape = { cur_b, 2 },
-                .strides = { 2, 1 },
-                .ndim = 2,
-                .numel = cur_b * 2,
-                .dtype = RCRE_DTYPE_F32,
-                .layout = RCRE_LAYOUT_TABULAR,
-                .is_view = true
-            };
-            RCRE_Tensor batch_y = {
-                .data = rcre_tensor_f32_data(y) + start * 1,
-                .shape = { cur_b, 1 },
-                .strides = { 1, 1 },
-                .ndim = 2,
-                .numel = cur_b * 1,
-                .dtype = RCRE_DTYPE_F32,
-                .layout = RCRE_LAYOUT_TABULAR,
-                .is_view = true
-            };
+            int32_t h = rcre_ir_relu(g, rcre_ir_binary(g, RCRE_UOP_ADD,
+                                                       rcre_ir_matmul(g, gX, gW1), gB1));
+            int32_t preds = rcre_ir_binary(g, RCRE_UOP_ADD,
+                                           rcre_ir_matmul(g, h, gW2), gB2);
+            int32_t loss = rcre_ir_mse_loss(g, preds, gY);
 
-            rcre_tensor_tape_reset(tape);
-            rcre_tensor_optim_zero_grad(opt);
+            int32_t gnodes[512];
+            if (rcre_ir_backward(g, loss, gnodes, 512) != RCRE_OK) {
+                fprintf(stderr, "rcre_ir_backward failed\n");
+                return 1;
+            }
+            int32_t roots[5] = {loss, gnodes[gW1], gnodes[gB1], gnodes[gW2], gnodes[gB2]};
+            RCRE_RealizeStats st = {0};
+            if (rcre_ir_realize(&dev, g, roots, 5, scratch, &st) != RCRE_OK) {
+                fprintf(stderr, "rcre_ir_realize failed\n");
+                return 1;
+            }
+            last_stats = st;
 
-            /* Forward Pass: H = ReLU(X * W1 + b1) */
-            RCRE_Tensor* z1 = rcre_autograd_matmul(tape, &batch_x, W1);
-            RCRE_Tensor* a1 = rcre_autograd_add_bias(tape, z1, b1);
-            RCRE_Tensor* h = rcre_autograd_relu(tape, a1);
-
-            /* Output: preds = H * W2 + b2 */
-            RCRE_Tensor* z2 = rcre_autograd_matmul(tape, h, W2);
-            RCRE_Tensor* preds = rcre_autograd_add_bias(tape, z2, b2);
-
-            /* Compute MSE Loss and seed preds->grad */
-            float loss = rcre_loss_mse(preds, &batch_y, preds);
-            epoch_loss += loss;
+            epoch_loss += rcre_ir_data_f32(g, loss)[0];
             n_batches++;
+            step_t++;
+            float bc1 = 1.0f - powf(beta1, (float)step_t);
+            float bc2 = 1.0f - powf(beta2, (float)step_t);
 
-            /* Backpropagation: Vector-Jacobian Product traversal */
-            rcre_tensor_tape_backward(tape);
+            adamw_step_f32(rcre_tensor_f32_data(W1), rcre_ir_data_f32(g, gnodes[gW1]),
+                           m1, v1, 2 * H_DIM, lr, beta1, beta2, eps, wd, bc1, bc2);
+            adamw_step_f32(rcre_tensor_f32_data(b1), rcre_ir_data_f32(g, gnodes[gB1]),
+                           mb1, vb1, H_DIM, lr, beta1, beta2, eps, wd, bc1, bc2);
+            adamw_step_f32(rcre_tensor_f32_data(W2), rcre_ir_data_f32(g, gnodes[gW2]),
+                           m2, v2, H_DIM, lr, beta1, beta2, eps, wd, bc1, bc2);
+            adamw_step_f32(rcre_tensor_f32_data(b2), rcre_ir_data_f32(g, gnodes[gB2]),
+                           mb2, vb2, 1, lr, beta1, beta2, eps, wd, bc1, bc2);
 
-            /* AdamW weight update step */
-            rcre_tensor_optim_step(opt);
-
-            /* Scoped memory rewind */
-            rcre_arena_temp_end(temp);
+            rcre_arena_temp_end(tmp);
         }
 
         loss_history[epoch] = epoch_loss / (float)n_batches;
@@ -140,14 +165,17 @@ int main(void) {
         }
     }
 
-    /* 8. Render terminal loss curve visualization */
-    rcre_vis_loss_history(loss_history, EPOCHS, "RCRE Deep MLP Convergence (AdamW)");
+    rcre_vis_loss_history(loss_history, EPOCHS, "RCRE UOp IR MLP Convergence (AdamW)");
 
-    printf("\033[1;32m✅ Training concluded successfully!\033[0m\n");
-    printf("   Initial Loss: %.5f  -->  Final Loss: %.5f\n\n", loss_history[0], loss_history[EPOCHS - 1]);
+    printf("\033[1;32mTraining concluded on RCRE_UOp IR!\033[0m\n");
+    printf("   Initial Loss: %.5f  -->  Final Loss: %.5f\n",
+           loss_history[0], loss_history[EPOCHS - 1]);
+    printf("   Last Step Schedule: kernels=%zu  fused_ops=%zu  arena_peak=%zu B vs eager=%zu B\n\n",
+           last_stats.num_kernels, last_stats.fused_ops,
+           last_stats.peak_arena_bytes, last_stats.eager_equiv_bytes);
 
-    /* Clean teardown */
-    rcre_tensor_tape_destroy(tape);
-    rcre_graph_ctx_destroy(ctx);
-    return 0;
+    rcre_device_close(&dev);
+    rcre_arena_destroy(scratch);
+    rcre_arena_destroy(persist);
+    return (loss_history[EPOCHS - 1] < loss_history[0] * 0.25f) ? 0 : 1;
 }

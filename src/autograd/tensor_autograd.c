@@ -385,15 +385,153 @@ static void backward_matmul(RCRE_TensorNode* node) {
     }
 }
 
-static void backward_add(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* a = node->inputs[0];
-    RCRE_Tensor* b = node->inputs[1];
+static inline bool ag_is_f32_contig(const RCRE_Tensor* t);
+static inline size_t ag_pack_f32(float v);
+static inline float ag_unpack_f32(size_t u);
 
+/* Unified elementwise unary & binary helpers (shared forward + backward dispatch) */
+typedef enum : size_t {
+    AG_EW_EXP = 0,
+    AG_EW_SCALE,
+    AG_EW_RELU,
+    AG_EW_LEAKY_RELU,
+    AG_EW_SIGMOID,
+    AG_EW_TANH,
+    AG_EW_SILU,
+    AG_EW_GELU
+} AgEwUnaryKind;
+
+typedef enum : size_t {
+    AG_BIN_ADD = 0,
+    AG_BIN_SUB,
+    AG_BIN_MUL
+} AgEwBinaryKind;
+
+static void ag_backward_ew_unary(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* x   = node->inputs[0];
+    if (!x || !x->grad) return;
+    const float* xd = rcre_tensor_f32_data(x);
+    const float* od = rcre_tensor_f32_data(out);
+    const float* og = out->grad;
+    float* xg = x->grad;
+    float param = ag_unpack_f32(node->aux[0]);
+    AgEwUnaryKind kind = (AgEwUnaryKind)node->aux[1];
+    const float c = 0.7978845608028654f; /* sqrt(2 / pi) */
+    const float k = 0.044715f;
     for (size_t i = 0; i < out->numel; ++i) {
-        if (a->grad != nullptr) a->grad[i] += out->grad[i];
-        if (b->grad != nullptr) b->grad[i] += out->grad[i];
+        float g = og[i];
+        switch (kind) {
+        case AG_EW_EXP:        xg[i] += od[i] * g; break;
+        case AG_EW_SCALE:      xg[i] += g * param; break;
+        case AG_EW_RELU:       if (xd[i] > 0.0f) xg[i] += g; break;
+        case AG_EW_LEAKY_RELU: xg[i] += (xd[i] > 0.0f ? 1.0f : param) * g; break;
+        case AG_EW_SIGMOID:    xg[i] += od[i] * (1.0f - od[i]) * g; break;
+        case AG_EW_TANH:       xg[i] += (1.0f - od[i] * od[i]) * g; break;
+        case AG_EW_SILU: {
+            float sig = 1.0f / (1.0f + expf(-xd[i]));
+            xg[i] += (sig + od[i] * (1.0f - sig)) * g;
+            break;
+        }
+        case AG_EW_GELU: {
+            float v = xd[i], v2 = v * v;
+            float u = c * (v + k * v * v2);
+            float t = tanhf(u);
+            float du = c * (1.0f + 3.0f * k * v2);
+            xg[i] += (0.5f * (1.0f + t) + 0.5f * v * (1.0f - t * t) * du) * g;
+            break;
+        }
+        }
     }
+}
+
+static RCRE_Tensor* ag_ew_unary_op(RCRE_TensorTape* tape, RCRE_Tensor* x,
+                                   AgEwUnaryKind kind, float param, bool check_contig) {
+    if ((check_contig ? (!tape || !ag_is_f32_contig(x)) : !is_f32(x))) return nullptr;
+    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
+    if (!out) return nullptr;
+    const float* xd = rcre_tensor_f32_data(x);
+    float* od = rcre_tensor_f32_data(out);
+    const float c = 0.7978845608028654f;
+    const float k = 0.044715f;
+    for (size_t i = 0; i < out->numel; ++i) {
+        float v = xd[i];
+        switch (kind) {
+        case AG_EW_EXP:        od[i] = expf(v); break;
+        case AG_EW_SCALE:      od[i] = v * param; break;
+        case AG_EW_RELU:       od[i] = (v > 0.0f) ? v : 0.0f; break;
+        case AG_EW_LEAKY_RELU: od[i] = (v > 0.0f) ? v : (param * v); break;
+        case AG_EW_SIGMOID:    od[i] = 1.0f / (1.0f + expf(-v)); break;
+        case AG_EW_TANH:       od[i] = tanhf(v); break;
+        case AG_EW_SILU:       od[i] = v / (1.0f + expf(-v)); break;
+        case AG_EW_GELU:       od[i] = 0.5f * v * (1.0f + tanhf(c * (v + k * v * v * v))); break;
+        }
+    }
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out = out;
+    node->inputs[0] = x;
+    node->num_inputs = 1;
+    node->aux[0] = ag_pack_f32(param);
+    node->aux[1] = (size_t)kind;
+    node->backward = ag_backward_ew_unary;
+    return out;
+}
+
+static void ag_backward_ew_binary(RCRE_TensorNode* node) {
+    RCRE_Tensor* out = node->out;
+    RCRE_Tensor* a   = node->inputs[0];
+    RCRE_Tensor* b   = node->inputs[1];
+    const float* og  = out->grad;
+    AgEwBinaryKind kind = (AgEwBinaryKind)node->aux[1];
+    if (kind == AG_BIN_ADD) {
+        for (size_t i = 0; i < out->numel; ++i) {
+            if (a->grad) a->grad[i] += og[i];
+            if (b->grad) b->grad[i] += og[i];
+        }
+    } else if (kind == AG_BIN_SUB) {
+        for (size_t i = 0; i < out->numel; ++i) {
+            if (a->grad) a->grad[i] += og[i];
+            if (b->grad) b->grad[i] -= og[i];
+        }
+    } else {
+        const float* ad = rcre_tensor_f32_data(a);
+        const float* bd = rcre_tensor_f32_data(b);
+        for (size_t i = 0; i < out->numel; ++i) {
+            if (a->grad) a->grad[i] += bd[i] * og[i];
+            if (b->grad) b->grad[i] += ad[i] * og[i];
+        }
+    }
+}
+
+static RCRE_Tensor* ag_ew_binary_op(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b,
+                                    AgEwBinaryKind kind, bool check_contig) {
+    if (check_contig) {
+        if (!tape || !ag_is_f32_contig(a) || !ag_is_f32_contig(b) || a->numel != b->numel) return nullptr;
+    } else {
+        if (!is_f32(a) || !is_f32(b) || a->numel != b->numel) return nullptr;
+    }
+    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, a->shape, a->ndim);
+    if (!out) return nullptr;
+    const float* ad = rcre_tensor_f32_data(a);
+    const float* bd = rcre_tensor_f32_data(b);
+    float* od = rcre_tensor_f32_data(out);
+    if (kind == AG_BIN_ADD) {
+        for (size_t i = 0; i < out->numel; ++i) od[i] = ad[i] + bd[i];
+    } else if (kind == AG_BIN_SUB) {
+        for (size_t i = 0; i < out->numel; ++i) od[i] = ad[i] - bd[i];
+    } else {
+        for (size_t i = 0; i < out->numel; ++i) od[i] = ad[i] * bd[i];
+    }
+    RCRE_TensorNode* node = tape_push_node(tape);
+    if (!node) return out;
+    node->out = out;
+    node->inputs[0] = a;
+    node->inputs[1] = b;
+    node->num_inputs = 2;
+    node->aux[1] = (size_t)kind;
+    node->backward = ag_backward_ew_binary;
+    return out;
 }
 
 static void backward_add_bias(RCRE_TensorNode* node) {
@@ -411,35 +549,6 @@ static void backward_add_bias(RCRE_TensorNode* node) {
             if (x_grad_row != nullptr) x_grad_row[c] += out_grad_row[c];
             if (bias->grad != nullptr) bias->grad[c] += out_grad_row[c];
         }
-    }
-}
-
-static void backward_relu(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x = node->inputs[0];
-
-    if (x->grad == nullptr) return;
-    const float* xd = rcre_tensor_f32_data(x);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        if (xd[i] > 0.0f) {
-            xg[i] += og[i];
-        }
-    }
-}
-
-static void backward_sigmoid(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x = node->inputs[0];
-
-    if (x->grad == nullptr) return;
-    const float* od = rcre_tensor_f32_data(out);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        float s = od[i];
-        xg[i] += s * (1.0f - s) * og[i];
     }
 }
 
@@ -471,24 +580,7 @@ RCRE_Tensor* rcre_autograd_matmul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Te
 }
 
 RCRE_Tensor* rcre_autograd_add(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b) {
-    if (!is_f32(a) || !is_f32(b) || a->numel != b->numel) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, a->shape, a->ndim);
-    if (!out) return nullptr;
-    const float* ad = rcre_tensor_f32_data(a);
-    const float* bd = rcre_tensor_f32_data(b);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) {
-        od[i] = ad[i] + bd[i];
-    }
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out;
-    node->inputs[0] = a;
-    node->inputs[1] = b;
-    node->num_inputs = 2;
-    node->backward = backward_add;
-    return out;
+    return ag_ew_binary_op(tape, a, b, AG_BIN_ADD, false);
 }
 
 RCRE_Tensor* rcre_autograd_add_bias(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Tensor* bias) {
@@ -520,41 +612,11 @@ RCRE_Tensor* rcre_autograd_add_bias(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_
 }
 
 RCRE_Tensor* rcre_autograd_relu(RCRE_TensorTape* tape, RCRE_Tensor* x) {
-    if (!is_f32(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) {
-        od[i] = (xd[i] > 0.0f) ? xd[i] : 0.0f;
-    }
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out;
-    node->inputs[0] = x;
-    node->num_inputs = 1;
-    node->backward = backward_relu;
-    return out;
+    return ag_ew_unary_op(tape, x, AG_EW_RELU, 0.0f, false);
 }
 
 RCRE_Tensor* rcre_autograd_sigmoid(RCRE_TensorTape* tape, RCRE_Tensor* x) {
-    if (!is_f32(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) {
-        od[i] = 1.0f / (1.0f + expf(-xd[i]));
-    }
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out;
-    node->inputs[0] = x;
-    node->num_inputs = 1;
-    node->backward = backward_sigmoid;
-    return out;
+    return ag_ew_unary_op(tape, x, AG_EW_SIGMOID, 0.0f, false);
 }
 
 /* ========================================================================= */
@@ -1022,113 +1084,22 @@ static inline float ag_unpack_f32(size_t u) {
     return v;
 }
 
-/* --- Elementwise: sub, mul, scale, exp --- */
-
-static void ag_backward_sub(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* a   = node->inputs[0];
-    RCRE_Tensor* b   = node->inputs[1];
-    const float* og  = out->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        if (a->grad) a->grad[i] += og[i];
-        if (b->grad) b->grad[i] -= og[i];
-    }
-}
+/* --- Elementwise: sub, mul, scale, exp (delegated to shared helpers) --- */
 
 RCRE_Tensor* rcre_autograd_sub(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b) {
-    if (!tape || !ag_is_f32_contig(a) || !ag_is_f32_contig(b) || a->numel != b->numel) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, a->shape, a->ndim);
-    if (!out) return nullptr;
-    const float* ad = rcre_tensor_f32_data(a);
-    const float* bd = rcre_tensor_f32_data(b);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) od[i] = ad[i] - bd[i];
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = a; node->inputs[1] = b; node->num_inputs = 2;
-    node->backward = ag_backward_sub;
-    return out;
-}
-
-static void ag_backward_mul(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* a   = node->inputs[0];
-    RCRE_Tensor* b   = node->inputs[1];
-    const float* ad  = rcre_tensor_f32_data(a);
-    const float* bd  = rcre_tensor_f32_data(b);
-    const float* og  = out->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        if (a->grad) a->grad[i] += bd[i] * og[i];
-        if (b->grad) b->grad[i] += ad[i] * og[i];
-    }
+    return ag_ew_binary_op(tape, a, b, AG_BIN_SUB, true);
 }
 
 RCRE_Tensor* rcre_autograd_mul(RCRE_TensorTape* tape, RCRE_Tensor* a, RCRE_Tensor* b) {
-    if (!tape || !ag_is_f32_contig(a) || !ag_is_f32_contig(b) || a->numel != b->numel) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, a->shape, a->ndim);
-    if (!out) return nullptr;
-    const float* ad = rcre_tensor_f32_data(a);
-    const float* bd = rcre_tensor_f32_data(b);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) od[i] = ad[i] * bd[i];
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = a; node->inputs[1] = b; node->num_inputs = 2;
-    node->backward = ag_backward_mul;
-    return out;
-}
-
-static void ag_backward_scale(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    if (!x->grad) return;
-    float s = ag_unpack_f32(node->aux[0]);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) xg[i] += og[i] * s;
+    return ag_ew_binary_op(tape, a, b, AG_BIN_MUL, true);
 }
 
 RCRE_Tensor* rcre_autograd_scale(RCRE_TensorTape* tape, RCRE_Tensor* x, float scalar) {
-    if (!tape || !ag_is_f32_contig(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) od[i] = xd[i] * scalar;
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = x; node->num_inputs = 1;
-    node->aux[0] = ag_pack_f32(scalar);
-    node->backward = ag_backward_scale;
-    return out;
-}
-
-static void ag_backward_exp(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    if (!x->grad) return;
-    const float* od = rcre_tensor_f32_data(out);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) xg[i] += od[i] * og[i];
+    return ag_ew_unary_op(tape, x, AG_EW_SCALE, scalar, true);
 }
 
 RCRE_Tensor* rcre_autograd_exp(RCRE_TensorTape* tape, RCRE_Tensor* x) {
-    if (!tape || !ag_is_f32_contig(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) od[i] = expf(xd[i]);
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = x; node->num_inputs = 1;
-    node->backward = ag_backward_exp;
-    return out;
+    return ag_ew_unary_op(tape, x, AG_EW_EXP, 0.0f, true);
 }
 
 /* --- 4D Channel Bias & General 2D/3D Linear --- */
@@ -1259,139 +1230,22 @@ RCRE_Tensor* rcre_autograd_linear(RCRE_TensorTape* tape, RCRE_Tensor* x, RCRE_Te
     return out;
 }
 
-/* --- Activations: LeakyReLU, Tanh, SiLU, GELU --- */
-
-static void ag_backward_leaky_relu(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    if (!x->grad) return;
-    float slope = ag_unpack_f32(node->aux[0]);
-    const float* xd = rcre_tensor_f32_data(x);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        xg[i] += (xd[i] > 0.0f ? 1.0f : slope) * og[i];
-    }
-}
+/* --- Activations: LeakyReLU, Tanh, SiLU, GELU (delegated to shared helpers) --- */
 
 RCRE_Tensor* rcre_autograd_leaky_relu(RCRE_TensorTape* tape, RCRE_Tensor* x, float neg_slope) {
-    if (!tape || !ag_is_f32_contig(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) {
-        od[i] = (xd[i] > 0.0f) ? xd[i] : (neg_slope * xd[i]);
-    }
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = x; node->num_inputs = 1;
-    node->aux[0] = ag_pack_f32(neg_slope);
-    node->backward = ag_backward_leaky_relu;
-    return out;
-}
-
-static void ag_backward_tanh(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    if (!x->grad) return;
-    const float* od = rcre_tensor_f32_data(out);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        float t = od[i];
-        xg[i] += (1.0f - t * t) * og[i];
-    }
+    return ag_ew_unary_op(tape, x, AG_EW_LEAKY_RELU, neg_slope, true);
 }
 
 RCRE_Tensor* rcre_autograd_tanh(RCRE_TensorTape* tape, RCRE_Tensor* x) {
-    if (!tape || !ag_is_f32_contig(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) od[i] = tanhf(xd[i]);
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = x; node->num_inputs = 1;
-    node->backward = ag_backward_tanh;
-    return out;
-}
-
-static void ag_backward_silu(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    if (!x->grad) return;
-    const float* xd = rcre_tensor_f32_data(x);
-    const float* od = rcre_tensor_f32_data(out);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    for (size_t i = 0; i < out->numel; ++i) {
-        float sig = 1.0f / (1.0f + expf(-xd[i]));
-        float deriv = sig + od[i] * (1.0f - sig);
-        xg[i] += deriv * og[i];
-    }
+    return ag_ew_unary_op(tape, x, AG_EW_TANH, 0.0f, true);
 }
 
 RCRE_Tensor* rcre_autograd_silu(RCRE_TensorTape* tape, RCRE_Tensor* x) {
-    if (!tape || !ag_is_f32_contig(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    for (size_t i = 0; i < out->numel; ++i) {
-        float v = xd[i];
-        od[i] = v / (1.0f + expf(-v));
-    }
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = x; node->num_inputs = 1;
-    node->backward = ag_backward_silu;
-    return out;
-}
-
-static void ag_backward_gelu(RCRE_TensorNode* node) {
-    RCRE_Tensor* out = node->out;
-    RCRE_Tensor* x   = node->inputs[0];
-    if (!x->grad) return;
-    const float* xd = rcre_tensor_f32_data(x);
-    const float* og = out->grad;
-    float* xg = x->grad;
-    const float c = 0.7978845608028654f; /* sqrt(2 / pi) */
-    const float k = 0.044715f;
-    for (size_t i = 0; i < out->numel; ++i) {
-        float v  = xd[i];
-        float v2 = v * v;
-        float u  = c * (v + k * v * v2);
-        float t  = tanhf(u);
-        float du = c * (1.0f + 3.0f * k * v2);
-        float deriv = 0.5f * (1.0f + t) + 0.5f * v * (1.0f - t * t) * du;
-        xg[i] += deriv * og[i];
-    }
+    return ag_ew_unary_op(tape, x, AG_EW_SILU, 0.0f, true);
 }
 
 RCRE_Tensor* rcre_autograd_gelu(RCRE_TensorTape* tape, RCRE_Tensor* x) {
-    if (!tape || !ag_is_f32_contig(x)) return nullptr;
-    RCRE_Tensor* out = rcre_tensor_alloc(tape->arena, x->shape, x->ndim);
-    if (!out) return nullptr;
-    const float* xd = rcre_tensor_f32_data(x);
-    float* od = rcre_tensor_f32_data(out);
-    const float c = 0.7978845608028654f;
-    const float k = 0.044715f;
-    for (size_t i = 0; i < out->numel; ++i) {
-        float v = xd[i];
-        float u = c * (v + k * v * v * v);
-        od[i] = 0.5f * v * (1.0f + tanhf(u));
-    }
-
-    RCRE_TensorNode* node = tape_push_node(tape);
-    if (!node) return out;
-    node->out = out; node->inputs[0] = x; node->num_inputs = 1;
-    node->backward = ag_backward_gelu;
-    return out;
+    return ag_ew_unary_op(tape, x, AG_EW_GELU, 0.0f, true);
 }
 
 /* --- Normalization: LayerNorm & GroupNorm --- */

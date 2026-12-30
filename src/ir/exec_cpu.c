@@ -46,23 +46,66 @@ static bool exec_cpu_is_scalar_const(const RCRE_IRGraph* g, int32_t id, float* o
     return false;
 }
 
+static bool exec_cpu_is_row_bcast(const RCRE_ShapeTracker* st, size_t out_numel,
+                                  size_t* out_mod) {
+    if (!st || st->num_views != 1) return false;
+    const RCRE_View* v = &st->views[0];
+    if (v->has_mask || v->offset != 0 || v->ndim != 2) return false;
+    if (v->strides[0] != 0 || v->strides[1] != 1) return false;
+    if (v->shape[1] == 0 || v->shape[0] * v->shape[1] != out_numel) return false;
+    if (out_mod) *out_mod = v->shape[1];
+    return true;
+}
+
+static void exec_cpu_load_bcast(const float* src, size_t mod, size_t base,
+                                size_t blk, float* dst) {
+    size_t off = base % mod;
+    size_t rem = blk;
+    while (rem > 0) {
+        size_t chunk = (mod - off < rem) ? (mod - off) : rem;
+        memcpy(dst, src + off, chunk * sizeof(float));
+        dst += chunk;
+        rem -= chunk;
+        off = 0;
+    }
+}
+
 static bool exec_cpu_all_inputs_contig(const RCRE_IRGraph* g, const RCRE_Kernel* k,
                                        size_t out_numel) {
+    bool inp_is_bcast_ok[RCRE_IR_MAX_INPUTS] = {0};
     for (uint8_t i = 0; i < k->num_inputs; ++i) {
         const RCRE_UOp* inp = rcre_ir_node(g, k->input_ids[i]);
         if (!inp) return false;
         if (exec_cpu_is_scalar_const(g, inp->id, nullptr)) continue;
-        if (!rcre_st_is_contiguous(&inp->st) || rcre_st_numel(&inp->st) != out_numel) {
-            return false;
+        if (!rcre_st_is_contiguous(&inp->st)) return false;
+        if (rcre_st_numel(&inp->st) != out_numel) {
+            inp_is_bcast_ok[i] = true;
         }
     }
-    /* Ensure no movement op inside fused_ids introduces non-trivial indexing (except scalar CONST broadcast) */
+    /* Ensure every movement op inside fused_ids is either contiguous matching out_numel,
+     * a scalar CONST broadcast, or a 2D row-broadcast backed by a contiguous input. */
     for (uint8_t i = 0; i < k->num_fused; ++i) {
         const RCRE_UOp* n = &g->nodes[k->fused_ids[i]];
         if (rcre_uop_is_movement(n->op)) {
             if (exec_cpu_is_scalar_const(g, n->id, nullptr)) continue;
-            if (!rcre_st_is_contiguous(&n->st)) return false;
+            if (rcre_st_is_contiguous(&n->st) && rcre_st_numel(&n->st) == out_numel) continue;
+            size_t mod = 0;
+            if (exec_cpu_is_row_bcast(&n->st, out_numel, &mod)) {
+                int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+                while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                    base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+                }
+                int bi = exec_cpu_find_input_idx(k, base_id);
+                if (bi >= 0 && rcre_st_numel(&g->nodes[base_id].st) == mod) {
+                    inp_is_bcast_ok[bi] = false;
+                    continue;
+                }
+            }
+            return false;
         }
+    }
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        if (inp_is_bcast_ok[i]) return false;
     }
     return true;
 }
@@ -151,8 +194,9 @@ static float exec_cpu_eval_scalar(const RCRE_IRGraph* g, const RCRE_Kernel* k,
 
 typedef struct ExecCpuPlanOp {
     RCRE_UOpKind op;
-    uint8_t      src_kind[3]; /* 0=tile, 1=input, 2=const */
+    uint8_t      src_kind[3]; /* 0=tile, 1=input, 2=const, 3=row_bcast_input */
     int32_t      src_idx[3];
+    size_t       bcast_mod[3];
     float        const_val;
 } ExecCpuPlanOp;
 
@@ -179,6 +223,21 @@ static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
             po->src_kind[0] = 1;
             po->src_idx[0] = ii;
             continue;
+        }
+        size_t bmod = 0;
+        if (rcre_uop_is_movement(n->op) && exec_cpu_is_row_bcast(&n->st, k->out_numel, &bmod)) {
+            int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+            while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+            }
+            int bi = exec_cpu_find_input_idx(k, base_id);
+            if (bi >= 0) {
+                po->op = RCRE_UOP_BUFFER;
+                po->src_kind[0] = 3;
+                po->src_idx[0] = bi;
+                po->bcast_mod[0] = bmod;
+                continue;
+            }
         }
         for (uint8_t s = 0; s < n->num_src && s < 3; ++s) {
             int32_t sid = rcre_ir_resolve(g, n->src[s]);
@@ -208,10 +267,14 @@ static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
             }
             if (po->op == RCRE_UOP_BUFFER || rcre_uop_is_movement(po->op) ||
                 po->op == RCRE_UOP_CONTIGUOUS) {
-                const float* sp = (po->src_kind[0] == 0)
-                    ? tile[po->src_idx[0]]
-                    : ((po->src_idx[0] >= 0) ? (in_ptrs[po->src_idx[0]] + base) : nullptr);
-                if (sp) memcpy(dst, sp, blk * sizeof(float));
+                if (po->src_kind[0] == 3 && po->src_idx[0] >= 0 && in_ptrs[po->src_idx[0]]) {
+                    exec_cpu_load_bcast(in_ptrs[po->src_idx[0]], po->bcast_mod[0], base, blk, dst);
+                } else {
+                    const float* sp = (po->src_kind[0] == 0)
+                        ? tile[po->src_idx[0]]
+                        : ((po->src_idx[0] >= 0) ? (in_ptrs[po->src_idx[0]] + base) : nullptr);
+                    if (sp) memcpy(dst, sp, blk * sizeof(float));
+                }
                 continue;
             }
             const float* p0 = (po->src_kind[0] == 0)
@@ -227,6 +290,12 @@ static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
                 } else if (po->op == RCRE_UOP_SQRT) {
                     for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vsqrtq_f32(vld1q_f32(p0 + i)));
                 }
+#if defined(__aarch64__)
+                else if (po->op == RCRE_UOP_RECIP) {
+                    float32x4_t ones = vdupq_n_f32(1.0f);
+                    for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vdivq_f32(ones, vld1q_f32(p0 + i)));
+                }
+#endif
 #elif defined(EXEC_CPU_AVX2)
                 if (po->op == RCRE_UOP_NEG) {
                     __m256 sign = _mm256_set1_ps(-0.0f);
@@ -260,6 +329,12 @@ static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
                     for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vmulq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
                 } else if (po->op == RCRE_UOP_MAX) {
                     for (; i + 4 <= blk; i += 4) vst1q_f32(dst + i, vmaxq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i)));
+                } else if (po->op == RCRE_UOP_CMPLT) {
+                    float32x4_t ones = vdupq_n_f32(1.0f), zeros = vdupq_n_f32(0.0f);
+                    for (; i + 4 <= blk; i += 4) {
+                        uint32x4_t m = vcltq_f32(vld1q_f32(p0 + i), vld1q_f32(p1 + i));
+                        vst1q_f32(dst + i, vbslq_f32(m, ones, zeros));
+                    }
                 }
 #elif defined(EXEC_CPU_AVX2)
                 if (po->op == RCRE_UOP_ADD) {
@@ -291,7 +366,15 @@ static void exec_cpu_ew_tile_fast(const RCRE_IRGraph* g, const RCRE_Kernel* k,
                     ? tile[po->src_idx[2]]
                     : ((po->src_idx[2] >= 0) ? (in_ptrs[po->src_idx[2]] + base) : nullptr);
                 if (!p1 || !p2) continue;
-                for (size_t i = 0; i < blk; ++i) dst[i] = (p0[i] != 0.0f) ? p1[i] : p2[i];
+                size_t i = 0;
+#if defined(EXEC_CPU_NEON)
+                float32x4_t zeros = vdupq_n_f32(0.0f);
+                for (; i + 4 <= blk; i += 4) {
+                    uint32x4_t m = vmvnq_u32(vceqq_f32(vld1q_f32(p0 + i), zeros));
+                    vst1q_f32(dst + i, vbslq_f32(m, vld1q_f32(p1 + i), vld1q_f32(p2 + i)));
+                }
+#endif
+                for (; i < blk; ++i) dst[i] = (p0[i] != 0.0f) ? p1[i] : p2[i];
             }
         }
         memcpy(out + base, tile[k->num_fused - 1], blk * sizeof(float));
@@ -475,6 +558,59 @@ static void exec_cpu_slab_fn(void* arg, size_t task_id) {
     else exec_cpu_ew_range(ctx->task, lo, hi);
 }
 
+int exec_cpu_run_kernel(RCRE_Device* dev, RCRE_IRGraph* g, const RCRE_Kernel* k, float* out) {
+    if (!g || !k || !out) return RCRE_ERR_INVALID_ARG;
+    if (!rcre_hal.gemm_f32) rcre_hal_init();
+
+    RCRE_UOp* rn = &g->nodes[k->root_id];
+    if (k->kind == RCRE_KERN_GEMM_FASTPATH) {
+        const float* A = rcre_ir_data_f32(g, k->gemm_a_id);
+        const float* B = rcre_ir_data_f32(g, k->gemm_b_id);
+        if (!A || !B) return RCRE_ERR_INVALID_ARG;
+        if (dev && dev->pool) {
+            rcre_hal_gemm_f32_mt(dev->pool, k->gemm_m, k->gemm_n, k->gemm_k,
+                                 1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
+        } else {
+            rcre_hal.gemm_f32(k->gemm_m, k->gemm_n, k->gemm_k,
+                              1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
+        }
+        rn->buf_data = out;
+        rn->realized = true;
+        return RCRE_OK;
+    }
+
+    const float* in_ptrs[RCRE_IR_MAX_INPUTS] = {0};
+    for (uint8_t i = 0; i < k->num_inputs; ++i) {
+        in_ptrs[i] = rcre_ir_data_f32(g, k->input_ids[i]);
+    }
+
+    bool is_red = (k->kind == RCRE_KERN_REDUCE);
+    ExecCpuTask task = {
+        .g = g,
+        .k = k,
+        .in_ptrs = in_ptrs,
+        .out = out,
+        .total = k->out_numel,
+        .fast_contig = (!is_red) && exec_cpu_all_inputs_contig(g, k, k->out_numel)
+    };
+
+    size_t min_par = is_red ? 64U : 4096U;
+    size_t nw = (dev && dev->pool) ? rcre_threadpool_worker_count(dev->pool) : 1U;
+    if (dev && dev->pool && nw > 1 && task.total >= min_par) {
+        size_t nt = (nw > 32U) ? 32U : nw;
+        size_t chunk = (task.total + nt - 1) / nt;
+        size_t n_tasks = (task.total + chunk - 1) / chunk;
+        ExecCpuSlabCtx ctx = { .task = &task, .chunk = chunk, .is_reduce = is_red };
+        rcre_threadpool_parallel_for(dev->pool, n_tasks, exec_cpu_slab_fn, &ctx);
+    } else {
+        if (is_red) exec_cpu_red_range(&task, 0, task.total);
+        else exec_cpu_ew_range(&task, 0, task.total);
+    }
+    rn->buf_data = out;
+    rn->realized = true;
+    return RCRE_OK;
+}
+
 int exec_cpu_run_schedule(RCRE_Device* dev, RCRE_IRGraph* g, const RCRE_Schedule* sched,
                           RCRE_Arena* exec_arena) {
     if (!g || !sched || !exec_arena) return RCRE_ERR_INVALID_ARG;
@@ -488,55 +624,10 @@ int exec_cpu_run_schedule(RCRE_Device* dev, RCRE_IRGraph* g, const RCRE_Schedule
 
     for (size_t ki = 0; ki < sched->num_kernels; ++ki) {
         const RCRE_Kernel* k = &sched->kernels[ki];
-        RCRE_UOp* rn = &g->nodes[k->root_id];
         float* out = (k->slot_id >= 0) ? slot_ptrs[k->slot_id] : nullptr;
         if (!out) return RCRE_ERR_OUT_OF_MEMORY;
-
-        if (k->kind == RCRE_KERN_GEMM_FASTPATH) {
-            const float* A = rcre_ir_data_f32(g, k->gemm_a_id);
-            const float* B = rcre_ir_data_f32(g, k->gemm_b_id);
-            if (!A || !B) return RCRE_ERR_INVALID_ARG;
-            if (dev && dev->pool) {
-                rcre_hal_gemm_f32_mt(dev->pool, k->gemm_m, k->gemm_n, k->gemm_k,
-                                     1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
-            } else {
-                rcre_hal.gemm_f32(k->gemm_m, k->gemm_n, k->gemm_k,
-                                  1.0f, A, k->gemm_k, B, k->gemm_n, 0.0f, out, k->gemm_n);
-            }
-            rn->buf_data = out;
-            rn->realized = true;
-            continue;
-        }
-
-        const float* in_ptrs[RCRE_IR_MAX_INPUTS] = {0};
-        for (uint8_t i = 0; i < k->num_inputs; ++i) {
-            in_ptrs[i] = rcre_ir_data_f32(g, k->input_ids[i]);
-        }
-
-        bool is_red = (k->kind == RCRE_KERN_REDUCE);
-        ExecCpuTask task = {
-            .g = g,
-            .k = k,
-            .in_ptrs = in_ptrs,
-            .out = out,
-            .total = k->out_numel,
-            .fast_contig = (!is_red) && exec_cpu_all_inputs_contig(g, k, k->out_numel)
-        };
-
-        size_t min_par = is_red ? 64U : 4096U;
-        size_t nw = (dev && dev->pool) ? rcre_threadpool_worker_count(dev->pool) : 1U;
-        if (dev && dev->pool && nw > 1 && task.total >= min_par) {
-            size_t nt = (nw > 32U) ? 32U : nw;
-            size_t chunk = (task.total + nt - 1) / nt;
-            size_t n_tasks = (task.total + chunk - 1) / chunk;
-            ExecCpuSlabCtx ctx = { .task = &task, .chunk = chunk, .is_reduce = is_red };
-            rcre_threadpool_parallel_for(dev->pool, n_tasks, exec_cpu_slab_fn, &ctx);
-        } else {
-            if (is_red) exec_cpu_red_range(&task, 0, task.total);
-            else exec_cpu_ew_range(&task, 0, task.total);
-        }
-        rn->buf_data = out;
-        rn->realized = true;
+        int rc = exec_cpu_run_kernel(dev, g, k, out);
+        if (rc != RCRE_OK) return rc;
     }
     return RCRE_OK;
 }

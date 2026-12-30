@@ -321,12 +321,35 @@ typedef struct RCRE_RealizeStats {
     size_t peak_arena_bytes;
     size_t eager_equiv_bytes;
     double elapsed_ms;
+    size_t jit_cache_hits;
+    size_t gpu_kernels;
 } RCRE_RealizeStats;
+
+/** Optional live GPU driver bridge registered by extras TUs (Metal/CUDA).
+ *  Core stays 100% OS/vendor-header free; when unregistered, falls back to CPU. */
+typedef struct RCRE_IRGpuDriver {
+    const char* name;
+    int (*available)(void);
+    int (*exec_source)(uint64_t key_hash, const char* src, const char* entry_name,
+                       float* out, size_t out_numel,
+                       const float* const* ins, const size_t* in_numels, uint8_t num_inputs);
+    int (*exec_gemm_f32)(size_t m, size_t n, size_t k,
+                         const float* a, const float* b, float* c);
+} RCRE_IRGpuDriver;
+
+void                rcre_ir_register_gpu_driver(RCRE_DeviceKind kind,
+                                                const RCRE_IRGpuDriver* drv);
+RCRE_NODISCARD bool rcre_ir_gpu_driver_available(RCRE_DeviceKind kind);
 
 RCRE_NODISCARD int         rcre_device_open(RCRE_Device* dev, RCRE_DeviceKind kind,
                                             RCRE_ThreadPool* pool);
 void                       rcre_device_close(RCRE_Device* dev);
 RCRE_NODISCARD const char* rcre_device_name(const RCRE_Device* dev);
+
+RCRE_NODISCARD int rcre_ir_exec_schedule(RCRE_Device* dev, RCRE_IRGraph* g,
+                                         const RCRE_Schedule* sched,
+                                         RCRE_Arena* exec_arena,
+                                         RCRE_RealizeStats* out_stats);
 
 RCRE_NODISCARD int rcre_ir_realize(RCRE_Device* dev, RCRE_IRGraph* g,
                                    const int32_t* roots, size_t n_roots,

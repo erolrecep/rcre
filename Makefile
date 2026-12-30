@@ -916,14 +916,18 @@ lint-core-budget: $(CORE_HEADER)
 	@echo "📏 Checking Tiny Core LOC budget (<= 15,000 lines) & standalone compile..."
 	python3 scripts/lint_core_budget.py
 
+bin/test_ir_schedule_device: tests/test_ir_schedule_device.c $(LIB) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
+
 test-core: bin/test_ir_shapetracker bin/test_ir_uop_autograd bin/test_ir_schedule_device
 	./bin/test_ir_shapetracker
 	./bin/test_ir_uop_autograd
 	./bin/test_ir_schedule_device
 
-bin/bench_ir_fusion: benchmarks/bench_ir_fusion.c $(CORE_LIB)
+bin/bench_ir_fusion: benchmarks/bench_ir_fusion.c $(LIB) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< $(CORE_LIB) -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(GPU_METAL_OBJ) $(GPU_CUDA_OBJS) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) $(CUDA_LIBS) -lm -lpthread -o $@
 
 bench_ir_fusion: bin/bench_ir_fusion
 	./bin/bench_ir_fusion

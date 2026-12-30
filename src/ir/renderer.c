@@ -42,14 +42,33 @@ static int rend_find_input(const RCRE_Kernel* k, int32_t id) {
     return -1;
 }
 
+static bool rend_is_row_bcast(const RCRE_ShapeTracker* st, size_t* out_mod) {
+    if (!st || st->num_views != 1) return false;
+    const RCRE_View* v = &st->views[0];
+    if (v->has_mask || v->offset != 0 || v->ndim != 2) return false;
+    if (v->strides[0] != 0 || v->strides[1] != 1 || v->shape[1] == 0) return false;
+    if (out_mod) *out_mod = v->shape[1];
+    return true;
+}
+
 static void rend_emit_expr(const RCRE_IRGraph* g, const RCRE_Kernel* k,
                            RCRE_RenderTarget target, int32_t id,
                            const char* idx_var, RendBuf* out) {
     id = rcre_ir_resolve(g, id);
     const RCRE_UOp* n = &g->nodes[id];
     if (n->op == RCRE_UOP_CONST) {
-        if (target == RCRE_TARGET_WGSL) rend_printf(out, "f32(%.9g)", n->const_val);
-        else rend_printf(out, "%.9gf", n->const_val);
+        char num[64];
+        snprintf(num, sizeof(num), "%.9g", n->const_val);
+        bool has_dot_or_exp = (strchr(num, '.') != nullptr ||
+                               strchr(num, 'e') != nullptr ||
+                               strchr(num, 'E') != nullptr ||
+                               strchr(num, 'n') != nullptr ||
+                               strchr(num, 'i') != nullptr);
+        if (target == RCRE_TARGET_WGSL) {
+            rend_printf(out, "f32(%s%s)", num, has_dot_or_exp ? "" : ".0");
+        } else {
+            rend_printf(out, "%s%sf", num, has_dot_or_exp ? "" : ".0");
+        }
         return;
     }
     int ii = rend_find_input(k, id);
@@ -58,18 +77,39 @@ static void rend_emit_expr(const RCRE_IRGraph* g, const RCRE_Kernel* k,
         else rend_printf(out, "in%d[%s]", ii, idx_var);
         return;
     }
-    if (n->op == RCRE_UOP_CONTIGUOUS || rcre_uop_is_movement(n->op)) {
+    if (rcre_uop_is_movement(n->op)) {
+        size_t bmod = 0;
+        if (rend_is_row_bcast(&n->st, &bmod)) {
+            int32_t base_id = rcre_ir_resolve(g, n->src[0]);
+            while (base_id >= 0 && rcre_uop_is_movement(g->nodes[base_id].op)) {
+                base_id = rcre_ir_resolve(g, g->nodes[base_id].src[0]);
+            }
+            int bi = rend_find_input(k, base_id);
+            if (bi >= 0 && base_id != k->root_id) {
+                if (target == RCRE_TARGET_C) {
+                    rend_printf(out, "ins[%d][((%s) %% %zu)]", bi, idx_var, bmod);
+                } else {
+                    rend_printf(out, "in%d[((%s) %% %zuu)]", bi, idx_var, bmod);
+                }
+                return;
+            }
+        }
         rend_emit_expr(g, k, target, n->src[0], idx_var, out);
         return;
     }
+    if (n->op == RCRE_UOP_CONTIGUOUS) {
+        rend_emit_expr(g, k, target, n->src[0], idx_var, out);
+        return;
+    }
+    bool no_f_suffix = (target == RCRE_TARGET_WGSL || target == RCRE_TARGET_MSL);
     bool wgsl = (target == RCRE_TARGET_WGSL);
     if (rcre_uop_is_unary(n->op)) {
         switch (n->op) {
         case RCRE_UOP_NEG:   rend_printf(out, "(-("); break;
-        case RCRE_UOP_EXP2:  rend_printf(out, wgsl ? "exp2(" : "exp2f("); break;
-        case RCRE_UOP_LOG2:  rend_printf(out, wgsl ? "log2(" : "log2f("); break;
-        case RCRE_UOP_SIN:   rend_printf(out, wgsl ? "sin(" : "sinf("); break;
-        case RCRE_UOP_SQRT:  rend_printf(out, wgsl ? "sqrt(" : "sqrtf("); break;
+        case RCRE_UOP_EXP2:  rend_printf(out, no_f_suffix ? "exp2(" : "exp2f("); break;
+        case RCRE_UOP_LOG2:  rend_printf(out, no_f_suffix ? "log2(" : "log2f("); break;
+        case RCRE_UOP_SIN:   rend_printf(out, no_f_suffix ? "sin(" : "sinf("); break;
+        case RCRE_UOP_SQRT:  rend_printf(out, no_f_suffix ? "sqrt(" : "sqrtf("); break;
         case RCRE_UOP_RECIP: rend_printf(out, "(1.0f/("); break;
         default:             rend_printf(out, "("); break;
         }
@@ -80,7 +120,7 @@ static void rend_emit_expr(const RCRE_IRGraph* g, const RCRE_Kernel* k,
     }
     if (rcre_uop_is_binary(n->op)) {
         if (n->op == RCRE_UOP_MAX) {
-            rend_printf(out, wgsl ? "max(" : "fmaxf(");
+            rend_printf(out, wgsl ? "max(" : (no_f_suffix ? "fmax(" : "fmaxf("));
             rend_emit_expr(g, k, target, n->src[0], idx_var, out);
             rend_printf(out, ", ");
             rend_emit_expr(g, k, target, n->src[1], idx_var, out);
@@ -88,7 +128,7 @@ static void rend_emit_expr(const RCRE_IRGraph* g, const RCRE_Kernel* k,
             return;
         }
         if (n->op == RCRE_UOP_MOD) {
-            rend_printf(out, wgsl ? "(" : "fmodf(");
+            rend_printf(out, wgsl ? "(" : (no_f_suffix ? "fmod(" : "fmodf("));
             rend_emit_expr(g, k, target, n->src[0], idx_var, out);
             rend_printf(out, wgsl ? " %% " : ", ");
             rend_emit_expr(g, k, target, n->src[1], idx_var, out);
@@ -213,8 +253,7 @@ RCRE_NODISCARD int rcre_ir_render_kernel(const RCRE_IRGraph* g, const RCRE_Kerne
     return RCRE_OK;
 }
 
-#if defined(REND_HAS_POSIX_JIT)
-static uint64_t rend_fnv1a64(const char* s, size_t len) {
+uint64_t rend_hash_source(const char* s, size_t len) {
     uint64_t h = 0xCBF29CE484222325ULL;
     for (size_t i = 0; i < len; ++i) {
         h ^= (uint64_t)(unsigned char)s[i];
@@ -222,14 +261,41 @@ static uint64_t rend_fnv1a64(const char* s, size_t len) {
     }
     return h;
 }
-#endif
 
 typedef void (*RendKernelFn)(float* restrict out, const float* const* restrict ins, size_t n);
 
-int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
-                    float* out, const float* const* ins, size_t n) {
+#define REND_JIT_CACHE_CAP 64U
+
+typedef struct RendJitEntry {
+    uint64_t     hash;
+    void*        dl_handle;
+    RendKernelFn fn;
+} RendJitEntry;
+
+typedef struct RendJitCache {
+    RendJitEntry entries[REND_JIT_CACHE_CAP];
+    size_t       count;
+} RendJitCache;
+
+void rend_jit_cache_destroy(void* cache_ptr) {
+#if defined(REND_HAS_POSIX_JIT)
+    if (!cache_ptr) return;
+    RendJitCache* c = (RendJitCache*)cache_ptr;
+    for (size_t i = 0; i < c->count; ++i) {
+        if (c->entries[i].dl_handle) dlclose(c->entries[i].dl_handle);
+    }
+    free(c);
+#else
+    (void)cache_ptr;
+#endif
+}
+
+int rend_exec_c_jit_cached(RCRE_Device* dev, const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                           float* out, const float* const* ins, size_t n,
+                           bool* out_cache_hit) {
+    if (out_cache_hit) *out_cache_hit = false;
 #if !defined(REND_HAS_POSIX_JIT)
-    (void)g; (void)k; (void)out; (void)ins; (void)n;
+    (void)dev; (void)g; (void)k; (void)out; (void)ins; (void)n;
     return RCRE_ERR_UNSUPPORTED_OP;
 #else
     char src[16384];
@@ -237,7 +303,24 @@ int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
     int rc = rcre_ir_render_kernel(g, k, RCRE_TARGET_C, src, sizeof(src), &src_len);
     if (rc != RCRE_OK) return rc;
 
-    uint64_t h = rend_fnv1a64(src, src_len);
+    uint64_t h = rend_hash_source(src, src_len);
+
+    if (dev) {
+        if (!dev->jit_cache) {
+            dev->jit_cache = calloc(1, sizeof(RendJitCache));
+        }
+        RendJitCache* cache = (RendJitCache*)dev->jit_cache;
+        if (cache) {
+            for (size_t i = 0; i < cache->count; ++i) {
+                if (cache->entries[i].hash == h && cache->entries[i].fn) {
+                    if (out_cache_hit) *out_cache_hit = true;
+                    cache->entries[i].fn(out, ins, n);
+                    return RCRE_OK;
+                }
+            }
+        }
+    }
+
     char c_path[128], so_path[128], sym[64], cmd[512];
     snprintf(c_path, sizeof(c_path), "/tmp/rcre_jit_%016llx.c", (unsigned long long)h);
     snprintf(so_path, sizeof(so_path), "/tmp/rcre_jit_%016llx.so", (unsigned long long)h);
@@ -259,8 +342,24 @@ int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
     if (!raw_sym) { dlclose(handle); return RCRE_ERR_UNSUPPORTED_OP; }
     RendKernelFn fn = nullptr;
     memcpy(&fn, &raw_sym, sizeof(fn));
+
+    if (dev && dev->jit_cache) {
+        RendJitCache* cache = (RendJitCache*)dev->jit_cache;
+        if (cache->count < REND_JIT_CACHE_CAP) {
+            cache->entries[cache->count++] = (RendJitEntry){
+                .hash = h, .dl_handle = handle, .fn = fn
+            };
+            fn(out, ins, n);
+            return RCRE_OK;
+        }
+    }
     fn(out, ins, n);
     dlclose(handle);
     return RCRE_OK;
 #endif
+}
+
+int rend_exec_c_jit(const RCRE_IRGraph* g, const RCRE_Kernel* k,
+                    float* out, const float* const* ins, size_t n) {
+    return rend_exec_c_jit_cached(nullptr, g, k, out, ins, n, nullptr);
 }
