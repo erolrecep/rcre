@@ -492,3 +492,69 @@ void rcre_scalar_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
         dst[i] = ((uint8_t)(c - (uint8_t)'a') <= 25U) ? (uint8_t)(c & (uint8_t)~0x20U) : c;
     }
 }
+
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Reference Kernels    */
+/* ========================================================================= */
+
+int32_t rcre_scalar_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                              size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+    int32_t acc = 0;
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    }
+    if (i < n) {
+        size_t rem = n - i;
+        const int8_t* xp = x_q + i;
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            if (j +  0U < rem) acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            if (j + 32U < rem) acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            if (j + 64U < rem) acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            if (j + 96U < rem) acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    }
+    return acc;
+}
+
+void rcre_scalar_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                             const uint8_t* w_tl1,
+                             const uint8_t* lut_lo, const uint8_t* lut_hi,
+                             float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        int32_t acc[16] = {0};
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        for (size_t pp = 0; pp < num_pp; ++pp, wp += 16U, lp += 32U, hp += 32U) {
+            for (size_t r = 0; r < 16U; ++r) {
+                uint8_t byte = wp[r];
+                uint8_t i0 = byte & 0x0FU;
+                uint8_t i1 = byte >> 4U;
+                int16_t v0 = (int16_t)((uint16_t)lp[i0] | ((uint16_t)hp[i0] << 8));
+                int16_t v1 = (int16_t)((uint16_t)lp[16U + i1] | ((uint16_t)hp[16U + i1] << 8));
+                acc[r] += (int32_t)v0 + (int32_t)v1;
+            }
+        }
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) {
+            y[r0 + r] = (float)acc[r] * scale;
+        }
+    }
+}

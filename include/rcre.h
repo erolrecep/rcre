@@ -1503,6 +1503,14 @@ typedef float (*rcre_dot_fn)(const float* x, const float* y, size_t n);
 
 typedef int32_t (*rcre_dot_i8_fn)(const int8_t* x, const int8_t* y, size_t n);
 
+typedef int32_t (*rcre_dot_i2_i8_fn)(const uint8_t* w_i2_s, const int8_t* x_q,
+                                     size_t n, int32_t sum_x);
+
+typedef void (*rcre_gemv_tl1_i8_fn)(size_t rows, size_t k_pairs_pad,
+                                    const uint8_t* w_tl1,
+                                    const uint8_t* lut_lo, const uint8_t* lut_hi,
+                                    float scale, float* y);
+
 typedef void (*rcre_gemm_i8_fn)(size_t M, size_t N, size_t K,
                                 const int8_t* A, size_t lda,
                                 const int8_t* B, size_t ldb,
@@ -1602,6 +1610,9 @@ typedef struct RCRE_HalDispatch {
     /* BLIS-style packed & transposed GEMM extensions (ABI-appended) */
     rcre_gemm_f32_ex_fn    gemm_f32_ex;
     rcre_gemm_f64_ex_fn    gemm_f64_ex;
+    /* BitNet 1.58-bit ternary I2_S & multiply-free TL1 LUT kernels */
+    rcre_dot_i2_i8_fn      dot_i2_i8;
+    rcre_gemv_tl1_i8_fn    gemv_tl1_i8;
 } RCRE_HalDispatch;
 
 extern RCRE_HalDispatch rcre_hal;

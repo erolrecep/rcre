@@ -46,7 +46,7 @@ Functional and covered by unit tests and fuzz regression suites, but either evol
 | :--- | :--- | :--- |
 | **Zero-Dep Image Codecs** | `rcre_codec.h` (`codec.c`: PNG, JPEG, BMP, PPM) | Covered by `fuzz_codec` (ASan+UBSan). Suitable for trusted/internal pipelines; run continuous `libFuzzer` if ingesting untrusted public uploads. |
 | **ONNX Subset Runner** | `rcre_codec.h` (`onnx_subset.c`) | Covered by `fuzz_onnx` (ASan+UBSan). Supports linear/Conv2D/ReLU/Pool/Softmax subset; validate model provenance. |
-| **GGUF & LLM Engine** | `rcre_llm.h`, `rcre_transformer.h` | Covered by `fuzz_gguf` (ASan+UBSan) & `test_transformer_*`. Active development as quantization & attention kernels expand. |
+| **GGUF & LLM Engine** | `rcre_llm.h`, `rcre_transformer.h` | Covered by `fuzz_gguf` (ASan+UBSan), `test_transformer_*`, & `test_bitnet` (BitNet b1.58). Active development as quantization & attention kernels expand. |
 | **Autograd & NN Training** | `rcre_autograd.h` | Tape VJP autograd + AdamW/SGD/Lion/Adafactor. Verified via `test_autograd_*` and `test_nn_train`. |
 | **OS Extras** | `extras/rcre_http.h`, `extras/rcre_cam.h`, `extras/rcre_gpu.h`, `extras/rcre_window.h` | Isolated OS-dependent companions (`kqueue`/`epoll`, AVFoundation/V4L2, Metal). Intentionally excluded from `include/rcre.h` and freestanding builds. |
 | **Non-C Bindings** | `bindings/{python,rust,go,zig,julia}` | Python `ctypes` bindings are verified in CI (`test_python_bindings.py`); Rust/Go/Zig/Julia bindings are starter FFI wrappers. |

@@ -43,4 +43,10 @@ projects/rcre_imagine/flux_out.png
 projects/inference-engine/rcre-infer
 projects/inference-engine/bench/*.log
 projects/rcre_nqueens/bin/
+projects/rcre_bitnet/rcre-bitnet
+projects/rcre_bitnet/rcre-bitnet-asan
+*.dSYM/
+projects/rcre_bitnet/models/
+*.safetensors
+*.gguf
 flux_out.png

@@ -239,6 +239,14 @@ static void llm_gemv_quant_worker(void* arg, size_t row) {
 void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x,
                          float* y, size_t rows, size_t cols, RCRE_ThreadPool* pool) {
     if (!w_data || !x || !y || rows == 0 || cols == 0) return;
+    if (wtype == RCRE_LLM_W_I2_S) {
+        rcre_bitnet_gemv_i2_s(w_data, x, y, rows, cols, nullptr, pool);
+        return;
+    }
+    if (wtype == RCRE_LLM_W_TL1) {
+        rcre_bitnet_gemv_tl1((const RCRE_BitNetTL1Weight*)w_data, x, y, nullptr, pool);
+        return;
+    }
     if (wtype == RCRE_LLM_W_F32 && (!pool || rows < 64)) {
         rcre_hal.gemv_f32(rows, cols, 1.0f, (const float*)w_data, cols, x, 0.0f, y);
         return;
@@ -268,6 +276,128 @@ void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const flo
             llm_gemv_quant_worker(&task, r);
         }
     }
+}
+
+#if defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__))
+__attribute__((target("+dotprod")))
+static float llm_vec_dot_q8_0_q8_0_sdot(const RCRE_BlockQ8_0* w,
+                                        const RCRE_BlockQ8_0* x,
+                                        size_t nb) {
+    float sum = 0.0f;
+    for (size_t b = 0; b < nb; ++b) {
+        int32x4_t acc = vdupq_n_s32(0);
+        acc = vdotq_s32(acc, vld1q_s8(w[b].qs), vld1q_s8(x[b].qs));
+        acc = vdotq_s32(acc, vld1q_s8(w[b].qs + 16), vld1q_s8(x[b].qs + 16));
+        float dw = llm_fp16_to_f32_one(w[b].d);
+        float dx = llm_fp16_to_f32_one(x[b].d);
+        sum += (dw * dx) * (float)vaddvq_s32(acc);
+    }
+    return sum;
+}
+#endif
+
+static float llm_vec_dot_q8_0_q8_0_ref(const RCRE_BlockQ8_0* w,
+                                       const RCRE_BlockQ8_0* x,
+                                       size_t nb) {
+    float sum = 0.0f;
+    for (size_t b = 0; b < nb; ++b) {
+        int32_t acc = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        int32x4_t vacc = vdupq_n_s32(0);
+        for (size_t j = 0; j < RCRE_QK8_0; j += 16) {
+            int8x16_t vw = vld1q_s8(w[b].qs + j);
+            int8x16_t vx = vld1q_s8(x[b].qs + j);
+            int16x8_t p_lo = vmull_s8(vget_low_s8(vw), vget_low_s8(vx));
+            int16x8_t p_hi = vmull_s8(vget_high_s8(vw), vget_high_s8(vx));
+            vacc = vpadalq_s16(vacc, p_lo);
+            vacc = vpadalq_s16(vacc, p_hi);
+        }
+        acc = vaddvq_s32(vacc);
+#else
+        for (size_t j = 0; j < RCRE_QK8_0; ++j) {
+            acc += (int32_t)w[b].qs[j] * (int32_t)x[b].qs[j];
+        }
+#endif
+        float dw = llm_fp16_to_f32_one(w[b].d);
+        float dx = llm_fp16_to_f32_one(x[b].d);
+        sum += (dw * dx) * (float)acc;
+    }
+    return sum;
+}
+
+typedef struct {
+    const RCRE_BlockQ8_0* w;
+    const RCRE_BlockQ8_0* x_q;
+    float*                y;
+    size_t                rows;
+    size_t                nb;
+    size_t                slab_rows;
+    bool                  use_sdot;
+} RCRE_Q8FastGemvTask;
+
+static void llm_q8_0_fast_worker(void* arg, size_t task_id) {
+    const RCRE_Q8FastGemvTask* t = (const RCRE_Q8FastGemvTask*)arg;
+    size_t r0 = task_id * t->slab_rows;
+    size_t r1 = r0 + t->slab_rows;
+    if (r1 > t->rows) r1 = t->rows;
+    for (size_t r = r0; r < r1; ++r) {
+        const RCRE_BlockQ8_0* w_row = t->w + r * t->nb;
+#if defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__))
+        if (t->use_sdot) {
+            t->y[r] = llm_vec_dot_q8_0_q8_0_sdot(w_row, t->x_q, t->nb);
+            continue;
+        }
+#endif
+        t->y[r] = llm_vec_dot_q8_0_q8_0_ref(w_row, t->x_q, t->nb);
+    }
+}
+
+void rcre_llm_gemv_q8_0_fast(const void* q8_w, const float* x, float* y,
+                             size_t rows, size_t cols,
+                             RCRE_Arena* scratch, RCRE_ThreadPool* pool) {
+    if (!q8_w || !x || !y || rows == 0 || cols == 0) return;
+    size_t nb = (cols + RCRE_QK8_0 - 1U) / RCRE_QK8_0;
+    size_t qbytes = nb * sizeof(RCRE_BlockQ8_0);
+
+    RCRE_BlockQ8_0 stack_x[128];
+    RCRE_BlockQ8_0* x_q = nullptr;
+    RCRE_ArenaTemp tmp = {0};
+    bool used_heap = false;
+    if (scratch) {
+        tmp = rcre_arena_temp_begin(scratch);
+        x_q = (RCRE_BlockQ8_0*)rcre_arena_alloc(scratch, qbytes, 64);
+    } else if (nb <= 128U) {
+        x_q = stack_x;
+    } else {
+        x_q = (RCRE_BlockQ8_0*)malloc(qbytes);
+        used_heap = true;
+    }
+    if (!x_q) {
+        if (scratch) rcre_arena_temp_end(tmp);
+        return;
+    }
+    rcre_quantize_q8_0(x, x_q, cols);
+
+    const size_t slab_rows = 256U;
+    size_t n_tasks = (rows + slab_rows - 1U) / slab_rows;
+    bool use_sdot = (rcre_cpu_get_features() & RCRE_CPU_FEAT_ARM_DOTPROD) != 0U;
+    RCRE_Q8FastGemvTask task = {
+        .w         = (const RCRE_BlockQ8_0*)q8_w,
+        .x_q       = x_q,
+        .y         = y,
+        .rows      = rows,
+        .nb        = nb,
+        .slab_rows = slab_rows,
+        .use_sdot  = use_sdot
+    };
+    if (pool && n_tasks >= 2U) {
+        rcre_threadpool_parallel_for(pool, n_tasks, llm_q8_0_fast_worker, &task);
+    } else {
+        for (size_t t = 0; t < n_tasks; ++t) llm_q8_0_fast_worker(&task, t);
+    }
+
+    if (scratch) rcre_arena_temp_end(tmp);
+    else if (used_heap) free(x_q);
 }
 
 /* ========================================================================= */
@@ -311,6 +441,40 @@ void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads,
                 float v1 = kh[i + 1];
                 kh[i]     = v0 * fcr - v1 * fci;
                 kh[i + 1] = v0 * fci + v1 * fcr;
+            }
+        }
+    }
+}
+
+void rcre_llm_rope_neox(float* q, float* k, size_t n_heads, size_t n_kv_heads,
+                        size_t head_dim, size_t pos, float theta_base) {
+    if (!q || head_dim < 2) return;
+    size_t half = head_dim / 2U;
+    for (size_t h = 0; h < n_heads; ++h) {
+        float* qh = q + h * head_dim;
+        for (size_t i = 0; i < half; ++i) {
+            float freq = 1.0f / powf(theta_base, (float)(2U * i) / (float)head_dim);
+            float val = (float)pos * freq;
+            float c = cosf(val);
+            float s = sinf(val);
+            float v0 = qh[i];
+            float v1 = qh[i + half];
+            qh[i]        = v0 * c - v1 * s;
+            qh[i + half] = v0 * s + v1 * c;
+        }
+    }
+    if (k) {
+        for (size_t h = 0; h < n_kv_heads; ++h) {
+            float* kh = k + h * head_dim;
+            for (size_t i = 0; i < half; ++i) {
+                float freq = 1.0f / powf(theta_base, (float)(2U * i) / (float)head_dim);
+                float val = (float)pos * freq;
+                float c = cosf(val);
+                float s = sinf(val);
+                float v0 = kh[i];
+                float v1 = kh[i + half];
+                kh[i]        = v0 * c - v1 * s;
+                kh[i + half] = v0 * s + v1 * c;
             }
         }
     }
@@ -802,6 +966,9 @@ static size_t llm_weight_matrix_bytes(RCRE_LLMWeightType wtype, size_t rows, siz
     if (wtype == RCRE_LLM_W_Q4_0) {
         return rows * ((cols + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
     }
+    if (wtype == RCRE_LLM_W_I2_S) {
+        return rcre_bitnet_i2_s_nbytes(rows, cols);
+    }
     return rows * cols * sizeof(float);
 }
 
@@ -818,11 +985,12 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
     RCRE_LlamaModel* m = (RCRE_LlamaModel*)calloc(1, sizeof(RCRE_LlamaModel));
     if (!m) return nullptr;
     m->cfg = cfg;
-    m->wtype = wtype;
+    RCRE_LLMWeightType head_wt = (wtype == RCRE_LLM_W_I2_S) ? RCRE_LLM_W_Q8_0 : wtype;
+    m->wtype = head_wt;
     m->owns_memory = true;
     m->tok_emb   = (float*)calloc(cfg.vocab_size * cfg.dim, sizeof(float));
     m->rms_final = (float*)calloc(cfg.dim, sizeof(float));
-    m->lm_head   = calloc(1, llm_weight_matrix_bytes(wtype, cfg.vocab_size, cfg.dim));
+    m->lm_head   = calloc(1, llm_weight_matrix_bytes(head_wt, cfg.vocab_size, cfg.dim));
     m->layers    = (RCRE_LlamaLayerWeights*)calloc(cfg.n_layers, sizeof(RCRE_LlamaLayerWeights));
 
     if (!m->tok_emb || !m->rms_final || !m->lm_head || !m->layers) {
@@ -838,13 +1006,13 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
         m->tok_emb[i] = llm_rand_normal(&seed, 0.02f);
         tmp_w[i]      = m->tok_emb[i];
     }
-    if (wtype == RCRE_LLM_W_Q8_0) {
+    if (head_wt == RCRE_LLM_W_Q8_0) {
         for (size_t r = 0; r < cfg.vocab_size; ++r) {
             rcre_quantize_q8_0(tmp_w + r * cfg.dim,
                                (uint8_t*)m->lm_head + r * ((cfg.dim + 31U) / 32U) * sizeof(RCRE_BlockQ8_0),
                                cfg.dim);
         }
-    } else if (wtype == RCRE_LLM_W_Q4_0) {
+    } else if (head_wt == RCRE_LLM_W_Q4_0) {
         for (size_t r = 0; r < cfg.vocab_size; ++r) {
             rcre_quantize_q4_0(tmp_w + r * cfg.dim,
                                (uint8_t*)m->lm_head + r * ((cfg.dim + 31U) / 32U) * sizeof(RCRE_BlockQ4_0),
@@ -858,9 +1026,20 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
 
     for (size_t l = 0; l < cfg.n_layers; ++l) {
         RCRE_LlamaLayerWeights* lw = &m->layers[l];
-        lw->wtype   = wtype;
+        lw->wtype      = wtype;
+        lw->wtype_q    = wtype;
+        lw->wtype_k    = wtype;
+        lw->wtype_v    = wtype;
+        lw->wtype_o    = wtype;
+        lw->wtype_gate = wtype;
+        lw->wtype_up   = wtype;
+        lw->wtype_down = wtype;
         lw->rms_att = malloc(cfg.dim * sizeof(float));
         lw->rms_ffn = malloc(cfg.dim * sizeof(float));
+        if (cfg.use_subln) {
+            lw->rms_attn_sub = malloc(cfg.dim * sizeof(float));
+            lw->rms_ffn_sub  = malloc(cfg.hidden_dim * sizeof(float));
+        }
         lw->wq      = calloc(1, llm_weight_matrix_bytes(wtype, cfg.dim, cfg.dim));
         lw->wk      = calloc(1, llm_weight_matrix_bytes(wtype, kv_dim, cfg.dim));
         lw->wv      = calloc(1, llm_weight_matrix_bytes(wtype, kv_dim, cfg.dim));
@@ -870,7 +1049,8 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
         lw->w_down  = calloc(1, llm_weight_matrix_bytes(wtype, cfg.dim, cfg.hidden_dim));
 
         if (!lw->rms_att || !lw->rms_ffn || !lw->wq || !lw->wk || !lw->wv ||
-            !lw->wo || !lw->w_gate || !lw->w_up || !lw->w_down) {
+            !lw->wo || !lw->w_gate || !lw->w_up || !lw->w_down ||
+            (cfg.use_subln && (!lw->rms_attn_sub || !lw->rms_ffn_sub))) {
             free(tmp_w);
             rcre_llama_free(m);
             return nullptr;
@@ -878,6 +1058,12 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
         float* ra = (float*)lw->rms_att;
         float* rf = (float*)lw->rms_ffn;
         for (size_t i = 0; i < cfg.dim; ++i) { ra[i] = 1.0f; rf[i] = 1.0f; }
+        if (cfg.use_subln) {
+            float* ras = (float*)lw->rms_attn_sub;
+            float* rfs = (float*)lw->rms_ffn_sub;
+            for (size_t i = 0; i < cfg.dim; ++i) ras[i] = 1.0f;
+            for (size_t i = 0; i < cfg.hidden_dim; ++i) rfs[i] = 1.0f;
+        }
 
         size_t specs[7][2] = {
             {cfg.dim, cfg.dim}, {kv_dim, cfg.dim}, {kv_dim, cfg.dim}, {cfg.dim, cfg.dim},
@@ -898,6 +1084,8 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
                 for (size_t r = 0; r < R; ++r) {
                     rcre_quantize_q4_0(tmp_w + r * C, (uint8_t*)dsts[p] + r * rb, C);
                 }
+            } else if (wtype == RCRE_LLM_W_I2_S) {
+                (void)rcre_quantize_i2_s(tmp_w, dsts[p], R, C);
             } else {
                 memcpy(dsts[p], tmp_w, R * C * sizeof(float));
             }
@@ -942,8 +1130,29 @@ static const void* llm_gguf_bind_weight(const RCRE_GGUFFile* g, const char* name
     if (ti->type == RCRE_QTYPE_F32) *out_wt = RCRE_LLM_W_F32;
     else if (ti->type == RCRE_QTYPE_Q8_0) *out_wt = RCRE_LLM_W_Q8_0;
     else if (ti->type == RCRE_QTYPE_Q4_0) *out_wt = RCRE_LLM_W_Q4_0;
+    else if (ti->type == RCRE_QTYPE_I2_S) *out_wt = RCRE_LLM_W_I2_S;
     else return nullptr;
     return rcre_gguf_tensor_data(g, ti);
+}
+
+static bool llm_gguf_get_u32_any(const RCRE_GGUFFile* g, const char* arch, const char* suffix, uint32_t* out_v) {
+    char key[128];
+    if (arch && arch[0]) {
+        snprintf(key, sizeof(key), "%s.%s", arch, suffix);
+        if (rcre_gguf_get_u32(g, key, out_v)) return true;
+    }
+    snprintf(key, sizeof(key), "llama.%s", suffix);
+    return rcre_gguf_get_u32(g, key, out_v);
+}
+
+static bool llm_gguf_get_f32_any(const RCRE_GGUFFile* g, const char* arch, const char* suffix, float* out_v) {
+    char key[128];
+    if (arch && arch[0]) {
+        snprintf(key, sizeof(key), "%s.%s", arch, suffix);
+        if (rcre_gguf_get_f32(g, key, out_v)) return true;
+    }
+    snprintf(key, sizeof(key), "llama.%s", suffix);
+    return rcre_gguf_get_f32(g, key, out_v);
 }
 
 RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* out_err) {
@@ -955,21 +1164,30 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* 
     int rc = rcre_gguf_open(filepath, g);
     if (rc != RCRE_OK) { free(g); if (out_err) *out_err = rc; return nullptr; }
 
+    char arch_buf[64] = "llama";
+    RCRE_Slice arch_slice = {0};
+    if (rcre_gguf_get_str(g, "general.architecture", &arch_slice) && arch_slice.len > 0 && arch_slice.len < sizeof(arch_buf)) {
+        memcpy(arch_buf, arch_slice.data, arch_slice.len);
+        arch_buf[arch_slice.len] = '\0';
+    }
+    bool is_bitnet = (strncmp(arch_buf, "bitnet", 6) == 0);
+    bool has_subln = (rcre_gguf_find_tensor(g, "blk.0.attn_sub_norm.weight") != nullptr);
+
     uint32_t dim = 0, hidden = 0, n_layers = 0, n_heads = 0, n_kv = 0, ctx_len = 256, vocab = 0;
-    float eps = 1e-5f, theta = 10000.0f;
-    if (!rcre_gguf_get_u32(g, "llama.embedding_length", &dim) ||
-        !rcre_gguf_get_u32(g, "llama.feed_forward_length", &hidden) ||
-        !rcre_gguf_get_u32(g, "llama.block_count", &n_layers) ||
-        !rcre_gguf_get_u32(g, "llama.attention.head_count", &n_heads) ||
-        !rcre_gguf_get_u32(g, "llama.vocab_size", &vocab)) {
+    float eps = 1e-5f, theta = is_bitnet ? 500000.0f : 10000.0f;
+    if (!llm_gguf_get_u32_any(g, arch_buf, "embedding_length", &dim) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "feed_forward_length", &hidden) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "block_count", &n_layers) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "attention.head_count", &n_heads) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "vocab_size", &vocab)) {
         rcre_gguf_close(g); free(g);
         if (out_err) *out_err = RCRE_ERR_IO;
         return nullptr;
     }
-    if (!rcre_gguf_get_u32(g, "llama.attention.head_count_kv", &n_kv)) n_kv = n_heads;
-    (void)rcre_gguf_get_u32(g, "llama.context_length", &ctx_len);
-    (void)rcre_gguf_get_f32(g, "llama.attention.layer_norm_rms_epsilon", &eps);
-    (void)rcre_gguf_get_f32(g, "llama.rope.freq_base", &theta);
+    if (!llm_gguf_get_u32_any(g, arch_buf, "attention.head_count_kv", &n_kv)) n_kv = n_heads;
+    (void)llm_gguf_get_u32_any(g, arch_buf, "context_length", &ctx_len);
+    (void)llm_gguf_get_f32_any(g, arch_buf, "attention.layer_norm_rms_epsilon", &eps);
+    (void)llm_gguf_get_f32_any(g, arch_buf, "rope.freq_base", &theta);
 
     RCRE_LlamaModel* m = (RCRE_LlamaModel*)calloc(1, sizeof(RCRE_LlamaModel));
     if (!m) { rcre_gguf_close(g); free(g); if (out_err) *out_err = RCRE_ERR_OUT_OF_MEMORY; return nullptr; }
@@ -982,7 +1200,9 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* 
         .n_kv_heads  = n_kv,
         .max_seq_len = ctx_len,
         .rms_eps     = eps,
-        .rope_theta  = theta
+        .rope_theta  = theta,
+        .use_subln   = has_subln,
+        .use_relu2   = is_bitnet
     };
     m->owns_memory = false;
     m->backed_gguf = g;
@@ -1014,14 +1234,27 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* 
         snprintf(nbuf, sizeof(nbuf), "blk.%u.ffn_norm.weight", l);
         if (!llm_gguf_read_f32_tensor(g, nbuf, (float*)lw->rms_ffn, dim)) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
 
+        if (has_subln) {
+            lw->rms_attn_sub = malloc(dim * sizeof(float));
+            lw->rms_ffn_sub  = malloc(hidden * sizeof(float));
+            if (!lw->rms_attn_sub || !lw->rms_ffn_sub) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_OUT_OF_MEMORY; return nullptr; }
+            snprintf(nbuf, sizeof(nbuf), "blk.%u.attn_sub_norm.weight", l);
+            if (!llm_gguf_read_f32_tensor(g, nbuf, (float*)lw->rms_attn_sub, dim)) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
+            snprintf(nbuf, sizeof(nbuf), "blk.%u.ffn_sub_norm.weight", l);
+            if (!llm_gguf_read_f32_tensor(g, nbuf, (float*)lw->rms_ffn_sub, hidden)) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
+        }
+
         const char* suffixes[7] = { "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                                     "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight" };
         void** targets[7] = { &lw->wq, &lw->wk, &lw->wv, &lw->wo, &lw->w_gate, &lw->w_up, &lw->w_down };
+        RCRE_LLMWeightType* wts[7] = { &lw->wtype_q, &lw->wtype_k, &lw->wtype_v, &lw->wtype_o,
+                                       &lw->wtype_gate, &lw->wtype_up, &lw->wtype_down };
         for (int p = 0; p < 7; ++p) {
             RCRE_LLMWeightType wt = RCRE_LLM_W_F32;
             snprintf(nbuf, sizeof(nbuf), "blk.%u.%s", l, suffixes[p]);
             *targets[p] = (void*)(uintptr_t)llm_gguf_bind_weight(g, nbuf, &wt);
             if (!*targets[p]) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
+            *wts[p] = wt;
             lw->wtype = wt;
         }
     }
@@ -1041,6 +1274,8 @@ void rcre_llama_free(RCRE_LlamaModel* model) {
                 RCRE_LlamaLayerWeights* lw = &model->layers[l];
                 free(lw->rms_att);
                 free(lw->rms_ffn);
+                free(lw->rms_attn_sub);
+                free(lw->rms_ffn_sub);
                 free(lw->wq); free(lw->wk); free(lw->wv); free(lw->wo);
                 free(lw->w_gate); free(lw->w_up); free(lw->w_down);
             }
@@ -1053,6 +1288,8 @@ void rcre_llama_free(RCRE_LlamaModel* model) {
             for (size_t l = 0; l < model->cfg.n_layers; ++l) {
                 free(model->layers[l].rms_att);
                 free(model->layers[l].rms_ffn);
+                free(model->layers[l].rms_attn_sub);
+                free(model->layers[l].rms_ffn_sub);
             }
             free(model->layers);
         }
@@ -1082,8 +1319,12 @@ RCRE_NODISCARD RCRE_LlamaState* rcre_llama_state_create(const RCRE_LlamaConfig* 
     s->logits      = (float*)calloc(cfg->vocab_size, sizeof(float));
     s->key_cache   = (float*)calloc(cfg->n_layers * cfg->max_seq_len * kv_dim, sizeof(float));
     s->value_cache = (float*)calloc(cfg->n_layers * cfg->max_seq_len * kv_dim, sizeof(float));
+    size_t max_k = (cfg->dim > cfg->hidden_dim) ? cfg->dim : cfg->hidden_dim;
+    size_t kp_pad = (((max_k + 1U) / 2U) + 1U) & ~(size_t)1U;
+    size_t scratch_cap = max_k + 2U * kp_pad * 16U + 4096U;
+    s->scratch = rcre_arena_create(scratch_cap);
     if (!s->x || !s->xb || !s->xb2 || !s->hb || !s->hb2 || !s->q || !s->k || !s->v ||
-        !s->att_out || !s->logits || !s->key_cache || !s->value_cache) {
+        !s->att_out || !s->logits || !s->key_cache || !s->value_cache || !s->scratch) {
         rcre_llama_state_free(s);
         return nullptr;
     }
@@ -1104,7 +1345,21 @@ void rcre_llama_state_free(RCRE_LlamaState* state) {
     free(state->q); free(state->k); free(state->v);
     free(state->att_out); free(state->logits);
     free(state->key_cache); free(state->value_cache);
+    rcre_arena_destroy(state->scratch);
     free(state);
+}
+
+static inline void llm_proj_dispatch(RCRE_LLMWeightType wt, const void* w,
+                                     const float* x, float* y,
+                                     size_t rows, size_t cols,
+                                     RCRE_Arena* scratch, RCRE_ThreadPool* pool) {
+    if (wt == RCRE_LLM_W_I2_S) {
+        rcre_bitnet_gemv_i2_s(w, x, y, rows, cols, scratch, pool);
+    } else if (wt == RCRE_LLM_W_TL1) {
+        rcre_bitnet_gemv_tl1((const RCRE_BitNetTL1Weight*)w, x, y, scratch, pool);
+    } else {
+        rcre_llm_gemv_quant(wt, w, x, y, rows, cols, pool);
+    }
 }
 
 RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_LlamaState* state,
@@ -1123,11 +1378,19 @@ RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_L
 
     for (size_t l = 0; l < c->n_layers; ++l) {
         const RCRE_LlamaLayerWeights* lw = &model->layers[l];
+        RCRE_LLMWeightType wt_q    = lw->wtype_q    ? lw->wtype_q    : lw->wtype;
+        RCRE_LLMWeightType wt_k    = lw->wtype_k    ? lw->wtype_k    : lw->wtype;
+        RCRE_LLMWeightType wt_v    = lw->wtype_v    ? lw->wtype_v    : lw->wtype;
+        RCRE_LLMWeightType wt_o    = lw->wtype_o    ? lw->wtype_o    : lw->wtype;
+        RCRE_LLMWeightType wt_gate = lw->wtype_gate ? lw->wtype_gate : lw->wtype;
+        RCRE_LLMWeightType wt_up   = lw->wtype_up   ? lw->wtype_up   : lw->wtype;
+        RCRE_LLMWeightType wt_down = lw->wtype_down ? lw->wtype_down : lw->wtype;
+
         rcre_llm_rmsnorm(state->xb, state->x, (const float*)lw->rms_att, dim, c->rms_eps);
 
-        rcre_llm_gemv_quant(lw->wtype, lw->wq, state->xb, state->q, dim, dim, model->pool);
-        rcre_llm_gemv_quant(lw->wtype, lw->wk, state->xb, state->k, kv_dim, dim, model->pool);
-        rcre_llm_gemv_quant(lw->wtype, lw->wv, state->xb, state->v, kv_dim, dim, model->pool);
+        llm_proj_dispatch(wt_q, lw->wq, state->xb, state->q, dim, dim, state->scratch, model->pool);
+        llm_proj_dispatch(wt_k, lw->wk, state->xb, state->k, kv_dim, dim, state->scratch, model->pool);
+        llm_proj_dispatch(wt_v, lw->wv, state->xb, state->v, kv_dim, dim, state->scratch, model->pool);
 
         rcre_llm_rope(state->q, state->k, c->n_heads, c->n_kv_heads, hd, pos, c->rope_theta);
 
@@ -1140,20 +1403,32 @@ RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_L
         rcre_llm_flash_attention_gqa(state->att_out, state->q, k_cache_l, v_cache_l,
                                      c->n_heads, c->n_kv_heads, hd, pos + 1U, kv_dim);
 
-        rcre_llm_gemv_quant(lw->wtype, lw->wo, state->att_out, state->xb2, dim, dim, model->pool);
+        if (c->use_subln && lw->rms_attn_sub) {
+            rcre_llm_rmsnorm(state->att_out, state->att_out,
+                             (const float*)lw->rms_attn_sub, dim, c->rms_eps);
+        }
+        llm_proj_dispatch(wt_o, lw->wo, state->att_out, state->xb2, dim, dim, state->scratch, model->pool);
         for (size_t i = 0; i < dim; ++i) state->x[i] += state->xb2[i];
 
-        /* SwiGLU FFN */
+        /* FFN (ReLU^2 GLU for BitNet b1.58, SwiGLU for standard LLaMA) */
         rcre_llm_rmsnorm(state->xb, state->x, (const float*)lw->rms_ffn, dim, c->rms_eps);
-        rcre_llm_gemv_quant(lw->wtype, lw->w_gate, state->xb, state->hb, c->hidden_dim, dim, model->pool);
-        rcre_llm_gemv_quant(lw->wtype, lw->w_up, state->xb, state->hb2, c->hidden_dim, dim, model->pool);
-        rcre_llm_swiglu(state->hb, state->hb, state->hb2, c->hidden_dim);
-        rcre_llm_gemv_quant(lw->wtype, lw->w_down, state->hb, state->xb2, dim, c->hidden_dim, model->pool);
+        llm_proj_dispatch(wt_gate, lw->w_gate, state->xb, state->hb, c->hidden_dim, dim, state->scratch, model->pool);
+        llm_proj_dispatch(wt_up, lw->w_up, state->xb, state->hb2, c->hidden_dim, dim, state->scratch, model->pool);
+        if (c->use_relu2) {
+            rcre_llm_relu2_glu(state->hb, state->hb, state->hb2, c->hidden_dim);
+        } else {
+            rcre_llm_swiglu(state->hb, state->hb, state->hb2, c->hidden_dim);
+        }
+        if (c->use_subln && lw->rms_ffn_sub) {
+            rcre_llm_rmsnorm(state->hb, state->hb,
+                             (const float*)lw->rms_ffn_sub, c->hidden_dim, c->rms_eps);
+        }
+        llm_proj_dispatch(wt_down, lw->w_down, state->hb, state->xb2, dim, c->hidden_dim, state->scratch, model->pool);
         for (size_t i = 0; i < dim; ++i) state->x[i] += state->xb2[i];
     }
 
     rcre_llm_rmsnorm(state->xb, state->x, model->rms_final, dim, c->rms_eps);
-    rcre_llm_gemv_quant(model->wtype, model->lm_head, state->xb, state->logits, c->vocab_size, dim, model->pool);
+    llm_proj_dispatch(model->wtype, model->lm_head, state->xb, state->logits, c->vocab_size, dim, state->scratch, model->pool);
     return RCRE_OK;
 }
 

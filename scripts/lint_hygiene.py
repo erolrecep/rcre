@@ -33,6 +33,7 @@ SKIP_DIRS = {
     "lib",
     "bin",
     "data",
+    "models",
     "dist",
 }
 

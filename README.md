@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Language-ISO_C23-00599C?logo=c&style=flat" alt="C23 Standard">
   <img src="https://img.shields.io/badge/Sanitizers-ASan_%7C_UBSan_%7C_LSan_Clean-success?style=flat" alt="Sanitizers Clean">
   <img src="https://img.shields.io/badge/Rec.601_Luma-0_LSB_Exact-brightgreen?style=flat" alt="Rec.601 Exactness">
-  <img src="https://img.shields.io/badge/Single_Header-72.8k_lines-blue?style=flat" alt="Single Header Amalgamation">
+  <img src="https://img.shields.io/badge/Single_Header-74.5k_lines-blue?style=flat" alt="Single Header Amalgamation">
   <img src="https://img.shields.io/badge/Loop_Allocs-0-orange?style=flat" alt="Zero Heap Allocations">
   <a href="https://github.com/erolrecep/rcre-book"><img src="https://img.shields.io/badge/Textbook-rcre--book-red?logo=gitbook&style=flat" alt="Official Textbook"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL_3.0_%2F_Commercial-blue?style=flat" alt="AGPL-3.0 / Commercial License"></a>
@@ -45,10 +45,10 @@
 * **e-Means Mini-Batch Clustering Operator (`rcre_ml_emeans_*`)**: Faithful C23 port of the 2026 e-means algorithm (Bessa et al., arXiv 2611.09501) — exponential-moving-average centroid updates with a cosine-annealed step schedule, scaling-law batch/step auto-tuning (shipped-reference constants), and Gumbel-max dead-cluster revival with deterministic per-dimension splits. Dual-kernel exact assignment (per-row FP32 for $k \\cdot d \\le 16384$, HAL GEMM above), FP64 objective & finalization, and a pool-parallel slab partition that is **bit-identical across pool sizes and machines** (the partition depends only on the batch size). Verified: 205,790-assertion 0-ULP strict-parity replay against an independent Python oracle, plus statistical quality parity (C run at 0.589× the oracle's MSE). On an 8.3M-pixel palette workload (d=3, k=256) the pooled operator trains in ~1.1 s vs 34–78 s for 25-iteration Lloyd k-means; on 100K × 128-d embeddings with k=4096 it is 9× faster **and** 0.566× the final MSE.
 * **Isolated Camera Companion (`rcre_cam.h`)**: Native hardware ingestion using macOS AVFoundation (`CVPixelBuffer` zero-copy), Linux Video4Linux2 (`mmap`), and deterministic synthetic test generators for headless CI.
 * **High-Performance Scientific Data I/O (`rcre_io.h`)**: Zero-copy virtual memory mapping (`mmap` + `madvise` + `F_NOCACHE` + Win32 `MapViewOfFile`), 64-byte SIMD-aligned 8D **NPY (`.npy` v1/v2)** and **Hugging Face (`.safetensors`)** containers, **2.61+ GB/s** multi-threaded SIMD CSV ingestion (with RFC-4180 quoted field support) and Clinger/Eisel–Lemire 0-ULP float32 parsing, **50.81 GB/s** ARM NEON byte-unshuffling with `"RCRZ"` LZ4-class lossless block compression, async `pthread` ping-pong `.npy` streaming, and zero-copy **DLPack v1.0** & **Apache Arrow C Data Interface** bridges. See [**io_benchmark.md**](io_benchmark.md) and [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md).
-* **Modern LLM Inference & LoRA Training (`rcre_llm.h`, `rcre_transformer.h`)**: LLaMA-style decoder (RMSNorm, RoPE, SwiGLU, Grouped-Query Attention, tiled online-softmax Flash-Attention), SIMD **`F32`/`F16`/`Q8` KV-cache (`rcre_kv_cache_create_ex`, `2.0×`/`3.8×` smaller)** and BLIS-GEMM **batched prefill (`rcre_gpt_forward_tokens`, `14.2×` on M5 Max, `16.7×` on Threadripper AVX2)**, `Q8_0`/`Q4_0` block quantization with NEON/SIMD dot kernels, zero-copy **GGUF v2/v3** reader/writer, hash-indexed `RCRE_ByteBPE`, thread-safe sampler (top-k/top-p/min-p/rep-penalty), LoRA fine-tuning, BF16 gradient-checkpointed training, sharded binary token streaming, plus local interactive CLI & OpenAI-compatible HTTP server (`bin/rcre_chat --serve`).
+* **Modern LLM Inference & LoRA Training (`rcre_llm.h`, `rcre_transformer.h`)**: LLaMA-style decoder (RMSNorm, RoPE, SwiGLU, Grouped-Query Attention, tiled online-softmax Flash-Attention), SIMD **`F32`/`F16`/`Q8` KV-cache (`rcre_kv_cache_create_ex`, `2.0×`/`3.8×` smaller)** and BLIS-GEMM **batched prefill (`rcre_gpt_forward_tokens`, `14.2×` on M5 Max, `16.7×` on Threadripper AVX2)**, `Q8_0`/`Q4_0` block quantization with NEON/SIMD dot kernels, zero-copy **GGUF v2/v3** reader/writer, hash-indexed `RCRE_ByteBPE`, thread-safe sampler (top-k/top-p/min-p/rep-penalty), LoRA fine-tuning, BF16 gradient-checkpointed training, local interactive CLI & OpenAI-compatible HTTP server (`bin/rcre_chat --serve`), plus native **BitNet b1.58 1.58-bit ternary inference & STE QAT (`W1.58A8`, `I2_S` SDOT + multiply-free `TL1` LUT SIMD, SubLN, ReLU², NeoX RoPE, `Q8_0` head, `F16` KV-cache, and single-CommandBuffer Apple Metal GPU in `projects/rcre_bitnet/`)**.
 * **Zero-Dependency Image Codecs, ORB Features, Minimal ONNX & Optional Metal/WebGPU (`rcre_codec.h`, `rcre_gpu.h`)**: Built-in PNG (DEFLATE/zlib), baseline JPEG, BMP, and PPM codecs; FAST-9 + rotated 256-bit BRIEF (`RCRE_ORBKeypoint`) feature matching; zero-dependency ONNX Protobuf subset graph runner; Random Forest, L1 Sparse Linear, Lion, Adafactor; optional macOS Metal compute offload, WebGPU bridge, freestanding no-malloc profile (`-DRCRE_FREESTANDING`), CMake/Homebrew/vcpkg packaging, and Python/Rust/Go/Zig/Julia bindings.
-* **Tiny Core & Lazy UOp Compiler (`dist/rcre_core.h`, `include/rcre_ir.h`, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md))**: Standalone **13,365-line** ISO C23 core (`<= 15,000` LOC ceiling enforced by `make core lint-core-budget`) bundling `RCRE_Arena`, HAL SIMD dispatch, multi-view `RCRE_ShapeTracker` (`RCRE_MAX_VIEWS = 4`), a 26-op `RCRE_UOp` IR with algebraic pattern rewriting and CSE, primitive reverse-mode autograd, a lazy `rcre_ir_schedule()` / `rcre_ir_exec_schedule()` runtime with producer-consumer fusion, GEMM fast-path matching, SIMD 2D row-broadcast, and arena liveness slot reuse, a 4-target source renderer (`C`, `MSL`, `CUDA`, `WGSL`) with 64-slot cached POSIX `dlopen` C-JIT, and unified `RCRE_Device` live driver bridges (`Metal-Live-JIT`, `CUDA-Live-GEMM`; `make test-core`).
-* **Drop-in Single-Header Release**: Amalgamated into a single portable header file [`dist/rcre.h`](dist/rcre.h) (**2,781.6 KB**, **72,801 lines**), alongside lean profiles `dist/rcre_core.h` (**548.1 KB**, **13,365 lines**), `dist/rcre_cv.h` (**1,126.1 KB**, **28,959 lines**), and `dist/rcre_ds.h` (**1,216.1 KB**, **31,719 lines**).
+* **Tiny Core & Lazy UOp Compiler (`dist/rcre_core.h`, `include/rcre_ir.h`, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md))**: Standalone **13,821-line** ISO C23 core (`<= 15,000` LOC ceiling enforced by `make core lint-core-budget`) bundling `RCRE_Arena`, HAL SIMD dispatch, multi-view `RCRE_ShapeTracker` (`RCRE_MAX_VIEWS = 4`), a 26-op `RCRE_UOp` IR with algebraic pattern rewriting and CSE, primitive reverse-mode autograd, a lazy `rcre_ir_schedule()` / `rcre_ir_exec_schedule()` runtime with producer-consumer fusion, GEMM fast-path matching, SIMD 2D row-broadcast, and arena liveness slot reuse, a 4-target source renderer (`C`, `MSL`, `CUDA`, `WGSL`) with 64-slot cached POSIX `dlopen` C-JIT, and unified `RCRE_Device` live driver bridges (`Metal-Live-JIT`, `CUDA-Live-GEMM`; `make test-core`).
+* **Drop-in Single-Header Release**: Amalgamated into a single portable header file [`dist/rcre.h`](dist/rcre.h) (**2,852.8 KB**, **74,476 lines**), alongside lean profiles `dist/rcre_core.h` (**570.4 KB**, **13,821 lines**), `dist/rcre_cv.h` (**1,126.1 KB**, **28,959 lines**), and `dist/rcre_ds.h` (**1,216.1 KB**, **31,719 lines**).
 * **Native Hardware Profiling & Telemetry (`rcre_prof`)**: Microsecond-accurate cycle tracing (< 7 ns overhead per scope) on ARM64 (`cntvct_el0`) and x86 (`rdtsc`), tracking dual-layer RAM (Arena watermarks vs OS RSS), CPU time, engine storage I/O, and zero-dependency Chrome Tracing/Perfetto JSON and standalone HTML exports. See [**rcre_profiling.md**](rcre_profiling.md).
 * **Interactive Educational Visualizers**: Three.js 3D tensor stride visualizers, cache hierarchy simulators, and live in-browser webcam playgrounds in [`web/`](web/).
 * **RCRE-Img Image Engine, CLI & Browser Studio ([`docs/image_engine.md`](docs/image_engine.md))**: Zero-dependency ISO C23 zero-dependency raster image processor (`projects/rcre_img/`) featuring RGBA-in-register NEON/AVX2/WASM SIMD128 kernels, all 16 GM-exact continuous resamplers (51.5–99.99 dB PSNR), true separable H→V Gaussian blur, fused strip-streaming DAG execution (`rm_pipeline.c` delegating directly to core `src/cv/strip_pipeline.c`, **6.33 MB** per-worker scratch vs **253.12 MB** eager peak on 4K), `e-means` palette quantization, EXIF, ISO QR codes, Sixel/Kitty terminal preview, opt-in `libpng`/`libjpeg`/`libtiff`/`libwebp` delegates, and a **55.3 KB gzip** WebAssembly SIMD128 studio.
@@ -110,6 +110,8 @@
 | **Direct Dense LU Solve ($2048 \times 2048$ F64)** | `rcre_direct_lu_factor` (Partial Pivoting) | **13.9 GFLOP/s** | **413 ms** | Linear Arena |
 | **Symmetric Eigensystem ($1024 \times 1024$ F64)** | `rcre_linalg_syev_f64` (Tridiag + Implicit QL) | **O(n²) vals / O(n³) vecs** (unblocked `sytrd`) | **1.09 s** (vals) / **6.59 s** (vec) | 0 scratch allocs |
 | **Poisson $512^2$ PCG + ILU(0) Solve** | `rcre_krylov_pcg` + `rcre_sparse_ilu0` | **$\mathcal{O}(N)$ 556 iters** (rel err 9.7e-11) | **1.79 s** solve | Scoped Arena |
+| **BitNet b1.58-2B-4T Projections (30L)** | `TL1` LUT MT (6T, NEON `vqtbl1q_u8`) | **79.4 tok/s** (**12.15×** vs F32 HAL / **38.06×** vs `I2_S` scalar) | **12.59 ms** / tok | Linear Arena (0 in loop) |
+| **BitNet b1.58-2B-4T End-to-End (2B, 2 bpw)** | Apple Metal Single-CB (`BM=4`, `F16` KV) / CPU `TL1` | **205.4 tok/s** dec / **588.0 tok/s** prefill (CPU: 51.6 / 114.3) | **4.87 ms** / tok (GPU) | 496.9 MB body + 332.7 MB `Q8_0` head |
 
 📊 *Full Roofline & SOTA hardware results: [**docs/benchmarks_sota.md**](docs/benchmarks_sota.md), testbed hardware & OS inventory: [**docs/hardware.md**](docs/hardware.md), and [`web/benchmarks.html`](web/benchmarks.html).*
 
@@ -117,7 +119,7 @@
 
 ## 🛠️ Turnkey Production Projects (`projects/`)
 
-In addition to modular core kernels and unit benchmarks, RCRE includes fifteen self-contained, turnkey production applications (plus planned CLI toolings) built 100% on RCRE and ISO C23:
+In addition to modular core kernels and unit benchmarks, RCRE includes self-contained, turnkey production applications (plus planned CLI toolings) built 100% on RCRE and ISO C23:
 
 | Project | Directory | Purpose | Core RCRE Technologies | Live Launch |
 | :--- | :--- | :--- | :--- | :--- |
@@ -136,6 +138,7 @@ In addition to modular core kernels and unit benchmarks, RCRE includes fifteen s
 | **`rcre-gen-studio`** | [`projects/rcre_gen_studio/`](projects/rcre_gen_studio/) | End-to-end generative & vision AI studio (ConvAE, ConvVAE, Diffusion Tiny U-Net, ViT, DiT) | Tensor Tape Autograd, Reparameterization, DDPM/DDIM, Batched MHSA, AdaLN-Zero, PNG/SafeTensors | `make project_gen_demo` |
 | **`rcre-imagine`** | [`projects/rcre_imagine/`](projects/rcre_imagine/) | Native local **FLUX.1-schnell (12B, Apache-2.0)** Text-to-Image engine & localhost daemon | Zero-Copy GGUF (`Q4_0`/`F16`), CLIP-L + T5-XXL, 3D RoPE, 16-ch AutoencoderKL, Apple Metal MPS (16+ TFLOPS) | `make t2i-inference` |
 | **`rcre-infer`** | [`projects/inference-engine/`](projects/inference-engine/) | Native **Qwen4-35B-A3B (+ 20B NVMe Engram)** LLM inference engine, OpenAI SSE API & Chat Web UI | Zero-Copy SafeTensors, `F_NOCACHE` NVMe Engram Streaming, Single-CommandBuffer Metal (DeltaNet + 256-MoE + QSA) | `make infer-serve` |
+| **`rcre-bitnet`** | [`projects/rcre_bitnet/`](projects/rcre_bitnet/) | Native **BitNet b1.58-2B-4T** 1.58-bit ternary LLM inference & STE QAT engine (CPU `TL1` + Apple Metal GPU) | `W1.58A8`, `I2_S` SDOT, Multiply-Free `TL1` LUT, Single-CB Metal (`205.4 tok/s`), `Q8_0` Head, `F16` KV, Llama-3 128K BPE | `make project_bitnet_demo` |
 | **`rcre-server-bench`** | [`projects/rcre_server_vs_go_benchmark/`](projects/rcre_server_vs_go_benchmark/) | High-performance C23 HTTP/1.1 kqueue reactor vs Go 1.27 web server benchmark | Zero-malloc SPSC kqueue reactor, BM25 Index, GBDT Inference, Arena Allocator | `make project_server_bench_verify` |
 | **`rcre-cam-stream`** | [`projects/rcre_cam_stream/`](projects/rcre_cam_stream/) | Zero-copy camera stream & live studio with GPU shaders & lock-free SPSC ring buffer | SPSC Atomic Ring, AVFoundation/V4L2 HAL, OpenGL 3.3 Fragment Filters, Snapshot Codec | `make project_cam_stream_demo` |
 | **`rcre-cv-ops`** | [`projects/rcre_cv_ops/`](projects/rcre_cv_ops/) | **[TODO / Planned]** Turnkey computer vision & image processing CLI (absorbing retired `rcvc` ops) | Continuous GM Resizing (16 Filters), Convolutions, Colorimetry, e-Means Palette, Sixel/Kitty Display | *Planned (Roadmap)* |
@@ -160,7 +163,7 @@ The complete inventory of algorithms implemented across RCRE's core ISO C23 libr
 ```
 apps/rcre/
 ├── dist/
-│   └── rcre.h                  # Amalgamated single-header C23 release (2,449.6 KB, 65,073 lines)
+│   └── rcre.h                  # Amalgamated single-header C23 release (2,852.8 KB, 74,476 lines)
 ├── project-template/           # Turnkey starter project with rcre.h, main.c, tests, Makefile & docs
 │   ├── include/rcre.h          # Single-header engine distribution
 │   ├── src/main.c              # Pedagogical starter app with 1080p SIMD pipeline
@@ -175,7 +178,7 @@ apps/rcre/
 │   ├── rcre_str.h              # Zero-malloc, SIMD-accelerated C23 safe string library (STR-REQ-01 to 06)
 │   ├── rcre_nlp.h              # HPC zero-malloc C23 NLP engine: BM25, TF-IDF->CSR, NMF, LDA, Sparse NB/Softmax, TextRank, Aho-Corasick, Myers64 (NLP-REQ-01 to 10)
 │   ├── rcre_io.h               # Zero-copy mmap (POSIX/Win32), async POSIX prefetch, .npy/.safetensors, CSV, DLPack & Arrow
-│   ├── rcre_llm.h              # LLaMA (RMSNorm/RoPE/SwiGLU/GQA/Flash), Q8_0/Q4_0, GGUF v2/v3, ByteBPE, Sampler & LoRA
+│   ├── rcre_llm.h              # LLaMA (RMSNorm/RoPE/SwiGLU/GQA/Flash), Q8_0/Q4_0, BitNet b1.58 (I2_S/TL1/QAT), GGUF v2/v3, ByteBPE, Sampler & LoRA
 │   ├── rcre_codec.h            # Zero-dep PNG (DEFLATE), JPEG, BMP, PPM codecs & ONNX Protobuf subset runner
 │   ├── rcre_df.h               # Columnar DataFrame engine (Arrow validity bitmaps, Radix Sort, GroupBy)
 │   ├── rcre_stat.h             # Welford moments, Quickselect quantiles, Spearman/Pearson & PCA (svd_flip)
@@ -190,7 +193,7 @@ apps/rcre/
 │       ├── rcre_cam.h          # Hardware camera companion header
 │       ├── rcre_gpu.h          # Optional GPU compute offload header (Apple Metal & CPU HAL fallback)
 │       └── rcre_window.h       # Native macOS GUI preview helper
-├── projects/                   # 12 turnkey production applications built on RCRE
+├── projects/                   # Turnkey production applications built on RCRE
 │   ├── reverse_image_search/   # rcre-lens: Spatial pyramid + HNSW visual search engine
 │   ├── facial_expression_analysis/ # rcre-facex: Real-time FACS landmarks & emotion classifier
 │   ├── cifar100_mobilenet/     # rcre-mobilenet: Sub-4ms MobileNet inference on CIFAR-100
@@ -203,13 +206,14 @@ apps/rcre/
 │   ├── rcre_galtonboard/       # rcre-galton: High-speed Galton Board Bernoulli & CLT simulator
 │   ├── rcre_emeans/            # rcre-emeans: Fast mini-batch EMA k-means with Gumbel revival
 │   ├── rcre_manifold/          # rcre-manifold: UMAP, Barnes-Hut t-SNE & PaCMAP manifold learning
+│   ├── rcre_bitnet/            # rcre-bitnet: Native 1.58-bit BitNet b1.58-2B-4T CPU TL1 & Metal GPU engine
 │   └── README.md               # Production Projects Hub guide
 ├── src/
 │   ├── core/                   # Arena, Slice, Str, 8D Tensor, Linalg, Reduce, SF, RNG, FFT, Direct, Krylov, Multigrid, I/O, DF
 │   ├── cv/                     # Color, Geom, Filter, FFT, Harris/FAST+ORB, Homography, Flow, CNN, Codecs, ONNX subset
 │   ├── ml/                     # OLS/Sparse-L1, Logistic, SVM, KMeans, E-Means, PCA, GBDT, Random Forest, HNSW, Stat/Prep/Metric
 │   ├── autograd/               # Scalar DAG autograd & Tensor tape VJP autograd (GEMM/Conv2D/Attention)
-│   ├── transformer/            # GPT-2 + LLaMA, GGUF v2/v3, Q8_0/Q4_0, Flash-GQA, ByteBPE, Sampler, LoRA
+│   ├── transformer/            # GPT-2 + LLaMA, BitNet b1.58 (bitnet.c), GGUF v2/v3, Q8_0/Q4_0, Flash-GQA, ByteBPE, Sampler, LoRA
 │   ├── nn/                     # Losses, AdamW/SGD/Lion/Adafactor optimizers, CSV streaming, ANSI/DS visualizers
 │   ├── hal/                    # CPU probing, dynamic dispatch, NEON, AVX2, AVX-512F, WASM SIMD128
 │   └── extras/                 # AVFoundation (macOS), V4L2 (Linux), Metal compute (gpu_metal.m) & stubs
@@ -562,6 +566,24 @@ make infer-prompt INFER_PROMPT="Explain Gated DeltaNet and 256-expert MoE." INFE
 
 # Run head-to-head benchmark vs LM Studio, oMLX, and Ollama
 make infer-bench
+```
+
+#### Native 1.58-bit BitNet b1.58-2B-4T Engine (`make project_bitnet_demo` / `rcre-bitnet`)
+
+Run **`microsoft/bitnet-b1.58-2B-4T`** natively in ISO C23 with multiply-free `TL1` LUT SIMD on CPU or single-CommandBuffer Apple Metal GPU offload (see [`projects/rcre_bitnet/README.md`](projects/rcre_bitnet/README.md)):
+
+```bash
+# Synthetic parity + GGUF + decode demo, STE QAT smoke test & 30-layer projection benchmarks
+make project_bitnet_demo
+make project_bitnet_test
+make project_bitnet_bench
+make bench_bitnet
+
+# Run against local microsoft/bitnet-b1.58-2B-4T SafeTensors weights (Metal GPU or CPU TL1)
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --gpu --prompt "The capital of France is" --max-tokens 20 --verify-logits
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --cpu --chat --prompt "Explain what 1.58-bit quantization is in two sentences." --max-tokens 64
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --bench-e2e
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --cli
 ```
 
 ```bash

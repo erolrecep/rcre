@@ -1509,6 +1509,14 @@ typedef float (*rcre_dot_fn)(const float* x, const float* y, size_t n);
 
 typedef int32_t (*rcre_dot_i8_fn)(const int8_t* x, const int8_t* y, size_t n);
 
+typedef int32_t (*rcre_dot_i2_i8_fn)(const uint8_t* w_i2_s, const int8_t* x_q,
+                                     size_t n, int32_t sum_x);
+
+typedef void (*rcre_gemv_tl1_i8_fn)(size_t rows, size_t k_pairs_pad,
+                                    const uint8_t* w_tl1,
+                                    const uint8_t* lut_lo, const uint8_t* lut_hi,
+                                    float scale, float* y);
+
 typedef void (*rcre_gemm_i8_fn)(size_t M, size_t N, size_t K,
                                 const int8_t* A, size_t lda,
                                 const int8_t* B, size_t ldb,
@@ -1608,6 +1616,9 @@ typedef struct RCRE_HalDispatch {
     /* BLIS-style packed & transposed GEMM extensions (ABI-appended) */
     rcre_gemm_f32_ex_fn    gemm_f32_ex;
     rcre_gemm_f64_ex_fn    gemm_f64_ex;
+    /* BitNet 1.58-bit ternary I2_S & multiply-free TL1 LUT kernels */
+    rcre_dot_i2_i8_fn      dot_i2_i8;
+    rcre_gemv_tl1_i8_fn    gemv_tl1_i8;
 } RCRE_HalDispatch;
 
 extern RCRE_HalDispatch rcre_hal;
@@ -4757,8 +4768,67 @@ typedef struct {
 typedef enum {
     RCRE_LLM_W_F32  = 0,
     RCRE_LLM_W_Q8_0 = 8,
-    RCRE_LLM_W_Q4_0 = 2
+    RCRE_LLM_W_Q4_0 = 2,
+    RCRE_LLM_W_I2_S = 36,
+    RCRE_LLM_W_TL1  = 37
 } RCRE_LLMWeightType;
+
+/* ========================================================================= */
+/* 1b. BitNet 1.58-bit Ternary Quantization (I2_S & Multiply-Free TL1 LUT)   */
+/* ========================================================================= */
+
+#define RCRE_QK_I2_S 128U
+
+typedef struct {
+    int8_t* q;
+    float   scale;
+    int32_t sum_q;
+    size_t  n;
+} RCRE_ActQ8;
+
+typedef struct {
+    uint8_t* data;
+    float    scale;
+    size_t   rows;
+    size_t   cols;
+    size_t   k_pairs_pad;
+    size_t   rows_pad;
+} RCRE_BitNetTL1Weight;
+
+void rcre_quantize_act_i8(const float* src, int8_t* dst_q, size_t n,
+                          float* out_scale, int32_t* out_sum_q);
+
+RCRE_NODISCARD size_t rcre_bitnet_i2_s_nbytes(size_t rows, size_t cols);
+RCRE_NODISCARD int rcre_quantize_i2_s(const float* src_f32, void* dst_i2_s,
+                                      size_t rows, size_t cols);
+RCRE_NODISCARD int rcre_dequantize_i2_s(const void* src_i2_s, float* dst_f32,
+                                        size_t rows, size_t cols);
+
+RCRE_NODISCARD size_t rcre_bitnet_tl1_nbytes(size_t rows, size_t cols,
+                                             size_t* out_rows_pad,
+                                             size_t* out_k_pairs_pad);
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_i2_s(const void* src_i2_s,
+                                                  size_t rows, size_t cols,
+                                                  RCRE_Arena* arena,
+                                                  RCRE_BitNetTL1Weight* out_tl1);
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_f32(const float* src_f32,
+                                                 size_t rows, size_t cols,
+                                                 RCRE_Arena* arena,
+                                                 RCRE_BitNetTL1Weight* out_tl1);
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_hf_u8(const uint8_t* packed_u8,
+                                                   size_t packed_rows, size_t cols,
+                                                   float weight_scale,
+                                                   RCRE_Arena* arena,
+                                                   RCRE_BitNetTL1Weight* out_tl1);
+void rcre_bitnet_build_tl1_lut(const int8_t* x_q, size_t cols,
+                               size_t k_pairs_pad,
+                               uint8_t* lut_lo, uint8_t* lut_hi);
+
+void rcre_bitnet_gemv_i2_s(const void* w_i2_s, const float* x, float* y,
+                           size_t rows, size_t cols,
+                           RCRE_Arena* scratch, RCRE_ThreadPool* pool);
+void rcre_bitnet_gemv_tl1(const RCRE_BitNetTL1Weight* w_tl1, const float* x,
+                          float* y, RCRE_Arena* scratch, RCRE_ThreadPool* pool);
 
 void rcre_quantize_q8_0(const float* src, void* dst_blocks, size_t n);
 void rcre_dequantize_q8_0(const void* src_blocks, float* dst, size_t n);
@@ -4767,6 +4837,10 @@ void rcre_dequantize_q4_0(const void* src_blocks, float* dst, size_t n);
 
 RCRE_NODISCARD float rcre_vec_dot_q8_0(const void* q8_blocks, const float* f32_x, size_t n);
 RCRE_NODISCARD float rcre_vec_dot_q4_0(const void* q4_blocks, const float* f32_x, size_t n);
+
+void rcre_llm_gemv_q8_0_fast(const void* q8_w, const float* x, float* y,
+                             size_t rows, size_t cols,
+                             RCRE_Arena* scratch, RCRE_ThreadPool* pool);
 
 void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x,
                          float* y, size_t rows, size_t cols, RCRE_ThreadPool* pool);
@@ -4778,7 +4852,10 @@ void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const flo
 void rcre_llm_rmsnorm(float* out, const float* x, const float* weight, size_t n, float eps);
 void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads,
                    size_t head_dim, size_t pos, float theta_base);
+void rcre_llm_rope_neox(float* q, float* k, size_t n_heads, size_t n_kv_heads,
+                        size_t head_dim, size_t pos, float theta_base);
 void rcre_llm_swiglu(float* out, const float* gate, const float* up, size_t n);
+void rcre_llm_relu2_glu(float* out, const float* gate, const float* up, size_t n);
 
 /**
  * @brief Flash-Attention style single-query online softmax attention over KV cache.
@@ -4827,8 +4904,11 @@ typedef enum {
     RCRE_QTYPE_I16  = 25,
     RCRE_QTYPE_I32  = 26,
     RCRE_QTYPE_I64  = 27,
-    RCRE_QTYPE_F64  = 28,
-    RCRE_QTYPE_BF16 = 30
+    RCRE_QTYPE_F64   = 28,
+    RCRE_QTYPE_BF16  = 30,
+    RCRE_QTYPE_TQ1_0 = 34,
+    RCRE_QTYPE_TQ2_0 = 35,
+    RCRE_QTYPE_I2_S  = 36
 } RCRE_QuantType;
 
 typedef struct {
@@ -4983,6 +5063,9 @@ typedef struct {
     size_t max_seq_len;
     float  rms_eps;
     float  rope_theta;
+    /* BitNet b1.58 extensions (zero-initialized = standard LLaMA) */
+    bool   use_subln;
+    bool   use_relu2;
 } RCRE_LlamaConfig;
 
 typedef struct {
@@ -4996,6 +5079,16 @@ typedef struct {
     void*              w_gate;     /* [hidden_dim, dim] */
     void*              w_up;       /* [hidden_dim, dim] */
     void*              w_down;     /* [dim, hidden_dim] */
+    /* BitNet b1.58 SubLN & optional per-projection weight types */
+    void*              rms_attn_sub; /* [dim] float or NULL */
+    void*              rms_ffn_sub;  /* [hidden_dim] float or NULL */
+    RCRE_LLMWeightType wtype_q;
+    RCRE_LLMWeightType wtype_k;
+    RCRE_LLMWeightType wtype_v;
+    RCRE_LLMWeightType wtype_o;
+    RCRE_LLMWeightType wtype_gate;
+    RCRE_LLMWeightType wtype_up;
+    RCRE_LLMWeightType wtype_down;
 } RCRE_LlamaLayerWeights;
 
 typedef struct {
@@ -5024,6 +5117,7 @@ typedef struct {
     float*           logits;
     float*           key_cache;   /* [n_layers, max_seq_len, kv_dim] */
     float*           value_cache; /* [n_layers, max_seq_len, kv_dim] */
+    RCRE_Arena*      scratch;     /* Reusable BitNet A8/TL1 LUT scratchpad */
 } RCRE_LlamaState;
 
 typedef struct {
@@ -5087,6 +5181,18 @@ RCRE_NODISCARD float rcre_llama_train_step_f32(
     float lr,
     bool bf16_activations,
     bool grad_checkpoint
+);
+
+/**
+ * @brief Trains a tiny FP32-master BitNet b1.58 model step using
+ *        Straight-Through Estimator (STE) ternary weight + A8 activation
+ *        quantization (with optional SubLN & ReLU^2 FFN). Returns CE loss.
+ */
+RCRE_NODISCARD float rcre_bitnet_qat_step_f32(
+    RCRE_LlamaModel* model,
+    const int32_t* tokens,
+    size_t seq_len,
+    float lr
 );
 
 /* --- Sharded Binary Token Streamer (mmap rotating shard files) --- */
@@ -10275,6 +10381,14 @@ float rcre_scalar_dot_f32(const float* x, const float* y, size_t n);
 
 int32_t rcre_scalar_dot_i8(const int8_t* x, const int8_t* y, size_t n);
 
+int32_t rcre_scalar_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                              size_t n, int32_t sum_x);
+
+void rcre_scalar_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                             const uint8_t* w_tl1,
+                             const uint8_t* lut_lo, const uint8_t* lut_hi,
+                             float scale, float* y);
+
 void rcre_scalar_gemm_i8(size_t M, size_t N, size_t K,
                          const int8_t* A, size_t lda,
                          const int8_t* B, size_t ldb,
@@ -10342,6 +10456,17 @@ void rcre_neon_gemv_f32(size_t M, size_t K, float alpha,
 float rcre_neon_dot_f32(const float* x, const float* y, size_t n);
 
 int32_t rcre_neon_dot_i8(const int8_t* x, const int8_t* y, size_t n);
+
+int32_t rcre_neon_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x);
+#if RCRE_BUILD_ARM_DOTPROD
+int32_t rcre_neon_dot_i2_i8_sdot(const uint8_t* w_i2_s, const int8_t* x_q,
+                                 size_t n, int32_t sum_x);
+#endif
+void rcre_neon_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y);
 
 void rcre_neon_gemm_i8(size_t M, size_t N, size_t K,
                        const int8_t* A, size_t lda,
@@ -10483,6 +10608,13 @@ float rcre_avx2_dot_f32(const float* x, const float* y, size_t n);
 
 int32_t rcre_avx2_dot_i8(const int8_t* x, const int8_t* y, size_t n);
 
+int32_t rcre_avx2_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x);
+void rcre_avx2_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y);
+
 void rcre_avx2_gemm_i8(size_t M, size_t N, size_t K,
                        const int8_t* A, size_t lda,
                        const int8_t* B, size_t ldb,
@@ -10551,6 +10683,12 @@ size_t rcre_wasm_find_substr(const uint8_t* hay, size_t hay_len,
                              const uint8_t* needle, size_t needle_len);
 void rcre_wasm_ascii_to_lower(const uint8_t* src, uint8_t* dst, size_t len);
 void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
+int32_t rcre_wasm_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x);
+void rcre_wasm_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y);
 #endif
 
 #endif /* RCRE_HAL_INTERNAL_H */
@@ -12434,6 +12572,72 @@ void rcre_scalar_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Reference Kernels    */
+/* ========================================================================= */
+
+int32_t rcre_scalar_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                              size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+    int32_t acc = 0;
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    }
+    if (i < n) {
+        size_t rem = n - i;
+        const int8_t* xp = x_q + i;
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            if (j +  0U < rem) acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            if (j + 32U < rem) acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            if (j + 64U < rem) acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            if (j + 96U < rem) acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    }
+    return acc;
+}
+
+void rcre_scalar_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                             const uint8_t* w_tl1,
+                             const uint8_t* lut_lo, const uint8_t* lut_hi,
+                             float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        int32_t acc[16] = {0};
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        for (size_t pp = 0; pp < num_pp; ++pp, wp += 16U, lp += 32U, hp += 32U) {
+            for (size_t r = 0; r < 16U; ++r) {
+                uint8_t byte = wp[r];
+                uint8_t i0 = byte & 0x0FU;
+                uint8_t i1 = byte >> 4U;
+                int16_t v0 = (int16_t)((uint16_t)lp[i0] | ((uint16_t)hp[i0] << 8));
+                int16_t v1 = (int16_t)((uint16_t)lp[16U + i1] | ((uint16_t)hp[16U + i1] << 8));
+                acc[r] += (int32_t)v0 + (int32_t)v1;
+            }
+        }
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) {
+            y[r0 + r] = (float)acc[r] * scale;
+        }
+    }
+}
+
 /* --- Source: kernels_neon.c --- */
 /**
  * @file kernels_neon.c
@@ -14006,6 +14210,172 @@ void rcre_neon_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Kernels (ARM NEON)   */
+/* ========================================================================= */
+
+static inline int32_t neon_i2_s_tail(const uint8_t* wp, const int8_t* xp, size_t rem) {
+    static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+    int32_t acc = 0;
+    for (size_t j = 0; j < 32U; ++j) {
+        uint8_t b = wp[j];
+        if (j +  0U < rem) acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+        if (j + 32U < rem) acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+        if (j + 64U < rem) acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+        if (j + 96U < rem) acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+    }
+    return acc;
+}
+
+static inline int8x16_t neon_i2_decode(uint8x16_t c, uint8x16_t v3, int8x16_t v1) {
+    uint8x16_t m3 = vceqq_u8(c, v3);
+    return vreinterpretq_s8_u8(vbicq_u8(vreinterpretq_u8_s8(vsubq_s8(vreinterpretq_s8_u8(c), v1)), m3));
+}
+
+int32_t rcre_neon_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const uint8x16_t v3 = vdupq_n_u8(3);
+    const int8x16_t  v1 = vdupq_n_s8(1);
+    int32x4_t acc = vdupq_n_s32(0);
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        for (size_t half = 0; half < 2U; ++half) {
+            uint8x16_t b = vld1q_u8(wp + half * 16U);
+            int8x16_t w0 = neon_i2_decode(vshrq_n_u8(b, 6), v3, v1);
+            int8x16_t w1 = neon_i2_decode(vandq_u8(vshrq_n_u8(b, 4), v3), v3, v1);
+            int8x16_t w2 = neon_i2_decode(vandq_u8(vshrq_n_u8(b, 2), v3), v3, v1);
+            int8x16_t w3 = neon_i2_decode(vandq_u8(b, v3), v3, v1);
+            int8x16_t x0 = vld1q_s8(xp +  0U + half * 16U);
+            int8x16_t x1 = vld1q_s8(xp + 32U + half * 16U);
+            int8x16_t x2 = vld1q_s8(xp + 64U + half * 16U);
+            int8x16_t x3 = vld1q_s8(xp + 96U + half * 16U);
+            int16x8_t p = vmull_s8(vget_low_s8(w0), vget_low_s8(x0));
+            p = vmlal_s8(p, vget_high_s8(w0), vget_high_s8(x0));
+            p = vmlal_s8(p, vget_low_s8(w1), vget_low_s8(x1));
+            p = vmlal_s8(p, vget_high_s8(w1), vget_high_s8(x1));
+            p = vmlal_s8(p, vget_low_s8(w2), vget_low_s8(x2));
+            p = vmlal_s8(p, vget_high_s8(w2), vget_high_s8(x2));
+            p = vmlal_s8(p, vget_low_s8(w3), vget_low_s8(x3));
+            p = vmlal_s8(p, vget_high_s8(w3), vget_high_s8(x3));
+            acc = vpadalq_s16(acc, p);
+        }
+    }
+    int32_t sum = vaddvq_s32(acc);
+    if (i < n) sum += neon_i2_s_tail(wp, x_q + i, n - i);
+    return sum;
+}
+
+#if RCRE_BUILD_ARM_DOTPROD
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("+dotprod")))
+#endif
+int32_t rcre_neon_dot_i2_i8_sdot(const uint8_t* w_i2_s, const int8_t* x_q,
+                                 size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const uint8x16_t v3 = vdupq_n_u8(3);
+    const int8x16_t  v1 = vdupq_n_s8(1);
+    int32x4_t acc0 = vdupq_n_s32(0), acc1 = vdupq_n_s32(0);
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        uint8x16_t b0 = vld1q_u8(wp);
+        uint8x16_t b1 = vld1q_u8(wp + 16U);
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vshrq_n_u8(b0, 6), v3, v1), vld1q_s8(xp +  0U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vshrq_n_u8(b1, 6), v3, v1), vld1q_s8(xp + 16U));
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vandq_u8(vshrq_n_u8(b0, 4), v3), v3, v1), vld1q_s8(xp + 32U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vandq_u8(vshrq_n_u8(b1, 4), v3), v3, v1), vld1q_s8(xp + 48U));
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vandq_u8(vshrq_n_u8(b0, 2), v3), v3, v1), vld1q_s8(xp + 64U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vandq_u8(vshrq_n_u8(b1, 2), v3), v3, v1), vld1q_s8(xp + 80U));
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vandq_u8(b0, v3), v3, v1), vld1q_s8(xp +  96U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vandq_u8(b1, v3), v3, v1), vld1q_s8(xp + 112U));
+    }
+    int32_t sum = vaddvq_s32(vaddq_s32(acc0, acc1));
+    if (i < n) sum += neon_i2_s_tail(wp, x_q + i, n - i);
+    return sum;
+}
+#endif
+
+void rcre_neon_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const uint8x16_t mask0f = vdupq_n_u8(0x0FU);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        int32x4_t acc0 = vdupq_n_s32(0), acc1 = vdupq_n_s32(0);
+        int32x4_t acc2 = vdupq_n_s32(0), acc3 = vdupq_n_s32(0);
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            int16x8_t s_lo = vdupq_n_s16(0);
+            int16x8_t s_hi = vdupq_n_s16(0);
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                uint8x16_t w = vld1q_u8(wp);
+                uint8x16_t i0 = vandq_u8(w, mask0f);
+                uint8x16_t i1 = vshrq_n_u8(w, 4);
+#if defined(__aarch64__)
+                uint8x16_t lo0 = vqtbl1q_u8(vld1q_u8(lp), i0);
+                uint8x16_t hi0 = vqtbl1q_u8(vld1q_u8(hp), i0);
+                uint8x16_t lo1 = vqtbl1q_u8(vld1q_u8(lp + 16U), i1);
+                uint8x16_t hi1 = vqtbl1q_u8(vld1q_u8(hp + 16U), i1);
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo0, hi0)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo0, hi0)));
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo1, hi1)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo1, hi1)));
+#else
+                uint8x8x2_t tl0 = { { vld1_u8(lp), vld1_u8(lp + 8) } };
+                uint8x8x2_t th0 = { { vld1_u8(hp), vld1_u8(hp + 8) } };
+                uint8x8x2_t tl1 = { { vld1_u8(lp + 16), vld1_u8(lp + 24) } };
+                uint8x8x2_t th1 = { { vld1_u8(hp + 16), vld1_u8(hp + 24) } };
+                uint8x16_t lo0 = vcombine_u8(vtbl2_u8(tl0, vget_low_u8(i0)), vtbl2_u8(tl0, vget_high_u8(i0)));
+                uint8x16_t hi0 = vcombine_u8(vtbl2_u8(th0, vget_low_u8(i0)), vtbl2_u8(th0, vget_high_u8(i0)));
+                uint8x16_t lo1 = vcombine_u8(vtbl2_u8(tl1, vget_low_u8(i1)), vtbl2_u8(tl1, vget_high_u8(i1)));
+                uint8x16_t hi1 = vcombine_u8(vtbl2_u8(th1, vget_low_u8(i1)), vtbl2_u8(th1, vget_high_u8(i1)));
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo0, hi0)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo0, hi0)));
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo1, hi1)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo1, hi1)));
+#endif
+            }
+            acc0 = vaddw_s16(acc0, vget_low_s16(s_lo));
+            acc1 = vaddw_s16(acc1, vget_high_s16(s_lo));
+            acc2 = vaddw_s16(acc2, vget_low_s16(s_hi));
+            acc3 = vaddw_s16(acc3, vget_high_s16(s_hi));
+            pp += chunk;
+        }
+
+        size_t r0 = rb << 4U;
+        if (r0 + 16U <= rows) {
+            float32x4_t vs = vdupq_n_f32(scale);
+            vst1q_f32(y + r0 +  0U, vmulq_f32(vcvtq_f32_s32(acc0), vs));
+            vst1q_f32(y + r0 +  4U, vmulq_f32(vcvtq_f32_s32(acc1), vs));
+            vst1q_f32(y + r0 +  8U, vmulq_f32(vcvtq_f32_s32(acc2), vs));
+            vst1q_f32(y + r0 + 12U, vmulq_f32(vcvtq_f32_s32(acc3), vs));
+        } else {
+            int32_t tmp[16];
+            vst1q_s32(tmp +  0, acc0);
+            vst1q_s32(tmp +  4, acc1);
+            vst1q_s32(tmp +  8, acc2);
+            vst1q_s32(tmp + 12, acc3);
+            size_t lim = rows - r0;
+            for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
+        }
+    }
+}
+
 #endif /* __ARM_NEON || __aarch64__ */
 
 /* --- Source: kernels_avx2.c --- */
@@ -14886,6 +15256,114 @@ void rcre_avx2_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     for (; i < len; ++i) {
         uint8_t c = src[i];
         dst[i] = ((uint8_t)(c - (uint8_t)'a') <= 25U) ? (uint8_t)(c & (uint8_t)~0x20U) : c;
+    }
+}
+
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Kernels (x86 AVX2)   */
+/* ========================================================================= */
+
+static inline __m256i avx2_i2_u8_fix(__m256i c, __m256i v3, __m256i v2) {
+    return _mm256_xor_si256(c, _mm256_and_si256(_mm256_cmpeq_epi8(c, v3), v2));
+}
+
+int32_t rcre_avx2_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const __m256i v3 = _mm256_set1_epi8(3);
+    const __m256i v2 = _mm256_set1_epi8(2);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    __m256i acc = _mm256_setzero_si256();
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        __m256i b = _mm256_loadu_si256((const __m256i*)wp);
+        __m256i u0 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 6), v3), v3, v2);
+        __m256i u1 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 4), v3), v3, v2);
+        __m256i u2 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 2), v3), v3, v2);
+        __m256i u3 = avx2_i2_u8_fix(_mm256_and_si256(b, v3), v3, v2);
+        __m256i p0 = _mm256_maddubs_epi16(u0, _mm256_loadu_si256((const __m256i*)(xp +  0U)));
+        __m256i p1 = _mm256_maddubs_epi16(u1, _mm256_loadu_si256((const __m256i*)(xp + 32U)));
+        __m256i p2 = _mm256_maddubs_epi16(u2, _mm256_loadu_si256((const __m256i*)(xp + 64U)));
+        __m256i p3 = _mm256_maddubs_epi16(u3, _mm256_loadu_si256((const __m256i*)(xp + 96U)));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p0, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p1, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p2, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p3, ones16));
+    }
+    __m128i lo = _mm256_castsi256_si128(acc);
+    __m128i hi = _mm256_extracti128_si256(acc, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_hadd_epi32(s, s);
+    s = _mm_hadd_epi32(s, s);
+    int32_t total = _mm_cvtsi128_si32(s);
+    if (i < n) {
+        size_t rem = n - i;
+        const int8_t* xp = x_q + i;
+        int32_t rem_x = 0;
+        static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+        for (size_t k = 0; k < rem; ++k) rem_x += (int32_t)xp[k];
+        total -= (sum_x - rem_x);
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            if (j +  0U < rem) total += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            if (j + 32U < rem) total += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            if (j + 64U < rem) total += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            if (j + 96U < rem) total += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    } else {
+        total -= sum_x;
+    }
+    return total;
+}
+
+void rcre_avx2_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const __m128i mask0f = _mm_set1_epi8(0x0F);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        __m128i acc0 = _mm_setzero_si128(), acc1 = _mm_setzero_si128();
+        __m128i acc2 = _mm_setzero_si128(), acc3 = _mm_setzero_si128();
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            __m128i s_lo = _mm_setzero_si128(), s_hi = _mm_setzero_si128();
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                __m128i w = _mm_loadu_si128((const __m128i*)wp);
+                __m128i i0 = _mm_and_si128(w, mask0f);
+                __m128i i1 = _mm_and_si128(_mm_srli_epi16(w, 4), mask0f);
+                __m128i lo0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)lp), i0);
+                __m128i hi0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)hp), i0);
+                __m128i lo1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(lp + 16U)), i1);
+                __m128i hi1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(hp + 16U)), i1);
+                s_lo = _mm_add_epi16(s_lo, _mm_unpacklo_epi8(lo0, hi0));
+                s_hi = _mm_add_epi16(s_hi, _mm_unpackhi_epi8(lo0, hi0));
+                s_lo = _mm_add_epi16(s_lo, _mm_unpacklo_epi8(lo1, hi1));
+                s_hi = _mm_add_epi16(s_hi, _mm_unpackhi_epi8(lo1, hi1));
+            }
+            acc0 = _mm_add_epi32(acc0, _mm_cvtepi16_epi32(s_lo));
+            acc1 = _mm_add_epi32(acc1, _mm_cvtepi16_epi32(_mm_srli_si128(s_lo, 8)));
+            acc2 = _mm_add_epi32(acc2, _mm_cvtepi16_epi32(s_hi));
+            acc3 = _mm_add_epi32(acc3, _mm_cvtepi16_epi32(_mm_srli_si128(s_hi, 8)));
+            pp += chunk;
+        }
+        int32_t tmp[16];
+        _mm_storeu_si128((__m128i*)(tmp +  0), acc0);
+        _mm_storeu_si128((__m128i*)(tmp +  4), acc1);
+        _mm_storeu_si128((__m128i*)(tmp +  8), acc2);
+        _mm_storeu_si128((__m128i*)(tmp + 12), acc3);
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
     }
 }
 
@@ -15913,6 +16391,60 @@ void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+int32_t rcre_wasm_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    return rcre_scalar_dot_i2_i8(w_i2_s, x_q, n, sum_x);
+}
+
+void rcre_wasm_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const v128_t mask0f = wasm_u8x16_splat(0x0FU);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        v128_t acc0 = wasm_i32x4_splat(0), acc1 = wasm_i32x4_splat(0);
+        v128_t acc2 = wasm_i32x4_splat(0), acc3 = wasm_i32x4_splat(0);
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            v128_t s_lo = wasm_i16x8_splat(0), s_hi = wasm_i16x8_splat(0);
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                v128_t w = wasm_v128_load(wp);
+                v128_t i0 = wasm_v128_and(w, mask0f);
+                v128_t i1 = wasm_u8x16_shr(w, 4);
+                v128_t lo0 = wasm_i8x16_swizzle(wasm_v128_load(lp), i0);
+                v128_t hi0 = wasm_i8x16_swizzle(wasm_v128_load(hp), i0);
+                v128_t lo1 = wasm_i8x16_swizzle(wasm_v128_load(lp + 16U), i1);
+                v128_t hi1 = wasm_i8x16_swizzle(wasm_v128_load(hp + 16U), i1);
+                s_lo = wasm_i16x8_add(s_lo, wasm_i8x16_shuffle(lo0, hi0, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23));
+                s_hi = wasm_i16x8_add(s_hi, wasm_i8x16_shuffle(lo0, hi0, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31));
+                s_lo = wasm_i16x8_add(s_lo, wasm_i8x16_shuffle(lo1, hi1, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23));
+                s_hi = wasm_i16x8_add(s_hi, wasm_i8x16_shuffle(lo1, hi1, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31));
+            }
+            acc0 = wasm_i32x4_add(acc0, wasm_i32x4_extend_low_i16x8(s_lo));
+            acc1 = wasm_i32x4_add(acc1, wasm_i32x4_extend_high_i16x8(s_lo));
+            acc2 = wasm_i32x4_add(acc2, wasm_i32x4_extend_low_i16x8(s_hi));
+            acc3 = wasm_i32x4_add(acc3, wasm_i32x4_extend_high_i16x8(s_hi));
+            pp += chunk;
+        }
+        int32_t tmp[16];
+        wasm_v128_store(tmp +  0, acc0);
+        wasm_v128_store(tmp +  4, acc1);
+        wasm_v128_store(tmp +  8, acc2);
+        wasm_v128_store(tmp + 12, acc3);
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
+    }
+}
+
 #endif /* __wasm_simd128__ */
 
 /* --- Source: cpu_probe.c --- */
@@ -16372,7 +16904,10 @@ RCRE_HalDispatch rcre_hal = {
     .ascii_to_upper  = rcre_scalar_ascii_to_upper,
     /* BLIS-style packed & transposed GEMM extensions */
     .gemm_f32_ex     = rcre_scalar_gemm_f32_ex,
-    .gemm_f64_ex     = rcre_scalar_gemm_f64_ex
+    .gemm_f64_ex     = rcre_scalar_gemm_f64_ex,
+    /* BitNet 1.58-bit ternary I2_S & TL1 LUT kernels */
+    .dot_i2_i8       = rcre_scalar_dot_i2_i8,
+    .gemv_tl1_i8     = rcre_scalar_gemv_tl1_i8
 };
 
 /*
@@ -16437,6 +16972,14 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_neon_find_substr;
         rcre_hal.ascii_to_lower = rcre_neon_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_neon_ascii_to_upper;
+#if RCRE_BUILD_ARM_DOTPROD
+        rcre_hal.dot_i2_i8      = (feats & RCRE_CPU_FEAT_ARM_DOTPROD)
+                                    ? rcre_neon_dot_i2_i8_sdot
+                                    : rcre_neon_dot_i2_i8;
+#else
+        rcre_hal.dot_i2_i8      = rcre_neon_dot_i2_i8;
+#endif
+        rcre_hal.gemv_tl1_i8    = rcre_neon_gemv_tl1_i8;
         return;
     }
 #endif
@@ -16473,6 +17016,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_avx2_find_substr;
         rcre_hal.ascii_to_lower = rcre_avx2_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_avx2_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_avx2_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_avx2_gemv_tl1_i8;
         return;
     }
 #endif
@@ -16505,6 +17050,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_avx2_find_substr;
         rcre_hal.ascii_to_lower = rcre_avx2_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_avx2_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_avx2_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_avx2_gemv_tl1_i8;
         return;
     }
 #endif
@@ -16529,6 +17076,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_wasm_find_substr;
         rcre_hal.ascii_to_lower = rcre_wasm_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_wasm_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_wasm_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_wasm_gemv_tl1_i8;
         return;
     }
 #endif
@@ -16551,6 +17100,8 @@ static void rcre_hal_select_backend(void) {
     rcre_hal.ascii_to_upper = rcre_scalar_ascii_to_upper;
     rcre_hal.gemm_f32_ex    = rcre_scalar_gemm_f32_ex;
     rcre_hal.gemm_f64_ex    = rcre_scalar_gemm_f64_ex;
+    rcre_hal.dot_i2_i8      = rcre_scalar_dot_i2_i8;
+    rcre_hal.gemv_tl1_i8    = rcre_scalar_gemv_tl1_i8;
 }
 
 void rcre_hal_init(void) {
@@ -62432,6 +62983,13 @@ static size_t gguf_tensor_byte_size(RCRE_QuantType t, const uint64_t dims[4], ui
         case RCRE_QTYPE_F64:  return numel * 8;
         case RCRE_QTYPE_Q8_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ8_0);
         case RCRE_QTYPE_Q4_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
+        case RCRE_QTYPE_TQ1_0: return ((numel + 255U) / 256U) * 54U;
+        case RCRE_QTYPE_TQ2_0: return ((numel + 255U) / 256U) * 66U;
+        case RCRE_QTYPE_I2_S: {
+            size_t cols = (size_t)dims[0];
+            size_t rows = (n_dims >= 2U) ? (numel / cols) : 1U;
+            return rows * (((cols + 127U) / 128U) * 32U) + sizeof(float);
+        }
         default: return 0;
     }
 }
@@ -62901,6 +63459,14 @@ static void llm_gemv_quant_worker(void* arg, size_t row) {
 void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x,
                          float* y, size_t rows, size_t cols, RCRE_ThreadPool* pool) {
     if (!w_data || !x || !y || rows == 0 || cols == 0) return;
+    if (wtype == RCRE_LLM_W_I2_S) {
+        rcre_bitnet_gemv_i2_s(w_data, x, y, rows, cols, nullptr, pool);
+        return;
+    }
+    if (wtype == RCRE_LLM_W_TL1) {
+        rcre_bitnet_gemv_tl1((const RCRE_BitNetTL1Weight*)w_data, x, y, nullptr, pool);
+        return;
+    }
     if (wtype == RCRE_LLM_W_F32 && (!pool || rows < 64)) {
         rcre_hal.gemv_f32(rows, cols, 1.0f, (const float*)w_data, cols, x, 0.0f, y);
         return;
@@ -62930,6 +63496,128 @@ void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const flo
             llm_gemv_quant_worker(&task, r);
         }
     }
+}
+
+#if defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__))
+__attribute__((target("+dotprod")))
+static float llm_vec_dot_q8_0_q8_0_sdot(const RCRE_BlockQ8_0* w,
+                                        const RCRE_BlockQ8_0* x,
+                                        size_t nb) {
+    float sum = 0.0f;
+    for (size_t b = 0; b < nb; ++b) {
+        int32x4_t acc = vdupq_n_s32(0);
+        acc = vdotq_s32(acc, vld1q_s8(w[b].qs), vld1q_s8(x[b].qs));
+        acc = vdotq_s32(acc, vld1q_s8(w[b].qs + 16), vld1q_s8(x[b].qs + 16));
+        float dw = llm_fp16_to_f32_one(w[b].d);
+        float dx = llm_fp16_to_f32_one(x[b].d);
+        sum += (dw * dx) * (float)vaddvq_s32(acc);
+    }
+    return sum;
+}
+#endif
+
+static float llm_vec_dot_q8_0_q8_0_ref(const RCRE_BlockQ8_0* w,
+                                       const RCRE_BlockQ8_0* x,
+                                       size_t nb) {
+    float sum = 0.0f;
+    for (size_t b = 0; b < nb; ++b) {
+        int32_t acc = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        int32x4_t vacc = vdupq_n_s32(0);
+        for (size_t j = 0; j < RCRE_QK8_0; j += 16) {
+            int8x16_t vw = vld1q_s8(w[b].qs + j);
+            int8x16_t vx = vld1q_s8(x[b].qs + j);
+            int16x8_t p_lo = vmull_s8(vget_low_s8(vw), vget_low_s8(vx));
+            int16x8_t p_hi = vmull_s8(vget_high_s8(vw), vget_high_s8(vx));
+            vacc = vpadalq_s16(vacc, p_lo);
+            vacc = vpadalq_s16(vacc, p_hi);
+        }
+        acc = vaddvq_s32(vacc);
+#else
+        for (size_t j = 0; j < RCRE_QK8_0; ++j) {
+            acc += (int32_t)w[b].qs[j] * (int32_t)x[b].qs[j];
+        }
+#endif
+        float dw = llm_fp16_to_f32_one(w[b].d);
+        float dx = llm_fp16_to_f32_one(x[b].d);
+        sum += (dw * dx) * (float)acc;
+    }
+    return sum;
+}
+
+typedef struct {
+    const RCRE_BlockQ8_0* w;
+    const RCRE_BlockQ8_0* x_q;
+    float*                y;
+    size_t                rows;
+    size_t                nb;
+    size_t                slab_rows;
+    bool                  use_sdot;
+} RCRE_Q8FastGemvTask;
+
+static void llm_q8_0_fast_worker(void* arg, size_t task_id) {
+    const RCRE_Q8FastGemvTask* t = (const RCRE_Q8FastGemvTask*)arg;
+    size_t r0 = task_id * t->slab_rows;
+    size_t r1 = r0 + t->slab_rows;
+    if (r1 > t->rows) r1 = t->rows;
+    for (size_t r = r0; r < r1; ++r) {
+        const RCRE_BlockQ8_0* w_row = t->w + r * t->nb;
+#if defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__))
+        if (t->use_sdot) {
+            t->y[r] = llm_vec_dot_q8_0_q8_0_sdot(w_row, t->x_q, t->nb);
+            continue;
+        }
+#endif
+        t->y[r] = llm_vec_dot_q8_0_q8_0_ref(w_row, t->x_q, t->nb);
+    }
+}
+
+void rcre_llm_gemv_q8_0_fast(const void* q8_w, const float* x, float* y,
+                             size_t rows, size_t cols,
+                             RCRE_Arena* scratch, RCRE_ThreadPool* pool) {
+    if (!q8_w || !x || !y || rows == 0 || cols == 0) return;
+    size_t nb = (cols + RCRE_QK8_0 - 1U) / RCRE_QK8_0;
+    size_t qbytes = nb * sizeof(RCRE_BlockQ8_0);
+
+    RCRE_BlockQ8_0 stack_x[128];
+    RCRE_BlockQ8_0* x_q = nullptr;
+    RCRE_ArenaTemp tmp = {0};
+    bool used_heap = false;
+    if (scratch) {
+        tmp = rcre_arena_temp_begin(scratch);
+        x_q = (RCRE_BlockQ8_0*)rcre_arena_alloc(scratch, qbytes, 64);
+    } else if (nb <= 128U) {
+        x_q = stack_x;
+    } else {
+        x_q = (RCRE_BlockQ8_0*)malloc(qbytes);
+        used_heap = true;
+    }
+    if (!x_q) {
+        if (scratch) rcre_arena_temp_end(tmp);
+        return;
+    }
+    rcre_quantize_q8_0(x, x_q, cols);
+
+    const size_t slab_rows = 256U;
+    size_t n_tasks = (rows + slab_rows - 1U) / slab_rows;
+    bool use_sdot = (rcre_cpu_get_features() & RCRE_CPU_FEAT_ARM_DOTPROD) != 0U;
+    RCRE_Q8FastGemvTask task = {
+        .w         = (const RCRE_BlockQ8_0*)q8_w,
+        .x_q       = x_q,
+        .y         = y,
+        .rows      = rows,
+        .nb        = nb,
+        .slab_rows = slab_rows,
+        .use_sdot  = use_sdot
+    };
+    if (pool && n_tasks >= 2U) {
+        rcre_threadpool_parallel_for(pool, n_tasks, llm_q8_0_fast_worker, &task);
+    } else {
+        for (size_t t = 0; t < n_tasks; ++t) llm_q8_0_fast_worker(&task, t);
+    }
+
+    if (scratch) rcre_arena_temp_end(tmp);
+    else if (used_heap) free(x_q);
 }
 
 /* ========================================================================= */
@@ -62973,6 +63661,40 @@ void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads,
                 float v1 = kh[i + 1];
                 kh[i]     = v0 * fcr - v1 * fci;
                 kh[i + 1] = v0 * fci + v1 * fcr;
+            }
+        }
+    }
+}
+
+void rcre_llm_rope_neox(float* q, float* k, size_t n_heads, size_t n_kv_heads,
+                        size_t head_dim, size_t pos, float theta_base) {
+    if (!q || head_dim < 2) return;
+    size_t half = head_dim / 2U;
+    for (size_t h = 0; h < n_heads; ++h) {
+        float* qh = q + h * head_dim;
+        for (size_t i = 0; i < half; ++i) {
+            float freq = 1.0f / powf(theta_base, (float)(2U * i) / (float)head_dim);
+            float val = (float)pos * freq;
+            float c = cosf(val);
+            float s = sinf(val);
+            float v0 = qh[i];
+            float v1 = qh[i + half];
+            qh[i]        = v0 * c - v1 * s;
+            qh[i + half] = v0 * s + v1 * c;
+        }
+    }
+    if (k) {
+        for (size_t h = 0; h < n_kv_heads; ++h) {
+            float* kh = k + h * head_dim;
+            for (size_t i = 0; i < half; ++i) {
+                float freq = 1.0f / powf(theta_base, (float)(2U * i) / (float)head_dim);
+                float val = (float)pos * freq;
+                float c = cosf(val);
+                float s = sinf(val);
+                float v0 = kh[i];
+                float v1 = kh[i + half];
+                kh[i]        = v0 * c - v1 * s;
+                kh[i + half] = v0 * s + v1 * c;
             }
         }
     }
@@ -63464,6 +64186,9 @@ static size_t llm_weight_matrix_bytes(RCRE_LLMWeightType wtype, size_t rows, siz
     if (wtype == RCRE_LLM_W_Q4_0) {
         return rows * ((cols + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
     }
+    if (wtype == RCRE_LLM_W_I2_S) {
+        return rcre_bitnet_i2_s_nbytes(rows, cols);
+    }
     return rows * cols * sizeof(float);
 }
 
@@ -63480,11 +64205,12 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
     RCRE_LlamaModel* m = (RCRE_LlamaModel*)calloc(1, sizeof(RCRE_LlamaModel));
     if (!m) return nullptr;
     m->cfg = cfg;
-    m->wtype = wtype;
+    RCRE_LLMWeightType head_wt = (wtype == RCRE_LLM_W_I2_S) ? RCRE_LLM_W_Q8_0 : wtype;
+    m->wtype = head_wt;
     m->owns_memory = true;
     m->tok_emb   = (float*)calloc(cfg.vocab_size * cfg.dim, sizeof(float));
     m->rms_final = (float*)calloc(cfg.dim, sizeof(float));
-    m->lm_head   = calloc(1, llm_weight_matrix_bytes(wtype, cfg.vocab_size, cfg.dim));
+    m->lm_head   = calloc(1, llm_weight_matrix_bytes(head_wt, cfg.vocab_size, cfg.dim));
     m->layers    = (RCRE_LlamaLayerWeights*)calloc(cfg.n_layers, sizeof(RCRE_LlamaLayerWeights));
 
     if (!m->tok_emb || !m->rms_final || !m->lm_head || !m->layers) {
@@ -63500,13 +64226,13 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
         m->tok_emb[i] = llm_rand_normal(&seed, 0.02f);
         tmp_w[i]      = m->tok_emb[i];
     }
-    if (wtype == RCRE_LLM_W_Q8_0) {
+    if (head_wt == RCRE_LLM_W_Q8_0) {
         for (size_t r = 0; r < cfg.vocab_size; ++r) {
             rcre_quantize_q8_0(tmp_w + r * cfg.dim,
                                (uint8_t*)m->lm_head + r * ((cfg.dim + 31U) / 32U) * sizeof(RCRE_BlockQ8_0),
                                cfg.dim);
         }
-    } else if (wtype == RCRE_LLM_W_Q4_0) {
+    } else if (head_wt == RCRE_LLM_W_Q4_0) {
         for (size_t r = 0; r < cfg.vocab_size; ++r) {
             rcre_quantize_q4_0(tmp_w + r * cfg.dim,
                                (uint8_t*)m->lm_head + r * ((cfg.dim + 31U) / 32U) * sizeof(RCRE_BlockQ4_0),
@@ -63520,9 +64246,20 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
 
     for (size_t l = 0; l < cfg.n_layers; ++l) {
         RCRE_LlamaLayerWeights* lw = &m->layers[l];
-        lw->wtype   = wtype;
+        lw->wtype      = wtype;
+        lw->wtype_q    = wtype;
+        lw->wtype_k    = wtype;
+        lw->wtype_v    = wtype;
+        lw->wtype_o    = wtype;
+        lw->wtype_gate = wtype;
+        lw->wtype_up   = wtype;
+        lw->wtype_down = wtype;
         lw->rms_att = malloc(cfg.dim * sizeof(float));
         lw->rms_ffn = malloc(cfg.dim * sizeof(float));
+        if (cfg.use_subln) {
+            lw->rms_attn_sub = malloc(cfg.dim * sizeof(float));
+            lw->rms_ffn_sub  = malloc(cfg.hidden_dim * sizeof(float));
+        }
         lw->wq      = calloc(1, llm_weight_matrix_bytes(wtype, cfg.dim, cfg.dim));
         lw->wk      = calloc(1, llm_weight_matrix_bytes(wtype, kv_dim, cfg.dim));
         lw->wv      = calloc(1, llm_weight_matrix_bytes(wtype, kv_dim, cfg.dim));
@@ -63532,7 +64269,8 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
         lw->w_down  = calloc(1, llm_weight_matrix_bytes(wtype, cfg.dim, cfg.hidden_dim));
 
         if (!lw->rms_att || !lw->rms_ffn || !lw->wq || !lw->wk || !lw->wv ||
-            !lw->wo || !lw->w_gate || !lw->w_up || !lw->w_down) {
+            !lw->wo || !lw->w_gate || !lw->w_up || !lw->w_down ||
+            (cfg.use_subln && (!lw->rms_attn_sub || !lw->rms_ffn_sub))) {
             free(tmp_w);
             rcre_llama_free(m);
             return nullptr;
@@ -63540,6 +64278,12 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
         float* ra = (float*)lw->rms_att;
         float* rf = (float*)lw->rms_ffn;
         for (size_t i = 0; i < cfg.dim; ++i) { ra[i] = 1.0f; rf[i] = 1.0f; }
+        if (cfg.use_subln) {
+            float* ras = (float*)lw->rms_attn_sub;
+            float* rfs = (float*)lw->rms_ffn_sub;
+            for (size_t i = 0; i < cfg.dim; ++i) ras[i] = 1.0f;
+            for (size_t i = 0; i < cfg.hidden_dim; ++i) rfs[i] = 1.0f;
+        }
 
         size_t specs[7][2] = {
             {cfg.dim, cfg.dim}, {kv_dim, cfg.dim}, {kv_dim, cfg.dim}, {cfg.dim, cfg.dim},
@@ -63560,6 +64304,8 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_create(RCRE_LlamaConfig cfg, RCRE_LLM
                 for (size_t r = 0; r < R; ++r) {
                     rcre_quantize_q4_0(tmp_w + r * C, (uint8_t*)dsts[p] + r * rb, C);
                 }
+            } else if (wtype == RCRE_LLM_W_I2_S) {
+                (void)rcre_quantize_i2_s(tmp_w, dsts[p], R, C);
             } else {
                 memcpy(dsts[p], tmp_w, R * C * sizeof(float));
             }
@@ -63604,8 +64350,29 @@ static const void* llm_gguf_bind_weight(const RCRE_GGUFFile* g, const char* name
     if (ti->type == RCRE_QTYPE_F32) *out_wt = RCRE_LLM_W_F32;
     else if (ti->type == RCRE_QTYPE_Q8_0) *out_wt = RCRE_LLM_W_Q8_0;
     else if (ti->type == RCRE_QTYPE_Q4_0) *out_wt = RCRE_LLM_W_Q4_0;
+    else if (ti->type == RCRE_QTYPE_I2_S) *out_wt = RCRE_LLM_W_I2_S;
     else return nullptr;
     return rcre_gguf_tensor_data(g, ti);
+}
+
+static bool llm_gguf_get_u32_any(const RCRE_GGUFFile* g, const char* arch, const char* suffix, uint32_t* out_v) {
+    char key[128];
+    if (arch && arch[0]) {
+        snprintf(key, sizeof(key), "%s.%s", arch, suffix);
+        if (rcre_gguf_get_u32(g, key, out_v)) return true;
+    }
+    snprintf(key, sizeof(key), "llama.%s", suffix);
+    return rcre_gguf_get_u32(g, key, out_v);
+}
+
+static bool llm_gguf_get_f32_any(const RCRE_GGUFFile* g, const char* arch, const char* suffix, float* out_v) {
+    char key[128];
+    if (arch && arch[0]) {
+        snprintf(key, sizeof(key), "%s.%s", arch, suffix);
+        if (rcre_gguf_get_f32(g, key, out_v)) return true;
+    }
+    snprintf(key, sizeof(key), "llama.%s", suffix);
+    return rcre_gguf_get_f32(g, key, out_v);
 }
 
 RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* out_err) {
@@ -63617,21 +64384,30 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* 
     int rc = rcre_gguf_open(filepath, g);
     if (rc != RCRE_OK) { free(g); if (out_err) *out_err = rc; return nullptr; }
 
+    char arch_buf[64] = "llama";
+    RCRE_Slice arch_slice = {0};
+    if (rcre_gguf_get_str(g, "general.architecture", &arch_slice) && arch_slice.len > 0 && arch_slice.len < sizeof(arch_buf)) {
+        memcpy(arch_buf, arch_slice.data, arch_slice.len);
+        arch_buf[arch_slice.len] = '\0';
+    }
+    bool is_bitnet = (strncmp(arch_buf, "bitnet", 6) == 0);
+    bool has_subln = (rcre_gguf_find_tensor(g, "blk.0.attn_sub_norm.weight") != nullptr);
+
     uint32_t dim = 0, hidden = 0, n_layers = 0, n_heads = 0, n_kv = 0, ctx_len = 256, vocab = 0;
-    float eps = 1e-5f, theta = 10000.0f;
-    if (!rcre_gguf_get_u32(g, "llama.embedding_length", &dim) ||
-        !rcre_gguf_get_u32(g, "llama.feed_forward_length", &hidden) ||
-        !rcre_gguf_get_u32(g, "llama.block_count", &n_layers) ||
-        !rcre_gguf_get_u32(g, "llama.attention.head_count", &n_heads) ||
-        !rcre_gguf_get_u32(g, "llama.vocab_size", &vocab)) {
+    float eps = 1e-5f, theta = is_bitnet ? 500000.0f : 10000.0f;
+    if (!llm_gguf_get_u32_any(g, arch_buf, "embedding_length", &dim) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "feed_forward_length", &hidden) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "block_count", &n_layers) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "attention.head_count", &n_heads) ||
+        !llm_gguf_get_u32_any(g, arch_buf, "vocab_size", &vocab)) {
         rcre_gguf_close(g); free(g);
         if (out_err) *out_err = RCRE_ERR_IO;
         return nullptr;
     }
-    if (!rcre_gguf_get_u32(g, "llama.attention.head_count_kv", &n_kv)) n_kv = n_heads;
-    (void)rcre_gguf_get_u32(g, "llama.context_length", &ctx_len);
-    (void)rcre_gguf_get_f32(g, "llama.attention.layer_norm_rms_epsilon", &eps);
-    (void)rcre_gguf_get_f32(g, "llama.rope.freq_base", &theta);
+    if (!llm_gguf_get_u32_any(g, arch_buf, "attention.head_count_kv", &n_kv)) n_kv = n_heads;
+    (void)llm_gguf_get_u32_any(g, arch_buf, "context_length", &ctx_len);
+    (void)llm_gguf_get_f32_any(g, arch_buf, "attention.layer_norm_rms_epsilon", &eps);
+    (void)llm_gguf_get_f32_any(g, arch_buf, "rope.freq_base", &theta);
 
     RCRE_LlamaModel* m = (RCRE_LlamaModel*)calloc(1, sizeof(RCRE_LlamaModel));
     if (!m) { rcre_gguf_close(g); free(g); if (out_err) *out_err = RCRE_ERR_OUT_OF_MEMORY; return nullptr; }
@@ -63644,7 +64420,9 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* 
         .n_kv_heads  = n_kv,
         .max_seq_len = ctx_len,
         .rms_eps     = eps,
-        .rope_theta  = theta
+        .rope_theta  = theta,
+        .use_subln   = has_subln,
+        .use_relu2   = is_bitnet
     };
     m->owns_memory = false;
     m->backed_gguf = g;
@@ -63676,14 +64454,27 @@ RCRE_NODISCARD RCRE_LlamaModel* rcre_llama_load_gguf(const char* filepath, int* 
         snprintf(nbuf, sizeof(nbuf), "blk.%u.ffn_norm.weight", l);
         if (!llm_gguf_read_f32_tensor(g, nbuf, (float*)lw->rms_ffn, dim)) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
 
+        if (has_subln) {
+            lw->rms_attn_sub = malloc(dim * sizeof(float));
+            lw->rms_ffn_sub  = malloc(hidden * sizeof(float));
+            if (!lw->rms_attn_sub || !lw->rms_ffn_sub) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_OUT_OF_MEMORY; return nullptr; }
+            snprintf(nbuf, sizeof(nbuf), "blk.%u.attn_sub_norm.weight", l);
+            if (!llm_gguf_read_f32_tensor(g, nbuf, (float*)lw->rms_attn_sub, dim)) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
+            snprintf(nbuf, sizeof(nbuf), "blk.%u.ffn_sub_norm.weight", l);
+            if (!llm_gguf_read_f32_tensor(g, nbuf, (float*)lw->rms_ffn_sub, hidden)) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
+        }
+
         const char* suffixes[7] = { "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                                     "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight" };
         void** targets[7] = { &lw->wq, &lw->wk, &lw->wv, &lw->wo, &lw->w_gate, &lw->w_up, &lw->w_down };
+        RCRE_LLMWeightType* wts[7] = { &lw->wtype_q, &lw->wtype_k, &lw->wtype_v, &lw->wtype_o,
+                                       &lw->wtype_gate, &lw->wtype_up, &lw->wtype_down };
         for (int p = 0; p < 7; ++p) {
             RCRE_LLMWeightType wt = RCRE_LLM_W_F32;
             snprintf(nbuf, sizeof(nbuf), "blk.%u.%s", l, suffixes[p]);
             *targets[p] = (void*)(uintptr_t)llm_gguf_bind_weight(g, nbuf, &wt);
             if (!*targets[p]) { rcre_llama_free(m); if (out_err) *out_err = RCRE_ERR_IO; return nullptr; }
+            *wts[p] = wt;
             lw->wtype = wt;
         }
     }
@@ -63703,6 +64494,8 @@ void rcre_llama_free(RCRE_LlamaModel* model) {
                 RCRE_LlamaLayerWeights* lw = &model->layers[l];
                 free(lw->rms_att);
                 free(lw->rms_ffn);
+                free(lw->rms_attn_sub);
+                free(lw->rms_ffn_sub);
                 free(lw->wq); free(lw->wk); free(lw->wv); free(lw->wo);
                 free(lw->w_gate); free(lw->w_up); free(lw->w_down);
             }
@@ -63715,6 +64508,8 @@ void rcre_llama_free(RCRE_LlamaModel* model) {
             for (size_t l = 0; l < model->cfg.n_layers; ++l) {
                 free(model->layers[l].rms_att);
                 free(model->layers[l].rms_ffn);
+                free(model->layers[l].rms_attn_sub);
+                free(model->layers[l].rms_ffn_sub);
             }
             free(model->layers);
         }
@@ -63744,8 +64539,12 @@ RCRE_NODISCARD RCRE_LlamaState* rcre_llama_state_create(const RCRE_LlamaConfig* 
     s->logits      = (float*)calloc(cfg->vocab_size, sizeof(float));
     s->key_cache   = (float*)calloc(cfg->n_layers * cfg->max_seq_len * kv_dim, sizeof(float));
     s->value_cache = (float*)calloc(cfg->n_layers * cfg->max_seq_len * kv_dim, sizeof(float));
+    size_t max_k = (cfg->dim > cfg->hidden_dim) ? cfg->dim : cfg->hidden_dim;
+    size_t kp_pad = (((max_k + 1U) / 2U) + 1U) & ~(size_t)1U;
+    size_t scratch_cap = max_k + 2U * kp_pad * 16U + 4096U;
+    s->scratch = rcre_arena_create(scratch_cap);
     if (!s->x || !s->xb || !s->xb2 || !s->hb || !s->hb2 || !s->q || !s->k || !s->v ||
-        !s->att_out || !s->logits || !s->key_cache || !s->value_cache) {
+        !s->att_out || !s->logits || !s->key_cache || !s->value_cache || !s->scratch) {
         rcre_llama_state_free(s);
         return nullptr;
     }
@@ -63766,7 +64565,21 @@ void rcre_llama_state_free(RCRE_LlamaState* state) {
     free(state->q); free(state->k); free(state->v);
     free(state->att_out); free(state->logits);
     free(state->key_cache); free(state->value_cache);
+    rcre_arena_destroy(state->scratch);
     free(state);
+}
+
+static inline void llm_proj_dispatch(RCRE_LLMWeightType wt, const void* w,
+                                     const float* x, float* y,
+                                     size_t rows, size_t cols,
+                                     RCRE_Arena* scratch, RCRE_ThreadPool* pool) {
+    if (wt == RCRE_LLM_W_I2_S) {
+        rcre_bitnet_gemv_i2_s(w, x, y, rows, cols, scratch, pool);
+    } else if (wt == RCRE_LLM_W_TL1) {
+        rcre_bitnet_gemv_tl1((const RCRE_BitNetTL1Weight*)w, x, y, scratch, pool);
+    } else {
+        rcre_llm_gemv_quant(wt, w, x, y, rows, cols, pool);
+    }
 }
 
 RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_LlamaState* state,
@@ -63785,11 +64598,19 @@ RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_L
 
     for (size_t l = 0; l < c->n_layers; ++l) {
         const RCRE_LlamaLayerWeights* lw = &model->layers[l];
+        RCRE_LLMWeightType wt_q    = lw->wtype_q    ? lw->wtype_q    : lw->wtype;
+        RCRE_LLMWeightType wt_k    = lw->wtype_k    ? lw->wtype_k    : lw->wtype;
+        RCRE_LLMWeightType wt_v    = lw->wtype_v    ? lw->wtype_v    : lw->wtype;
+        RCRE_LLMWeightType wt_o    = lw->wtype_o    ? lw->wtype_o    : lw->wtype;
+        RCRE_LLMWeightType wt_gate = lw->wtype_gate ? lw->wtype_gate : lw->wtype;
+        RCRE_LLMWeightType wt_up   = lw->wtype_up   ? lw->wtype_up   : lw->wtype;
+        RCRE_LLMWeightType wt_down = lw->wtype_down ? lw->wtype_down : lw->wtype;
+
         rcre_llm_rmsnorm(state->xb, state->x, (const float*)lw->rms_att, dim, c->rms_eps);
 
-        rcre_llm_gemv_quant(lw->wtype, lw->wq, state->xb, state->q, dim, dim, model->pool);
-        rcre_llm_gemv_quant(lw->wtype, lw->wk, state->xb, state->k, kv_dim, dim, model->pool);
-        rcre_llm_gemv_quant(lw->wtype, lw->wv, state->xb, state->v, kv_dim, dim, model->pool);
+        llm_proj_dispatch(wt_q, lw->wq, state->xb, state->q, dim, dim, state->scratch, model->pool);
+        llm_proj_dispatch(wt_k, lw->wk, state->xb, state->k, kv_dim, dim, state->scratch, model->pool);
+        llm_proj_dispatch(wt_v, lw->wv, state->xb, state->v, kv_dim, dim, state->scratch, model->pool);
 
         rcre_llm_rope(state->q, state->k, c->n_heads, c->n_kv_heads, hd, pos, c->rope_theta);
 
@@ -63802,20 +64623,32 @@ RCRE_NODISCARD int rcre_llama_forward_token(const RCRE_LlamaModel* model, RCRE_L
         rcre_llm_flash_attention_gqa(state->att_out, state->q, k_cache_l, v_cache_l,
                                      c->n_heads, c->n_kv_heads, hd, pos + 1U, kv_dim);
 
-        rcre_llm_gemv_quant(lw->wtype, lw->wo, state->att_out, state->xb2, dim, dim, model->pool);
+        if (c->use_subln && lw->rms_attn_sub) {
+            rcre_llm_rmsnorm(state->att_out, state->att_out,
+                             (const float*)lw->rms_attn_sub, dim, c->rms_eps);
+        }
+        llm_proj_dispatch(wt_o, lw->wo, state->att_out, state->xb2, dim, dim, state->scratch, model->pool);
         for (size_t i = 0; i < dim; ++i) state->x[i] += state->xb2[i];
 
-        /* SwiGLU FFN */
+        /* FFN (ReLU^2 GLU for BitNet b1.58, SwiGLU for standard LLaMA) */
         rcre_llm_rmsnorm(state->xb, state->x, (const float*)lw->rms_ffn, dim, c->rms_eps);
-        rcre_llm_gemv_quant(lw->wtype, lw->w_gate, state->xb, state->hb, c->hidden_dim, dim, model->pool);
-        rcre_llm_gemv_quant(lw->wtype, lw->w_up, state->xb, state->hb2, c->hidden_dim, dim, model->pool);
-        rcre_llm_swiglu(state->hb, state->hb, state->hb2, c->hidden_dim);
-        rcre_llm_gemv_quant(lw->wtype, lw->w_down, state->hb, state->xb2, dim, c->hidden_dim, model->pool);
+        llm_proj_dispatch(wt_gate, lw->w_gate, state->xb, state->hb, c->hidden_dim, dim, state->scratch, model->pool);
+        llm_proj_dispatch(wt_up, lw->w_up, state->xb, state->hb2, c->hidden_dim, dim, state->scratch, model->pool);
+        if (c->use_relu2) {
+            rcre_llm_relu2_glu(state->hb, state->hb, state->hb2, c->hidden_dim);
+        } else {
+            rcre_llm_swiglu(state->hb, state->hb, state->hb2, c->hidden_dim);
+        }
+        if (c->use_subln && lw->rms_ffn_sub) {
+            rcre_llm_rmsnorm(state->hb, state->hb,
+                             (const float*)lw->rms_ffn_sub, c->hidden_dim, c->rms_eps);
+        }
+        llm_proj_dispatch(wt_down, lw->w_down, state->hb, state->xb2, dim, c->hidden_dim, state->scratch, model->pool);
         for (size_t i = 0; i < dim; ++i) state->x[i] += state->xb2[i];
     }
 
     rcre_llm_rmsnorm(state->xb, state->x, model->rms_final, dim, c->rms_eps);
-    rcre_llm_gemv_quant(model->wtype, model->lm_head, state->xb, state->logits, c->vocab_size, dim, model->pool);
+    llm_proj_dispatch(model->wtype, model->lm_head, state->xb, state->logits, c->vocab_size, dim, state->scratch, model->pool);
     return RCRE_OK;
 }
 
@@ -64252,6 +65085,848 @@ void rcre_shard_stream_close(RCRE_ShardStream* stream) {
     if (!stream) return;
     rcre_io_mmap_close(&stream->active_map);
     memset(stream, 0, sizeof(*stream));
+}
+
+/* --- Source: bitnet.c --- */
+/**
+ * @file bitnet.c
+ * @brief Native 1.58-bit BitNet Support (I2_S, Multiply-Free TL1 LUT,
+ *        W1.58A8 Dynamic Quantization, ReLU^2 GLU, HF uint8 Repacking & QAT STE)
+ *
+ * Strict ISO C23 compliant, zero external dependencies, zero heap allocations
+ * in hot inference GEMV loops (when RCRE_Arena scratch is supplied).
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ========================================================================= */
+/* 1. Activation Quantization & Squared-ReLU Gated FFN                       */
+/* ========================================================================= */
+
+void rcre_llm_relu2_glu(float* out, const float* gate, const float* up, size_t n) {
+    if (!out || !gate || !up) return;
+    for (size_t i = 0; i < n; ++i) {
+        float g = gate[i];
+        float r = (g > 0.0f) ? g : 0.0f;
+        out[i] = (r * r) * up[i];
+    }
+}
+
+void rcre_quantize_act_i8(const float* src, int8_t* dst_q, size_t n,
+                          float* out_scale, int32_t* out_sum_q) {
+    if (!src || !dst_q || n == 0) {
+        if (out_scale) *out_scale = 0.0f;
+        if (out_sum_q) *out_sum_q = 0;
+        return;
+    }
+    float amax = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        float a = fabsf(src[i]);
+        if (a > amax) amax = a;
+    }
+    if (amax < 1e-12f) {
+        memset(dst_q, 0, n);
+        if (out_scale) *out_scale = 0.0f;
+        if (out_sum_q) *out_sum_q = 0;
+        return;
+    }
+    float scale = amax / 127.0f;
+    float inv_scale = 127.0f / amax;
+    int32_t sum_q = 0;
+    for (size_t i = 0; i < n; ++i) {
+        int v = (int)lrintf(src[i] * inv_scale);
+        if (v > 127) v = 127;
+        if (v < -127) v = -127;
+        dst_q[i] = (int8_t)v;
+        sum_q += (int32_t)v;
+    }
+    if (out_scale) *out_scale = scale;
+    if (out_sum_q) *out_sum_q = sum_q;
+}
+
+/* ========================================================================= */
+/* 2. I2_S Interleaved 128-Weight Ternary Packing                            */
+/* ========================================================================= */
+
+static inline uint8_t bitnet_trit_encode(int8_t w) {
+    if (w < 0) return 0U;
+    if (w > 0) return 2U;
+    return 1U;
+}
+
+static inline int8_t bitnet_trit_decode(uint8_t c) {
+    static const int8_t k_map[4] = { -1, 0, 1, 0 };
+    return k_map[c & 3U];
+}
+
+static inline uint8_t bitnet_i2_s_get_code(const uint8_t* row_ptr, size_t col) {
+    size_t blk = col >> 7U;
+    size_t off = col & 127U;
+    size_t j   = off & 31U;
+    size_t grp = off >> 5U; /* 0..3 */
+    uint8_t byte = row_ptr[blk * 32U + j];
+    return (uint8_t)((byte >> (6U - grp * 2U)) & 3U);
+}
+
+RCRE_NODISCARD size_t rcre_bitnet_i2_s_nbytes(size_t rows, size_t cols) {
+    if (rows == 0 || cols == 0) return 0;
+    size_t row_bytes = ((cols + (RCRE_QK_I2_S - 1U)) / RCRE_QK_I2_S) * 32U;
+    return rows * row_bytes + sizeof(float);
+}
+
+RCRE_NODISCARD int rcre_quantize_i2_s(const float* src_f32, void* dst_i2_s,
+                                      size_t rows, size_t cols) {
+    if (!src_f32 || !dst_i2_s || rows == 0 || cols == 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    size_t numel = rows * cols;
+    double abs_sum = 0.0;
+    for (size_t i = 0; i < numel; ++i) {
+        abs_sum += (double)fabsf(src_f32[i]);
+    }
+    float gamma = (float)(abs_sum / (double)numel);
+    float inv_gamma = (gamma > 1e-12f) ? (1.0f / gamma) : 0.0f;
+
+    size_t n_blocks = (cols + (RCRE_QK_I2_S - 1U)) / RCRE_QK_I2_S;
+    size_t row_bytes = n_blocks * 32U;
+    uint8_t* out = (uint8_t*)dst_i2_s;
+
+    for (size_t r = 0; r < rows; ++r) {
+        const float* src_row = src_f32 + r * cols;
+        uint8_t* dst_row = out + r * row_bytes;
+        for (size_t b = 0; b < n_blocks; ++b) {
+            size_t base = b * RCRE_QK_I2_S;
+            uint8_t* bp = dst_row + b * 32U;
+            for (size_t j = 0; j < 32U; ++j) {
+                uint8_t c0 = 1U, c1 = 1U, c2 = 1U, c3 = 1U;
+                size_t k0 = base + j;
+                size_t k1 = base + j + 32U;
+                size_t k2 = base + j + 64U;
+                size_t k3 = base + j + 96U;
+                if (k0 < cols) {
+                    int q = (int)lrintf(src_row[k0] * inv_gamma);
+                    c0 = bitnet_trit_encode((int8_t)(q < -1 ? -1 : (q > 1 ? 1 : q)));
+                }
+                if (k1 < cols) {
+                    int q = (int)lrintf(src_row[k1] * inv_gamma);
+                    c1 = bitnet_trit_encode((int8_t)(q < -1 ? -1 : (q > 1 ? 1 : q)));
+                }
+                if (k2 < cols) {
+                    int q = (int)lrintf(src_row[k2] * inv_gamma);
+                    c2 = bitnet_trit_encode((int8_t)(q < -1 ? -1 : (q > 1 ? 1 : q)));
+                }
+                if (k3 < cols) {
+                    int q = (int)lrintf(src_row[k3] * inv_gamma);
+                    c3 = bitnet_trit_encode((int8_t)(q < -1 ? -1 : (q > 1 ? 1 : q)));
+                }
+                bp[j] = (uint8_t)((c0 << 6) | (c1 << 4) | (c2 << 2) | c3);
+            }
+        }
+    }
+    memcpy(out + rows * row_bytes, &gamma, sizeof(float));
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_dequantize_i2_s(const void* src_i2_s, float* dst_f32,
+                                        size_t rows, size_t cols) {
+    if (!src_i2_s || !dst_f32 || rows == 0 || cols == 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    size_t n_blocks = (cols + (RCRE_QK_I2_S - 1U)) / RCRE_QK_I2_S;
+    size_t row_bytes = n_blocks * 32U;
+    const uint8_t* in = (const uint8_t*)src_i2_s;
+    float gamma = 0.0f;
+    memcpy(&gamma, in + rows * row_bytes, sizeof(float));
+
+    for (size_t r = 0; r < rows; ++r) {
+        const uint8_t* row_ptr = in + r * row_bytes;
+        float* dst_row = dst_f32 + r * cols;
+        for (size_t c = 0; c < cols; ++c) {
+            uint8_t code = bitnet_i2_s_get_code(row_ptr, c);
+            dst_row[c] = (float)bitnet_trit_decode(code) * gamma;
+        }
+    }
+    return RCRE_OK;
+}
+
+/* ========================================================================= */
+/* 3. TL1 16-Row Tiled LUT Packing (Zero Multiplications in Inner Loop)      */
+/* ========================================================================= */
+
+static inline uint8_t bitnet_tl1_pair_idx(int8_t w0, int8_t w1) {
+    return (uint8_t)((w0 + 1) * 3 + (w1 + 1));
+}
+
+RCRE_NODISCARD size_t rcre_bitnet_tl1_nbytes(size_t rows, size_t cols,
+                                             size_t* out_rows_pad,
+                                             size_t* out_k_pairs_pad) {
+    size_t rows_pad = ((rows + 15U) / 16U) * 16U;
+    size_t k_pairs = (cols + 1U) / 2U;
+    size_t k_pairs_pad = (k_pairs + 1U) & ~(size_t)1U;
+    if (out_rows_pad) *out_rows_pad = rows_pad;
+    if (out_k_pairs_pad) *out_k_pairs_pad = k_pairs_pad;
+    return rows_pad * (k_pairs_pad / 2U);
+}
+
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_i2_s(const void* src_i2_s,
+                                                  size_t rows, size_t cols,
+                                                  RCRE_Arena* arena,
+                                                  RCRE_BitNetTL1Weight* out_tl1) {
+    if (!src_i2_s || !out_tl1 || rows == 0 || cols == 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    size_t rows_pad = 0, k_pairs_pad = 0;
+    size_t nbytes = rcre_bitnet_tl1_nbytes(rows, cols, &rows_pad, &k_pairs_pad);
+    uint8_t* dst = arena ? (uint8_t*)rcre_arena_alloc(arena, nbytes, 64)
+                         : (uint8_t*)calloc(1, nbytes);
+    if (!dst) return RCRE_ERR_OUT_OF_MEMORY;
+
+    size_t row_bytes = ((cols + (RCRE_QK_I2_S - 1U)) / RCRE_QK_I2_S) * 32U;
+    const uint8_t* in = (const uint8_t*)src_i2_s;
+    float gamma = 0.0f;
+    memcpy(&gamma, in + rows * row_bytes, sizeof(float));
+
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = rows_pad >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        for (size_t pp = 0; pp < num_pp; ++pp) {
+            uint8_t* wp = dst + (rb * num_pp + pp) * 16U;
+            size_t c0 = pp * 4U;
+            for (size_t lr = 0; lr < 16U; ++lr) {
+                size_t r = (rb << 4U) + lr;
+                if (r >= rows) {
+                    wp[lr] = 0x44U; /* (0,0) and (0,0) */
+                    continue;
+                }
+                const uint8_t* rp = in + r * row_bytes;
+                int8_t w0 = (c0 + 0U < cols) ? bitnet_trit_decode(bitnet_i2_s_get_code(rp, c0 + 0U)) : 0;
+                int8_t w1 = (c0 + 1U < cols) ? bitnet_trit_decode(bitnet_i2_s_get_code(rp, c0 + 1U)) : 0;
+                int8_t w2 = (c0 + 2U < cols) ? bitnet_trit_decode(bitnet_i2_s_get_code(rp, c0 + 2U)) : 0;
+                int8_t w3 = (c0 + 3U < cols) ? bitnet_trit_decode(bitnet_i2_s_get_code(rp, c0 + 3U)) : 0;
+                uint8_t lo = bitnet_tl1_pair_idx(w0, w1);
+                uint8_t hi = bitnet_tl1_pair_idx(w2, w3);
+                wp[lr] = (uint8_t)(lo | (hi << 4U));
+            }
+        }
+    }
+
+    *out_tl1 = (RCRE_BitNetTL1Weight){
+        .data        = dst,
+        .scale       = gamma,
+        .rows        = rows,
+        .cols        = cols,
+        .k_pairs_pad = k_pairs_pad,
+        .rows_pad    = rows_pad
+    };
+    return RCRE_OK;
+}
+
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_f32(const float* src_f32,
+                                                 size_t rows, size_t cols,
+                                                 RCRE_Arena* arena,
+                                                 RCRE_BitNetTL1Weight* out_tl1) {
+    if (!src_f32 || !out_tl1 || rows == 0 || cols == 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    size_t i2_bytes = rcre_bitnet_i2_s_nbytes(rows, cols);
+    RCRE_ArenaTemp tmp = {0};
+    void* i2_buf = nullptr;
+    if (arena) {
+        tmp = rcre_arena_temp_begin(arena);
+        i2_buf = rcre_arena_alloc(arena, i2_bytes, 64);
+    } else {
+        i2_buf = malloc(i2_bytes);
+    }
+    if (!i2_buf) {
+        if (arena) rcre_arena_temp_end(tmp);
+        return RCRE_ERR_OUT_OF_MEMORY;
+    }
+    int rc = rcre_quantize_i2_s(src_f32, i2_buf, rows, cols);
+    if (rc != RCRE_OK) {
+        if (arena) rcre_arena_temp_end(tmp);
+        else free(i2_buf);
+        return rc;
+    }
+    /* When arena is provided, pack into a temporary buffer, rewind i2_buf, then copy into caller arena */
+    if (arena) {
+        size_t rows_pad = 0, k_pairs_pad = 0;
+        size_t tl1_bytes = rcre_bitnet_tl1_nbytes(rows, cols, &rows_pad, &k_pairs_pad);
+        RCRE_BitNetTL1Weight tw = {0};
+        rc = rcre_bitnet_pack_tl1_from_i2_s(i2_buf, rows, cols, nullptr, &tw);
+        rcre_arena_temp_end(tmp);
+        if (rc != RCRE_OK) return rc;
+        uint8_t* dst = (uint8_t*)rcre_arena_alloc(arena, tl1_bytes, 64);
+        if (!dst) {
+            free(tw.data);
+            return RCRE_ERR_OUT_OF_MEMORY;
+        }
+        memcpy(dst, tw.data, tl1_bytes);
+        free(tw.data);
+        tw.data = dst;
+        *out_tl1 = tw;
+        return RCRE_OK;
+    }
+    rc = rcre_bitnet_pack_tl1_from_i2_s(i2_buf, rows, cols, nullptr, out_tl1);
+    free(i2_buf);
+    return rc;
+}
+
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_hf_u8(const uint8_t* packed_u8,
+                                                   size_t packed_rows, size_t cols,
+                                                   float weight_scale,
+                                                   RCRE_Arena* arena,
+                                                   RCRE_BitNetTL1Weight* out_tl1) {
+    if (!packed_u8 || !out_tl1 || packed_rows == 0 || cols == 0) {
+        return RCRE_ERR_INVALID_ARG;
+    }
+    /* HF bitnet-b1.58-2B-4T stores 4 output rows per uint8 byte:
+     * shape = [out_features / 4, in_features]
+     * bits [1:0] -> row r + 0*packed_rows
+     * bits [3:2] -> row r + 1*packed_rows
+     * bits [5:4] -> row r + 2*packed_rows
+     * bits [7:6] -> row r + 3*packed_rows
+     * trit encoding: 0 -> -1, 1 -> 0, 2 -> +1 */
+    size_t rows = packed_rows * 4U;
+    size_t rows_pad = 0, k_pairs_pad = 0;
+    size_t nbytes = rcre_bitnet_tl1_nbytes(rows, cols, &rows_pad, &k_pairs_pad);
+    uint8_t* dst = arena ? (uint8_t*)rcre_arena_alloc(arena, nbytes, 64)
+                         : (uint8_t*)calloc(1, nbytes);
+    if (!dst) return RCRE_ERR_OUT_OF_MEMORY;
+
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = rows_pad >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        for (size_t pp = 0; pp < num_pp; ++pp) {
+            uint8_t* wp = dst + (rb * num_pp + pp) * 16U;
+            size_t c0 = pp * 4U;
+            for (size_t lr = 0; lr < 16U; ++lr) {
+                size_t r = (rb << 4U) + lr;
+                if (r >= rows) {
+                    wp[lr] = 0x44U;
+                    continue;
+                }
+                size_t grp = r / packed_rows;
+                size_t pr  = r % packed_rows;
+                unsigned shift = (unsigned)(grp * 2U);
+                const uint8_t* src_row = packed_u8 + pr * cols;
+                int8_t w0 = (c0 + 0U < cols) ? bitnet_trit_decode((uint8_t)((src_row[c0 + 0U] >> shift) & 3U)) : 0;
+                int8_t w1 = (c0 + 1U < cols) ? bitnet_trit_decode((uint8_t)((src_row[c0 + 1U] >> shift) & 3U)) : 0;
+                int8_t w2 = (c0 + 2U < cols) ? bitnet_trit_decode((uint8_t)((src_row[c0 + 2U] >> shift) & 3U)) : 0;
+                int8_t w3 = (c0 + 3U < cols) ? bitnet_trit_decode((uint8_t)((src_row[c0 + 3U] >> shift) & 3U)) : 0;
+                uint8_t lo = bitnet_tl1_pair_idx(w0, w1);
+                uint8_t hi = bitnet_tl1_pair_idx(w2, w3);
+                wp[lr] = (uint8_t)(lo | (hi << 4U));
+            }
+        }
+    }
+
+    *out_tl1 = (RCRE_BitNetTL1Weight){
+        .data        = dst,
+        .scale       = weight_scale,
+        .rows        = rows,
+        .cols        = cols,
+        .k_pairs_pad = k_pairs_pad,
+        .rows_pad    = rows_pad
+    };
+    return RCRE_OK;
+}
+
+void rcre_bitnet_build_tl1_lut(const int8_t* x_q, size_t cols,
+                               size_t k_pairs_pad,
+                               uint8_t* lut_lo, uint8_t* lut_hi) {
+    if (!x_q || !lut_lo || !lut_hi) return;
+    for (size_t p = 0; p < k_pairs_pad; ++p) {
+        size_t i0 = p * 2U;
+        size_t i1 = i0 + 1U;
+        int16_t x0 = (i0 < cols) ? (int16_t)x_q[i0] : 0;
+        int16_t x1 = (i1 < cols) ? (int16_t)x_q[i1] : 0;
+        int16_t t[16] = {
+            (int16_t)(-x0 - x1), (int16_t)(-x0), (int16_t)(-x0 + x1),
+            (int16_t)(-x1),      0,              x1,
+            (int16_t)( x0 - x1), x0,             (int16_t)( x0 + x1),
+            0, 0, 0, 0, 0, 0, 0
+        };
+        uint8_t* lp = lut_lo + p * 16U;
+        uint8_t* hp = lut_hi + p * 16U;
+        for (size_t c = 0; c < 16U; ++c) {
+            uint16_t u = (uint16_t)t[c];
+            lp[c] = (uint8_t)(u & 0xFFU);
+            hp[c] = (uint8_t)(u >> 8U);
+        }
+    }
+}
+
+/* ========================================================================= */
+/* 4. Multi-Threaded Bit-Deterministic GEMV Dispatchers (I2_S & TL1)         */
+/* ========================================================================= */
+
+typedef struct {
+    const uint8_t* w_bytes;
+    const int8_t*  x_q;
+    float*         y;
+    size_t         rows;
+    size_t         cols;
+    size_t         row_bytes;
+    int32_t        sum_x;
+    float          combined_scale;
+} RCRE_BitNetI2STask;
+
+static void bitnet_i2_s_worker(void* arg, size_t task_id) {
+    const RCRE_BitNetI2STask* t = (const RCRE_BitNetI2STask*)arg;
+    const uint8_t* wp = t->w_bytes + task_id * t->row_bytes;
+    int32_t acc = rcre_hal.dot_i2_i8(wp, t->x_q, t->cols, t->sum_x);
+    t->y[task_id] = (float)acc * t->combined_scale;
+}
+
+void rcre_bitnet_gemv_i2_s(const void* w_i2_s, const float* x, float* y,
+                           size_t rows, size_t cols,
+                           RCRE_Arena* scratch, RCRE_ThreadPool* pool) {
+    if (!w_i2_s || !x || !y || rows == 0 || cols == 0) return;
+
+    int8_t stack_q[1024];
+    int8_t* x_q = nullptr;
+    RCRE_ArenaTemp tmp = {0};
+    bool used_heap = false;
+    if (scratch) {
+        tmp = rcre_arena_temp_begin(scratch);
+        x_q = (int8_t*)rcre_arena_alloc(scratch, cols, 64);
+    } else if (cols <= sizeof(stack_q)) {
+        x_q = stack_q;
+    } else {
+        x_q = (int8_t*)malloc(cols);
+        used_heap = true;
+    }
+    if (!x_q) {
+        if (scratch) rcre_arena_temp_end(tmp);
+        return;
+    }
+
+    float x_scale = 0.0f;
+    int32_t sum_x = 0;
+    rcre_quantize_act_i8(x, x_q, cols, &x_scale, &sum_x);
+
+    size_t row_bytes = ((cols + (RCRE_QK_I2_S - 1U)) / RCRE_QK_I2_S) * 32U;
+    float w_scale = 0.0f;
+    memcpy(&w_scale, (const uint8_t*)w_i2_s + rows * row_bytes, sizeof(float));
+
+    RCRE_BitNetI2STask task = {
+        .w_bytes        = (const uint8_t*)w_i2_s,
+        .x_q            = x_q,
+        .y              = y,
+        .rows           = rows,
+        .cols           = cols,
+        .row_bytes      = row_bytes,
+        .sum_x          = sum_x,
+        .combined_scale = w_scale * x_scale
+    };
+
+    if (pool && rows >= 32U) {
+        rcre_threadpool_parallel_for(pool, rows, bitnet_i2_s_worker, &task);
+    } else {
+        for (size_t r = 0; r < rows; ++r) {
+            bitnet_i2_s_worker(&task, r);
+        }
+    }
+
+    if (scratch) rcre_arena_temp_end(tmp);
+    else if (used_heap) free(x_q);
+}
+
+typedef struct {
+    const uint8_t* w_tl1;
+    const uint8_t* lut_lo;
+    const uint8_t* lut_hi;
+    float*         y;
+    size_t         rows;
+    size_t         k_pairs_pad;
+    size_t         num_pp;
+    float          combined_scale;
+} RCRE_BitNetTL1Task;
+
+static void bitnet_tl1_worker(void* arg, size_t task_id) {
+    const RCRE_BitNetTL1Task* t = (const RCRE_BitNetTL1Task*)arg;
+    size_t r0 = task_id << 4U;
+    size_t rem = t->rows - r0;
+    size_t block_rows = (rem < 16U) ? rem : 16U;
+    const uint8_t* wp = t->w_tl1 + task_id * t->num_pp * 16U;
+    rcre_hal.gemv_tl1_i8(block_rows, t->k_pairs_pad, wp,
+                         t->lut_lo, t->lut_hi, t->combined_scale, t->y + r0);
+}
+
+void rcre_bitnet_gemv_tl1(const RCRE_BitNetTL1Weight* w_tl1, const float* x,
+                          float* y, RCRE_Arena* scratch, RCRE_ThreadPool* pool) {
+    if (!w_tl1 || !w_tl1->data || !x || !y || w_tl1->rows == 0 || w_tl1->cols == 0) return;
+
+    size_t cols = w_tl1->cols;
+    size_t kp = w_tl1->k_pairs_pad;
+    size_t lut_bytes = kp * 16U;
+
+    int8_t* x_q = nullptr;
+    uint8_t* lut_lo = nullptr;
+    uint8_t* lut_hi = nullptr;
+    RCRE_ArenaTemp tmp = {0};
+    bool used_heap = false;
+
+    uint8_t stack_buf[4096];
+    size_t need = ((cols + 63U) & ~(size_t)63U) + 2U * lut_bytes;
+
+    if (scratch) {
+        tmp = rcre_arena_temp_begin(scratch);
+        x_q    = (int8_t*)rcre_arena_alloc(scratch, cols, 64);
+        lut_lo = (uint8_t*)rcre_arena_alloc(scratch, lut_bytes, 64);
+        lut_hi = (uint8_t*)rcre_arena_alloc(scratch, lut_bytes, 64);
+    } else if (need <= sizeof(stack_buf)) {
+        x_q    = (int8_t*)stack_buf;
+        lut_lo = stack_buf + ((cols + 63U) & ~(size_t)63U);
+        lut_hi = lut_lo + lut_bytes;
+    } else {
+        x_q    = (int8_t*)malloc(cols);
+        lut_lo = (uint8_t*)malloc(lut_bytes);
+        lut_hi = (uint8_t*)malloc(lut_bytes);
+        used_heap = true;
+    }
+
+    if (!x_q || !lut_lo || !lut_hi) {
+        if (scratch) rcre_arena_temp_end(tmp);
+        else if (used_heap) { free(x_q); free(lut_lo); free(lut_hi); }
+        return;
+    }
+
+    float x_scale = 0.0f;
+    rcre_quantize_act_i8(x, x_q, cols, &x_scale, nullptr);
+    rcre_bitnet_build_tl1_lut(x_q, cols, kp, lut_lo, lut_hi);
+
+    size_t num_rb = (w_tl1->rows + 15U) >> 4U;
+    RCRE_BitNetTL1Task task = {
+        .w_tl1          = w_tl1->data,
+        .lut_lo         = lut_lo,
+        .lut_hi         = lut_hi,
+        .y              = y,
+        .rows           = w_tl1->rows,
+        .k_pairs_pad    = kp,
+        .num_pp         = kp >> 1U,
+        .combined_scale = w_tl1->scale * x_scale
+    };
+
+    if (pool && num_rb >= 2U &&
+        ((uint64_t)w_tl1->rows * (uint64_t)w_tl1->cols >= 3000000ULL)) {
+        rcre_threadpool_parallel_for(pool, num_rb, bitnet_tl1_worker, &task);
+    } else {
+        rcre_hal.gemv_tl1_i8(w_tl1->rows, kp, w_tl1->data,
+                             lut_lo, lut_hi, w_tl1->scale * x_scale, y);
+    }
+
+    if (scratch) rcre_arena_temp_end(tmp);
+    else if (used_heap) { free(x_q); free(lut_lo); free(lut_hi); }
+}
+
+/* ========================================================================= */
+/* 5. Native 1.58-bit QAT Trainer (Straight-Through Estimator, FP32 Master)  */
+/* ========================================================================= */
+
+static void bitnet_qat_fake_quant_w(const float* src, float* dst, size_t n) {
+    double abs_sum = 0.0;
+    for (size_t i = 0; i < n; ++i) abs_sum += (double)fabsf(src[i]);
+    float gamma = (float)(abs_sum / (double)n);
+    if (gamma < 1e-12f) {
+        memset(dst, 0, n * sizeof(float));
+        return;
+    }
+    float inv_g = 1.0f / gamma;
+    for (size_t i = 0; i < n; ++i) {
+        float q = roundf(src[i] * inv_g);
+        if (q > 1.0f) q = 1.0f;
+        if (q < -1.0f) q = -1.0f;
+        dst[i] = q * gamma;
+    }
+}
+
+static void bitnet_qat_fake_quant_a(const float* src, float* dst, size_t n) {
+    float amax = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        float a = fabsf(src[i]);
+        if (a > amax) amax = a;
+    }
+    if (amax < 1e-12f) {
+        memset(dst, 0, n * sizeof(float));
+        return;
+    }
+    float scale = amax / 127.0f;
+    float inv = 127.0f / amax;
+    for (size_t i = 0; i < n; ++i) {
+        float q = roundf(src[i] * inv);
+        if (q > 127.0f) q = 127.0f;
+        if (q < -127.0f) q = -127.0f;
+        dst[i] = q * scale;
+    }
+}
+
+static void bitnet_qat_rmsnorm_bwd(float* dx, float* dw, const float* dy,
+                                   const float* x, const float* w,
+                                   size_t n, float eps) {
+    float ss = 0.0f;
+    for (size_t i = 0; i < n; ++i) ss += x[i] * x[i];
+    float mean_ss = ss / (float)n + eps;
+    float inv = 1.0f / sqrtf(mean_ss);
+    float dot = 0.0f;
+    for (size_t i = 0; i < n; ++i) dot += dy[i] * w[i] * x[i];
+    float c = dot / ((float)n * mean_ss);
+    for (size_t i = 0; i < n; ++i) {
+        dx[i] += inv * (dy[i] * w[i] - x[i] * c);
+        if (dw) dw[i] += dy[i] * x[i] * inv;
+    }
+}
+
+RCRE_NODISCARD float rcre_bitnet_qat_step_f32(
+    RCRE_LlamaModel* model,
+    const int32_t* tokens,
+    size_t seq_len,
+    float lr
+) {
+    if (!model || !tokens || seq_len < 2 || model->wtype != RCRE_LLM_W_F32) {
+        return -1.0f;
+    }
+    const RCRE_LlamaConfig* c = &model->cfg;
+    size_t L = c->n_layers, D = c->dim, H = c->hidden_dim, V = c->vocab_size;
+    size_t T = seq_len - 1U;
+    bool use_subln = c->use_subln;
+    bool use_relu2 = c->use_relu2;
+
+    float* layer_in  = (float*)calloc((L + 1U) * T * D, sizeof(float));
+    float* blk_n1    = (float*)calloc(L * T * D, sizeof(float));
+    float* blk_at    = (float*)calloc(L * T * D, sizeof(float));
+    float* blk_r1    = (float*)calloc(L * T * D, sizeof(float));
+    float* blk_n2    = (float*)calloc(L * T * D, sizeof(float));
+    float* blk_gt    = (float*)calloc(L * T * H, sizeof(float));
+    float* blk_up    = (float*)calloc(L * T * H, sizeof(float));
+    float* blk_ac    = (float*)calloc(L * T * H, sizeof(float));
+    float* blk_ac_n  = (float*)calloc(L * T * H, sizeof(float));
+    float* final_x   = (float*)calloc(T * D, sizeof(float));
+    float* logits    = (float*)calloc(T * V, sizeof(float));
+    float* dlogits   = (float*)calloc(T * V, sizeof(float));
+    float* dx_cur    = (float*)calloc(T * D, sizeof(float));
+    float* dx_next   = (float*)calloc(T * D, sizeof(float));
+    float* wq_dd     = (float*)calloc(D * D, sizeof(float));
+    float* wq_hd     = (float*)calloc(H * D, sizeof(float));
+    float* wq_up     = (float*)calloc(H * D, sizeof(float));
+    float* wq_dh     = (float*)calloc(D * H, sizeof(float));
+
+    if (!layer_in || !blk_n1 || !blk_at || !blk_r1 || !blk_n2 ||
+        !blk_gt || !blk_up || !blk_ac || !blk_ac_n || !final_x ||
+        !logits || !dlogits || !dx_cur || !dx_next ||
+        !wq_dd || !wq_hd || !wq_up || !wq_dh) {
+        free(layer_in); free(blk_n1); free(blk_at); free(blk_r1); free(blk_n2);
+        free(blk_gt); free(blk_up); free(blk_ac); free(blk_ac_n); free(final_x);
+        free(logits); free(dlogits); free(dx_cur); free(dx_next);
+        free(wq_dd); free(wq_hd); free(wq_up); free(wq_dh);
+        return -1.0f;
+    }
+
+    for (size_t t = 0; t < T; ++t) {
+        int32_t tok = tokens[t];
+        if (tok < 0 || (size_t)tok >= V) tok = 0;
+        memcpy(layer_in + t * D, model->tok_emb + (size_t)tok * D, D * sizeof(float));
+    }
+
+    /* Forward with W1.58A8 fake quantization per BitLinear */
+    for (size_t l = 0; l < L; ++l) {
+        const RCRE_LlamaLayerWeights* lw = &model->layers[l];
+        bitnet_qat_fake_quant_w((const float*)lw->wo, wq_dd, D * D);
+        bitnet_qat_fake_quant_w((const float*)lw->w_gate, wq_hd, H * D);
+        bitnet_qat_fake_quant_w((const float*)lw->w_up, wq_up, H * D);
+        bitnet_qat_fake_quant_w((const float*)lw->w_down, wq_dh, D * H);
+
+        float* cur_in  = layer_in + l * T * D;
+        float* cur_out = layer_in + (l + 1U) * T * D;
+        float* n1 = blk_n1 + l * T * D;
+        float* at = blk_at + l * T * D;
+        float* r1 = blk_r1 + l * T * D;
+        float* n2 = blk_n2 + l * T * D;
+        float* gt = blk_gt + l * T * H;
+        float* up = blk_up + l * T * H;
+        float* ac = blk_ac + l * T * H;
+        float* an = blk_ac_n + l * T * H;
+
+        for (size_t t = 0; t < T; ++t) {
+            rcre_llm_rmsnorm(n1 + t * D, cur_in + t * D, (const float*)lw->rms_att, D, c->rms_eps);
+            bitnet_qat_fake_quant_a(n1 + t * D, n1 + t * D, D);
+            rcre_hal.gemv_f32(D, D, 1.0f, wq_dd, D, n1 + t * D, 0.0f, at + t * D);
+            for (size_t i = 0; i < D; ++i) r1[t * D + i] = cur_in[t * D + i] + at[t * D + i];
+
+            rcre_llm_rmsnorm(n2 + t * D, r1 + t * D, (const float*)lw->rms_ffn, D, c->rms_eps);
+            bitnet_qat_fake_quant_a(n2 + t * D, n2 + t * D, D);
+            rcre_hal.gemv_f32(H, D, 1.0f, wq_hd, D, n2 + t * D, 0.0f, gt + t * H);
+            rcre_hal.gemv_f32(H, D, 1.0f, wq_up, D, n2 + t * D, 0.0f, up + t * H);
+            if (use_relu2) {
+                rcre_llm_relu2_glu(ac + t * H, gt + t * H, up + t * H, H);
+            } else {
+                rcre_llm_swiglu(ac + t * H, gt + t * H, up + t * H, H);
+            }
+            if (use_subln && lw->rms_ffn_sub) {
+                rcre_llm_rmsnorm(an + t * H, ac + t * H, (const float*)lw->rms_ffn_sub, H, c->rms_eps);
+            } else {
+                memcpy(an + t * H, ac + t * H, H * sizeof(float));
+            }
+            bitnet_qat_fake_quant_a(an + t * H, an + t * H, H);
+            rcre_hal.gemv_f32(D, H, 1.0f, wq_dh, H, an + t * H, 0.0f, cur_out + t * D);
+            for (size_t i = 0; i < D; ++i) cur_out[t * D + i] += r1[t * D + i];
+        }
+    }
+
+    float total_loss = 0.0f;
+    float* head_w = (float*)model->lm_head;
+    for (size_t t = 0; t < T; ++t) {
+        rcre_llm_rmsnorm(final_x + t * D, layer_in + L * T * D + t * D,
+                         model->rms_final, D, c->rms_eps);
+        rcre_hal.gemv_f32(V, D, 1.0f, head_w, D, final_x + t * D, 0.0f, logits + t * V);
+        float* lt = logits + t * V;
+        float* dl = dlogits + t * V;
+        float mx = lt[0];
+        for (size_t v = 1; v < V; ++v) if (lt[v] > mx) mx = lt[v];
+        float s = 0.0f;
+        for (size_t v = 0; v < V; ++v) {
+            dl[v] = expf(lt[v] - mx);
+            s += dl[v];
+        }
+        int32_t tgt = tokens[t + 1U];
+        if (tgt < 0 || (size_t)tgt >= V) tgt = 0;
+        for (size_t v = 0; v < V; ++v) dl[v] /= s;
+        total_loss += -logf(dl[tgt] + 1e-12f);
+        dl[tgt] -= 1.0f;
+        for (size_t v = 0; v < V; ++v) dl[v] /= (float)T;
+    }
+    total_loss /= (float)T;
+
+    /* Head backward */
+    float* d_final_w = (float*)calloc(D, sizeof(float));
+    float* dfx = (float*)calloc(T * D, sizeof(float));
+    if (d_final_w && dfx) {
+        for (size_t t = 0; t < T; ++t) {
+            for (size_t v = 0; v < V; ++v) {
+                float gv = dlogits[t * V + v];
+                for (size_t d = 0; d < D; ++d) {
+                    dfx[t * D + d] += gv * head_w[v * D + d];
+                    head_w[v * D + d] -= lr * gv * final_x[t * D + d];
+                }
+            }
+            bitnet_qat_rmsnorm_bwd(dx_cur + t * D, d_final_w, dfx + t * D,
+                                   layer_in + L * T * D + t * D,
+                                   model->rms_final, D, c->rms_eps);
+        }
+        for (size_t d = 0; d < D; ++d) model->rms_final[d] -= lr * d_final_w[d];
+    }
+    free(d_final_w);
+    free(dfx);
+
+    /* Backward across layers using Straight-Through Estimator (STE) */
+    float* d_an   = (float*)calloc(H, sizeof(float));
+    float* d_act  = (float*)calloc(H, sizeof(float));
+    float* d_gate = (float*)calloc(H, sizeof(float));
+    float* d_up   = (float*)calloc(H, sizeof(float));
+    float* d_n2   = (float*)calloc(D, sizeof(float));
+    float* d_n1   = (float*)calloc(D, sizeof(float));
+
+    if (d_an && d_act && d_gate && d_up && d_n2 && d_n1) {
+        for (size_t li = L; li > 0; --li) {
+            size_t l = li - 1U;
+            RCRE_LlamaLayerWeights* lw = &model->layers[l];
+            bitnet_qat_fake_quant_w((const float*)lw->wo, wq_dd, D * D);
+            bitnet_qat_fake_quant_w((const float*)lw->w_gate, wq_hd, H * D);
+            bitnet_qat_fake_quant_w((const float*)lw->w_up, wq_up, H * D);
+            bitnet_qat_fake_quant_w((const float*)lw->w_down, wq_dh, D * H);
+
+            float* wo = (float*)lw->wo;
+            float* wg = (float*)lw->w_gate;
+            float* wu = (float*)lw->w_up;
+            float* wd = (float*)lw->w_down;
+            float* cur_in = layer_in + l * T * D;
+            float* n1 = blk_n1 + l * T * D;
+            float* r1 = blk_r1 + l * T * D;
+            float* n2 = blk_n2 + l * T * D;
+            float* gt = blk_gt + l * T * H;
+            float* up = blk_up + l * T * H;
+            float* ac = blk_ac + l * T * H;
+            float* an = blk_ac_n + l * T * H;
+
+            memset(dx_next, 0, T * D * sizeof(float));
+            for (size_t t = 0; t < T; ++t) {
+                const float* dy = dx_cur + t * D;
+                memset(d_an, 0, H * sizeof(float));
+                memset(d_act, 0, H * sizeof(float));
+                memset(d_n2, 0, D * sizeof(float));
+                memset(d_n1, 0, D * sizeof(float));
+
+                for (size_t d = 0; d < D; ++d) {
+                    float gd = dy[d];
+                    for (size_t h = 0; h < H; ++h) {
+                        d_an[h] += gd * wq_dh[d * H + h];
+                        wd[d * H + h] -= lr * gd * an[t * H + h];
+                    }
+                }
+                if (use_subln && lw->rms_ffn_sub) {
+                    bitnet_qat_rmsnorm_bwd(d_act, nullptr, d_an,
+                                           ac + t * H, (const float*)lw->rms_ffn_sub, H, c->rms_eps);
+                } else {
+                    memcpy(d_act, d_an, H * sizeof(float));
+                }
+                for (size_t h = 0; h < H; ++h) {
+                    float g = gt[t * H + h];
+                    if (use_relu2) {
+                        float r = (g > 0.0f) ? g : 0.0f;
+                        d_up[h]   = d_act[h] * (r * r);
+                        d_gate[h] = d_act[h] * up[t * H + h] * (2.0f * r);
+                    } else {
+                        float sig = 1.0f / (1.0f + expf(-g));
+                        float silu = g * sig;
+                        float dsilu = sig * (1.0f + g * (1.0f - sig));
+                        d_up[h]   = d_act[h] * silu;
+                        d_gate[h] = d_act[h] * up[t * H + h] * dsilu;
+                    }
+                }
+                for (size_t h = 0; h < H; ++h) {
+                    float dg = d_gate[h], du = d_up[h];
+                    for (size_t d = 0; d < D; ++d) {
+                        d_n2[d] += dg * wq_hd[h * D + d] + du * wq_up[h * D + d];
+                        wg[h * D + d] -= lr * dg * n2[t * D + d];
+                        wu[h * D + d] -= lr * du * n2[t * D + d];
+                    }
+                }
+                memcpy(dx_next + t * D, dy, D * sizeof(float));
+                bitnet_qat_rmsnorm_bwd(dx_next + t * D, nullptr, d_n2, r1 + t * D,
+                                       (const float*)lw->rms_ffn, D, c->rms_eps);
+                for (size_t d = 0; d < D; ++d) {
+                    float dr = dx_next[t * D + d];
+                    for (size_t c2 = 0; c2 < D; ++c2) {
+                        d_n1[c2] += dr * wq_dd[d * D + c2];
+                        wo[d * D + c2] -= lr * dr * n1[t * D + c2];
+                    }
+                }
+                bitnet_qat_rmsnorm_bwd(dx_next + t * D, nullptr, d_n1, cur_in + t * D,
+                                       (const float*)lw->rms_att, D, c->rms_eps);
+            }
+            memcpy(dx_cur, dx_next, T * D * sizeof(float));
+        }
+    }
+
+    for (size_t t = 0; t < T; ++t) {
+        int32_t tok = tokens[t];
+        if (tok >= 0 && (size_t)tok < V) {
+            for (size_t d = 0; d < D; ++d) {
+                model->tok_emb[(size_t)tok * D + d] -= lr * dx_cur[t * D + d];
+            }
+        }
+    }
+
+    free(d_an); free(d_act); free(d_gate); free(d_up); free(d_n2); free(d_n1);
+    free(layer_in); free(blk_n1); free(blk_at); free(blk_r1); free(blk_n2);
+    free(blk_gt); free(blk_up); free(blk_ac); free(blk_ac_n); free(final_x);
+    free(logits); free(dlogits); free(dx_cur); free(dx_next);
+    free(wq_dd); free(wq_hd); free(wq_up); free(wq_dh);
+    return total_loss;
 }
 
 /* --- Source: ae.c --- */

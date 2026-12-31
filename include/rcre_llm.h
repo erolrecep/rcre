@@ -37,8 +37,67 @@ typedef struct {
 typedef enum {
     RCRE_LLM_W_F32  = 0,
     RCRE_LLM_W_Q8_0 = 8,
-    RCRE_LLM_W_Q4_0 = 2
+    RCRE_LLM_W_Q4_0 = 2,
+    RCRE_LLM_W_I2_S = 36,
+    RCRE_LLM_W_TL1  = 37
 } RCRE_LLMWeightType;
+
+/* ========================================================================= */
+/* 1b. BitNet 1.58-bit Ternary Quantization (I2_S & Multiply-Free TL1 LUT)   */
+/* ========================================================================= */
+
+#define RCRE_QK_I2_S 128U
+
+typedef struct {
+    int8_t* q;
+    float   scale;
+    int32_t sum_q;
+    size_t  n;
+} RCRE_ActQ8;
+
+typedef struct {
+    uint8_t* data;
+    float    scale;
+    size_t   rows;
+    size_t   cols;
+    size_t   k_pairs_pad;
+    size_t   rows_pad;
+} RCRE_BitNetTL1Weight;
+
+void rcre_quantize_act_i8(const float* src, int8_t* dst_q, size_t n,
+                          float* out_scale, int32_t* out_sum_q);
+
+RCRE_NODISCARD size_t rcre_bitnet_i2_s_nbytes(size_t rows, size_t cols);
+RCRE_NODISCARD int rcre_quantize_i2_s(const float* src_f32, void* dst_i2_s,
+                                      size_t rows, size_t cols);
+RCRE_NODISCARD int rcre_dequantize_i2_s(const void* src_i2_s, float* dst_f32,
+                                        size_t rows, size_t cols);
+
+RCRE_NODISCARD size_t rcre_bitnet_tl1_nbytes(size_t rows, size_t cols,
+                                             size_t* out_rows_pad,
+                                             size_t* out_k_pairs_pad);
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_i2_s(const void* src_i2_s,
+                                                  size_t rows, size_t cols,
+                                                  RCRE_Arena* arena,
+                                                  RCRE_BitNetTL1Weight* out_tl1);
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_f32(const float* src_f32,
+                                                 size_t rows, size_t cols,
+                                                 RCRE_Arena* arena,
+                                                 RCRE_BitNetTL1Weight* out_tl1);
+RCRE_NODISCARD int rcre_bitnet_pack_tl1_from_hf_u8(const uint8_t* packed_u8,
+                                                   size_t packed_rows, size_t cols,
+                                                   float weight_scale,
+                                                   RCRE_Arena* arena,
+                                                   RCRE_BitNetTL1Weight* out_tl1);
+void rcre_bitnet_build_tl1_lut(const int8_t* x_q, size_t cols,
+                               size_t k_pairs_pad,
+                               uint8_t* lut_lo, uint8_t* lut_hi);
+
+void rcre_bitnet_gemv_i2_s(const void* w_i2_s, const float* x, float* y,
+                           size_t rows, size_t cols,
+                           RCRE_Arena* scratch, RCRE_ThreadPool* pool);
+void rcre_bitnet_gemv_tl1(const RCRE_BitNetTL1Weight* w_tl1, const float* x,
+                          float* y, RCRE_Arena* scratch, RCRE_ThreadPool* pool);
 
 void rcre_quantize_q8_0(const float* src, void* dst_blocks, size_t n);
 void rcre_dequantize_q8_0(const void* src_blocks, float* dst, size_t n);
@@ -47,6 +106,10 @@ void rcre_dequantize_q4_0(const void* src_blocks, float* dst, size_t n);
 
 RCRE_NODISCARD float rcre_vec_dot_q8_0(const void* q8_blocks, const float* f32_x, size_t n);
 RCRE_NODISCARD float rcre_vec_dot_q4_0(const void* q4_blocks, const float* f32_x, size_t n);
+
+void rcre_llm_gemv_q8_0_fast(const void* q8_w, const float* x, float* y,
+                             size_t rows, size_t cols,
+                             RCRE_Arena* scratch, RCRE_ThreadPool* pool);
 
 void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const float* x,
                          float* y, size_t rows, size_t cols, RCRE_ThreadPool* pool);
@@ -58,7 +121,10 @@ void rcre_llm_gemv_quant(RCRE_LLMWeightType wtype, const void* w_data, const flo
 void rcre_llm_rmsnorm(float* out, const float* x, const float* weight, size_t n, float eps);
 void rcre_llm_rope(float* q, float* k, size_t n_heads, size_t n_kv_heads,
                    size_t head_dim, size_t pos, float theta_base);
+void rcre_llm_rope_neox(float* q, float* k, size_t n_heads, size_t n_kv_heads,
+                        size_t head_dim, size_t pos, float theta_base);
 void rcre_llm_swiglu(float* out, const float* gate, const float* up, size_t n);
+void rcre_llm_relu2_glu(float* out, const float* gate, const float* up, size_t n);
 
 /**
  * @brief Flash-Attention style single-query online softmax attention over KV cache.
@@ -107,8 +173,11 @@ typedef enum {
     RCRE_QTYPE_I16  = 25,
     RCRE_QTYPE_I32  = 26,
     RCRE_QTYPE_I64  = 27,
-    RCRE_QTYPE_F64  = 28,
-    RCRE_QTYPE_BF16 = 30
+    RCRE_QTYPE_F64   = 28,
+    RCRE_QTYPE_BF16  = 30,
+    RCRE_QTYPE_TQ1_0 = 34,
+    RCRE_QTYPE_TQ2_0 = 35,
+    RCRE_QTYPE_I2_S  = 36
 } RCRE_QuantType;
 
 typedef struct {
@@ -263,6 +332,9 @@ typedef struct {
     size_t max_seq_len;
     float  rms_eps;
     float  rope_theta;
+    /* BitNet b1.58 extensions (zero-initialized = standard LLaMA) */
+    bool   use_subln;
+    bool   use_relu2;
 } RCRE_LlamaConfig;
 
 typedef struct {
@@ -276,6 +348,16 @@ typedef struct {
     void*              w_gate;     /* [hidden_dim, dim] */
     void*              w_up;       /* [hidden_dim, dim] */
     void*              w_down;     /* [dim, hidden_dim] */
+    /* BitNet b1.58 SubLN & optional per-projection weight types */
+    void*              rms_attn_sub; /* [dim] float or NULL */
+    void*              rms_ffn_sub;  /* [hidden_dim] float or NULL */
+    RCRE_LLMWeightType wtype_q;
+    RCRE_LLMWeightType wtype_k;
+    RCRE_LLMWeightType wtype_v;
+    RCRE_LLMWeightType wtype_o;
+    RCRE_LLMWeightType wtype_gate;
+    RCRE_LLMWeightType wtype_up;
+    RCRE_LLMWeightType wtype_down;
 } RCRE_LlamaLayerWeights;
 
 typedef struct {
@@ -304,6 +386,7 @@ typedef struct {
     float*           logits;
     float*           key_cache;   /* [n_layers, max_seq_len, kv_dim] */
     float*           value_cache; /* [n_layers, max_seq_len, kv_dim] */
+    RCRE_Arena*      scratch;     /* Reusable BitNet A8/TL1 LUT scratchpad */
 } RCRE_LlamaState;
 
 typedef struct {
@@ -367,6 +450,18 @@ RCRE_NODISCARD float rcre_llama_train_step_f32(
     float lr,
     bool bf16_activations,
     bool grad_checkpoint
+);
+
+/**
+ * @brief Trains a tiny FP32-master BitNet b1.58 model step using
+ *        Straight-Through Estimator (STE) ternary weight + A8 activation
+ *        quantization (with optional SubLN & ReLU^2 FFN). Returns CE loss.
+ */
+RCRE_NODISCARD float rcre_bitnet_qat_step_f32(
+    RCRE_LlamaModel* model,
+    const int32_t* tokens,
+    size_t seq_len,
+    float lr
 );
 
 /* --- Sharded Binary Token Streamer (mmap rotating shard files) --- */

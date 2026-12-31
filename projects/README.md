@@ -26,6 +26,7 @@ Unlike the unit benchmarks in `examples/`, each project here is a fully function
 | **`rcre-server-bench`** | [`rcre_server_vs_go_benchmark/`](rcre_server_vs_go_benchmark/) | High-performance C23 HTTP/1.1 kqueue reactor vs Go 1.27 web server benchmark | Zero-malloc SPSC kqueue reactor, BM25 Index, GBDT Inference, Arena Allocator |
 | **`rcre-cam-stream`** | [`rcre_cam_stream/`](rcre_cam_stream/) | Zero-copy camera stream & live studio with GPU shaders & lock-free SPSC ring buffer | SPSC Atomic Ring, AVFoundation/V4L2 HAL, OpenGL 3.3 Fragment Filters, Snapshot Codec |
 | **`rcre-img`** | [`rcre-img/`](rcre-img/) | Zero-dependency C23 zero-dependency raster image engine, CLI, strip-streaming DAG & 55.3 KB WASM SIMD128 studio | RGBA-in-Register NEON/WASM SIMD, 16 GM Filters, Separable Blur, Strip Streaming, e-Means Palette, EXIF, QR, Sixel/Kitty |
+| **`rcre-bitnet`** | [`rcre_bitnet/`](rcre_bitnet/) | Native **BitNet b1.58-2B-4T** 1.58-bit ternary LLM inference & STE QAT engine (CPU `TL1` + Apple Metal GPU) | `W1.58A8`, `I2_S` SDOT, Multiply-Free `TL1` LUT, Single-CB Metal (`205.4 tok/s`), `Q8_0` Head, `F16` KV, Llama-3 128K BPE |
 
 ---
 
@@ -489,6 +490,45 @@ make project_img_wasm      # Build web/rcre_img.wasm (55.3 KB gzip)
 ```
 
 For full architecture diagrams, copy-pasteable recipes, measured benchmarks, and the interactive browser studio guide, see [**`docs/image_engine.md`**](../docs/image_engine.md) and [`projects/rcre-img/README.md`](rcre-img/README.md).
+
+---
+
+## 17. `rcre-bitnet` (Native 1.58-bit Ternary LLM Inference & QAT Engine)
+
+A zero-dependency ISO C23 native **BitNet b1.58-2B-4T** inference and QAT training engine built on RCRE's dynamic HAL (`I2_S` SDOT + multiply-free `TL1` 16-row tiled LUT kernels), `RCRE_Arena` linear scratchpad, and optional single-`MTLCommandBuffer` Apple Metal GPU backend.
+
+### Key Capabilities
+* **Exact 1.58-bit Ternary Math (`W1.58A8`)**: Ternary weights `{-1, 0, +1}` with per-token dynamic `int8` absmax activation quantization, **SubLN** (`attn_sub_norm`, `ffn_sub_norm`), **Squared-ReLU GLU**, and **NeoX `rotate_half` RoPE**.
+* **Dual Zero-Dependency SIMD Backends**: 4-way interleaved `I2_S` (`vdotq_s32` / AVX2) and multiply-free 16-row tiled `TL1` LUT (`vqtbl1q_u8` / `_mm_shuffle_epi8` / `i8x16.swizzle`) with `B=8` batched CPU prefill.
+* **Single-CommandBuffer Apple Metal GPU Engine**: 10 MSL compute kernels with `BM=4` tiled ternary prefill and fused `ReLU²` + SubLN + `A8` quantization delivering word-for-word greedy parity with CPU `TL1`.
+* **Dual Weight Loaders & Low-Memory Layout**: Hugging Face SafeTensors directory and GGUF v2/v3 (`TQ1_0`/`TQ2_0`/`I2_S`), keeping `BF16` embeddings (`626.2 MB`), `Q8_0` tied `lm_head` (`332.7 MB`), and `F16` KV-cache (`300.0 MB` @ 4096 ctx) alongside the `496.9 MB` 2-bpw ternary body.
+* **Pure-C23 Llama-3 128K BPE Tokenizer & Chat Template**: Loads `tokenizer.json` directly (128,000 vocab, 280,147 merges, 256 added tokens) with exact BitNet chat formatting.
+* **Native STE QAT Trainer**: Straight-Through Estimator `BitLinear` training step (`rcre_bitnet_qat_step_f32`) for training tiny 1.58-bit models in pure C23.
+
+### Verified Apple M5 Max Summary (`microsoft/bitnet-b1.58-2B-4T`)
+
+| Metric | CPU (`TL1` + `Q8_0` SDOT + `F16` KV) | Apple Metal GPU (Single-CB `I2` + `BM=4` + `F16` KV) | Speedup |
+| :--- | :---: | :---: | :---: |
+| **Prefill (64 tok)** | `114.3 tok/s` (`560.0 ms`) | **`588.0 tok/s` (`108.8 ms`)** | **`5.14×`** |
+| **Decode (short ctx 6–25)** | `51.6 tok/s` | **`205.4 tok/s`** (`4.87 ms/tok`) | **`3.98×`** |
+| **Decode (ctx 64–191)** | `45.4 tok/s` (`22.05 ms/tok`) | **`132.8 tok/s`** (`7.53 ms/tok`) | **`2.93×`** |
+
+### Quick Start
+```bash
+# Build, run parity + decode demo, QAT smoke test, projection benchmark & sanitizers:
+make project_bitnet_build
+make project_bitnet_demo
+make project_bitnet_test
+make project_bitnet_bench
+make project_bitnet_san
+
+# Run against local microsoft/bitnet-b1.58-2B-4T weights (Metal GPU or CPU TL1):
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --gpu --prompt "The capital of France is" --max-tokens 20 --verify-logits
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --cpu --chat --prompt "Explain what 1.58-bit quantization is in two sentences." --max-tokens 64
+./projects/rcre_bitnet/rcre-bitnet --model-dir projects/rcre_bitnet/models/bitnet-b1.58-2B-4T --bench-e2e
+```
+
+For full benchmarks, parity verification details, and GGUF usage, see [`projects/rcre_bitnet/README.md`](rcre_bitnet/README.md).
 
 
 

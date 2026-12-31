@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Native BitNet b1.58 1.58-bit Ternary Core & HAL (`src/transformer/bitnet.c`, `src/hal/kernels_*.c`, `include/rcre_llm.h`)**:
+  - Added `dot_i2_i8` and multiply-free `gemv_tl1_i8` HAL SIMD kernels across ARM NEON (`vdotq_s32` / `vqtbl1q_u8`), x86 AVX2, WASM SIMD128, and scalar backends.
+  - Implemented `W1.58A8` per-token dynamic `int8` activation quantizer, 4-way interleaved 128-weight `I2_S` and 16-row tiled `TL1` packers, SubLN (`rms_attn_sub`/`rms_ffn_sub`), Squared-ReLU GLU, NeoX `rotate_half` RoPE, fast NEON `Q8_0×Q8_0` SDOT GEMV, GGUF `TQ1_0`/`TQ2_0`/`I2_S` support, and Straight-Through Estimator QAT (`rcre_bitnet_qat_step_f32`).
+  - Added unit test suite (`tests/test_bitnet.c`, 15,761 assertions, ASan/UBSan clean) and 30-layer projection benchmark (`benchmarks/bench_bitnet.c`, `79.4 tok/s` / `12.15×` vs F32 HAL on Apple M5 Max).
+- **Turnkey Production Project 17: `rcre-bitnet` (`projects/rcre_bitnet/`)**:
+  - End-to-end native `microsoft/bitnet-b1.58-2B-4T` inference and QAT CLI with SafeTensors & GGUF loaders, `BF16` embeddings (`626.2 MB`), `Q8_0` tied `lm_head` (`332.7 MB`), `F16` KV-cache (`300.0 MB` @ 4096 ctx), `B=8` batched `TL1` CPU prefill (`114.3 tok/s`), pure-C23 Llama-3 128K BPE tokenizer + chat template, and single-CommandBuffer Apple Metal GPU engine (`205.4 tok/s` short-ctx decode, `588.0 tok/s` prefill on Apple M5 Max, 0-malloc decode hot path).
+
+---
+
 ## [2.7.1] - 2026-11-28
 
 ### Added

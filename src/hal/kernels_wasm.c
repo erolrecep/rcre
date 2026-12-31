@@ -435,4 +435,58 @@ void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+int32_t rcre_wasm_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    return rcre_scalar_dot_i2_i8(w_i2_s, x_q, n, sum_x);
+}
+
+void rcre_wasm_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const v128_t mask0f = wasm_u8x16_splat(0x0FU);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        v128_t acc0 = wasm_i32x4_splat(0), acc1 = wasm_i32x4_splat(0);
+        v128_t acc2 = wasm_i32x4_splat(0), acc3 = wasm_i32x4_splat(0);
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            v128_t s_lo = wasm_i16x8_splat(0), s_hi = wasm_i16x8_splat(0);
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                v128_t w = wasm_v128_load(wp);
+                v128_t i0 = wasm_v128_and(w, mask0f);
+                v128_t i1 = wasm_u8x16_shr(w, 4);
+                v128_t lo0 = wasm_i8x16_swizzle(wasm_v128_load(lp), i0);
+                v128_t hi0 = wasm_i8x16_swizzle(wasm_v128_load(hp), i0);
+                v128_t lo1 = wasm_i8x16_swizzle(wasm_v128_load(lp + 16U), i1);
+                v128_t hi1 = wasm_i8x16_swizzle(wasm_v128_load(hp + 16U), i1);
+                s_lo = wasm_i16x8_add(s_lo, wasm_i8x16_shuffle(lo0, hi0, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23));
+                s_hi = wasm_i16x8_add(s_hi, wasm_i8x16_shuffle(lo0, hi0, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31));
+                s_lo = wasm_i16x8_add(s_lo, wasm_i8x16_shuffle(lo1, hi1, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23));
+                s_hi = wasm_i16x8_add(s_hi, wasm_i8x16_shuffle(lo1, hi1, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31));
+            }
+            acc0 = wasm_i32x4_add(acc0, wasm_i32x4_extend_low_i16x8(s_lo));
+            acc1 = wasm_i32x4_add(acc1, wasm_i32x4_extend_high_i16x8(s_lo));
+            acc2 = wasm_i32x4_add(acc2, wasm_i32x4_extend_low_i16x8(s_hi));
+            acc3 = wasm_i32x4_add(acc3, wasm_i32x4_extend_high_i16x8(s_hi));
+            pp += chunk;
+        }
+        int32_t tmp[16];
+        wasm_v128_store(tmp +  0, acc0);
+        wasm_v128_store(tmp +  4, acc1);
+        wasm_v128_store(tmp +  8, acc2);
+        wasm_v128_store(tmp + 12, acc3);
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
+    }
+}
+
 #endif /* __wasm_simd128__ */

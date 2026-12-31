@@ -1509,6 +1509,14 @@ typedef float (*rcre_dot_fn)(const float* x, const float* y, size_t n);
 
 typedef int32_t (*rcre_dot_i8_fn)(const int8_t* x, const int8_t* y, size_t n);
 
+typedef int32_t (*rcre_dot_i2_i8_fn)(const uint8_t* w_i2_s, const int8_t* x_q,
+                                     size_t n, int32_t sum_x);
+
+typedef void (*rcre_gemv_tl1_i8_fn)(size_t rows, size_t k_pairs_pad,
+                                    const uint8_t* w_tl1,
+                                    const uint8_t* lut_lo, const uint8_t* lut_hi,
+                                    float scale, float* y);
+
 typedef void (*rcre_gemm_i8_fn)(size_t M, size_t N, size_t K,
                                 const int8_t* A, size_t lda,
                                 const int8_t* B, size_t ldb,
@@ -1608,6 +1616,9 @@ typedef struct RCRE_HalDispatch {
     /* BLIS-style packed & transposed GEMM extensions (ABI-appended) */
     rcre_gemm_f32_ex_fn    gemm_f32_ex;
     rcre_gemm_f64_ex_fn    gemm_f64_ex;
+    /* BitNet 1.58-bit ternary I2_S & multiply-free TL1 LUT kernels */
+    rcre_dot_i2_i8_fn      dot_i2_i8;
+    rcre_gemv_tl1_i8_fn    gemv_tl1_i8;
 } RCRE_HalDispatch;
 
 extern RCRE_HalDispatch rcre_hal;
@@ -3495,6 +3506,14 @@ float rcre_scalar_dot_f32(const float* x, const float* y, size_t n);
 
 int32_t rcre_scalar_dot_i8(const int8_t* x, const int8_t* y, size_t n);
 
+int32_t rcre_scalar_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                              size_t n, int32_t sum_x);
+
+void rcre_scalar_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                             const uint8_t* w_tl1,
+                             const uint8_t* lut_lo, const uint8_t* lut_hi,
+                             float scale, float* y);
+
 void rcre_scalar_gemm_i8(size_t M, size_t N, size_t K,
                          const int8_t* A, size_t lda,
                          const int8_t* B, size_t ldb,
@@ -3562,6 +3581,17 @@ void rcre_neon_gemv_f32(size_t M, size_t K, float alpha,
 float rcre_neon_dot_f32(const float* x, const float* y, size_t n);
 
 int32_t rcre_neon_dot_i8(const int8_t* x, const int8_t* y, size_t n);
+
+int32_t rcre_neon_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x);
+#if RCRE_BUILD_ARM_DOTPROD
+int32_t rcre_neon_dot_i2_i8_sdot(const uint8_t* w_i2_s, const int8_t* x_q,
+                                 size_t n, int32_t sum_x);
+#endif
+void rcre_neon_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y);
 
 void rcre_neon_gemm_i8(size_t M, size_t N, size_t K,
                        const int8_t* A, size_t lda,
@@ -3703,6 +3733,13 @@ float rcre_avx2_dot_f32(const float* x, const float* y, size_t n);
 
 int32_t rcre_avx2_dot_i8(const int8_t* x, const int8_t* y, size_t n);
 
+int32_t rcre_avx2_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x);
+void rcre_avx2_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y);
+
 void rcre_avx2_gemm_i8(size_t M, size_t N, size_t K,
                        const int8_t* A, size_t lda,
                        const int8_t* B, size_t ldb,
@@ -3771,6 +3808,12 @@ size_t rcre_wasm_find_substr(const uint8_t* hay, size_t hay_len,
                              const uint8_t* needle, size_t needle_len);
 void rcre_wasm_ascii_to_lower(const uint8_t* src, uint8_t* dst, size_t len);
 void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len);
+int32_t rcre_wasm_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x);
+void rcre_wasm_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y);
 #endif
 
 #endif /* RCRE_HAL_INTERNAL_H */
@@ -5011,6 +5054,72 @@ void rcre_scalar_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     for (size_t i = 0; i < len; ++i) {
         uint8_t c = src[i];
         dst[i] = ((uint8_t)(c - (uint8_t)'a') <= 25U) ? (uint8_t)(c & (uint8_t)~0x20U) : c;
+    }
+}
+
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Reference Kernels    */
+/* ========================================================================= */
+
+int32_t rcre_scalar_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                              size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+    int32_t acc = 0;
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    }
+    if (i < n) {
+        size_t rem = n - i;
+        const int8_t* xp = x_q + i;
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            if (j +  0U < rem) acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            if (j + 32U < rem) acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            if (j + 64U < rem) acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            if (j + 96U < rem) acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    }
+    return acc;
+}
+
+void rcre_scalar_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                             const uint8_t* w_tl1,
+                             const uint8_t* lut_lo, const uint8_t* lut_hi,
+                             float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        int32_t acc[16] = {0};
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        for (size_t pp = 0; pp < num_pp; ++pp, wp += 16U, lp += 32U, hp += 32U) {
+            for (size_t r = 0; r < 16U; ++r) {
+                uint8_t byte = wp[r];
+                uint8_t i0 = byte & 0x0FU;
+                uint8_t i1 = byte >> 4U;
+                int16_t v0 = (int16_t)((uint16_t)lp[i0] | ((uint16_t)hp[i0] << 8));
+                int16_t v1 = (int16_t)((uint16_t)lp[16U + i1] | ((uint16_t)hp[16U + i1] << 8));
+                acc[r] += (int32_t)v0 + (int32_t)v1;
+            }
+        }
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) {
+            y[r0 + r] = (float)acc[r] * scale;
+        }
     }
 }
 
@@ -6586,6 +6695,172 @@ void rcre_neon_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Kernels (ARM NEON)   */
+/* ========================================================================= */
+
+static inline int32_t neon_i2_s_tail(const uint8_t* wp, const int8_t* xp, size_t rem) {
+    static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+    int32_t acc = 0;
+    for (size_t j = 0; j < 32U; ++j) {
+        uint8_t b = wp[j];
+        if (j +  0U < rem) acc += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+        if (j + 32U < rem) acc += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+        if (j + 64U < rem) acc += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+        if (j + 96U < rem) acc += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+    }
+    return acc;
+}
+
+static inline int8x16_t neon_i2_decode(uint8x16_t c, uint8x16_t v3, int8x16_t v1) {
+    uint8x16_t m3 = vceqq_u8(c, v3);
+    return vreinterpretq_s8_u8(vbicq_u8(vreinterpretq_u8_s8(vsubq_s8(vreinterpretq_s8_u8(c), v1)), m3));
+}
+
+int32_t rcre_neon_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const uint8x16_t v3 = vdupq_n_u8(3);
+    const int8x16_t  v1 = vdupq_n_s8(1);
+    int32x4_t acc = vdupq_n_s32(0);
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        for (size_t half = 0; half < 2U; ++half) {
+            uint8x16_t b = vld1q_u8(wp + half * 16U);
+            int8x16_t w0 = neon_i2_decode(vshrq_n_u8(b, 6), v3, v1);
+            int8x16_t w1 = neon_i2_decode(vandq_u8(vshrq_n_u8(b, 4), v3), v3, v1);
+            int8x16_t w2 = neon_i2_decode(vandq_u8(vshrq_n_u8(b, 2), v3), v3, v1);
+            int8x16_t w3 = neon_i2_decode(vandq_u8(b, v3), v3, v1);
+            int8x16_t x0 = vld1q_s8(xp +  0U + half * 16U);
+            int8x16_t x1 = vld1q_s8(xp + 32U + half * 16U);
+            int8x16_t x2 = vld1q_s8(xp + 64U + half * 16U);
+            int8x16_t x3 = vld1q_s8(xp + 96U + half * 16U);
+            int16x8_t p = vmull_s8(vget_low_s8(w0), vget_low_s8(x0));
+            p = vmlal_s8(p, vget_high_s8(w0), vget_high_s8(x0));
+            p = vmlal_s8(p, vget_low_s8(w1), vget_low_s8(x1));
+            p = vmlal_s8(p, vget_high_s8(w1), vget_high_s8(x1));
+            p = vmlal_s8(p, vget_low_s8(w2), vget_low_s8(x2));
+            p = vmlal_s8(p, vget_high_s8(w2), vget_high_s8(x2));
+            p = vmlal_s8(p, vget_low_s8(w3), vget_low_s8(x3));
+            p = vmlal_s8(p, vget_high_s8(w3), vget_high_s8(x3));
+            acc = vpadalq_s16(acc, p);
+        }
+    }
+    int32_t sum = vaddvq_s32(acc);
+    if (i < n) sum += neon_i2_s_tail(wp, x_q + i, n - i);
+    return sum;
+}
+
+#if RCRE_BUILD_ARM_DOTPROD
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("+dotprod")))
+#endif
+int32_t rcre_neon_dot_i2_i8_sdot(const uint8_t* w_i2_s, const int8_t* x_q,
+                                 size_t n, int32_t sum_x) {
+    (void)sum_x;
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const uint8x16_t v3 = vdupq_n_u8(3);
+    const int8x16_t  v1 = vdupq_n_s8(1);
+    int32x4_t acc0 = vdupq_n_s32(0), acc1 = vdupq_n_s32(0);
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        uint8x16_t b0 = vld1q_u8(wp);
+        uint8x16_t b1 = vld1q_u8(wp + 16U);
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vshrq_n_u8(b0, 6), v3, v1), vld1q_s8(xp +  0U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vshrq_n_u8(b1, 6), v3, v1), vld1q_s8(xp + 16U));
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vandq_u8(vshrq_n_u8(b0, 4), v3), v3, v1), vld1q_s8(xp + 32U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vandq_u8(vshrq_n_u8(b1, 4), v3), v3, v1), vld1q_s8(xp + 48U));
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vandq_u8(vshrq_n_u8(b0, 2), v3), v3, v1), vld1q_s8(xp + 64U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vandq_u8(vshrq_n_u8(b1, 2), v3), v3, v1), vld1q_s8(xp + 80U));
+        acc0 = vdotq_s32(acc0, neon_i2_decode(vandq_u8(b0, v3), v3, v1), vld1q_s8(xp +  96U));
+        acc1 = vdotq_s32(acc1, neon_i2_decode(vandq_u8(b1, v3), v3, v1), vld1q_s8(xp + 112U));
+    }
+    int32_t sum = vaddvq_s32(vaddq_s32(acc0, acc1));
+    if (i < n) sum += neon_i2_s_tail(wp, x_q + i, n - i);
+    return sum;
+}
+#endif
+
+void rcre_neon_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const uint8x16_t mask0f = vdupq_n_u8(0x0FU);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        int32x4_t acc0 = vdupq_n_s32(0), acc1 = vdupq_n_s32(0);
+        int32x4_t acc2 = vdupq_n_s32(0), acc3 = vdupq_n_s32(0);
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            int16x8_t s_lo = vdupq_n_s16(0);
+            int16x8_t s_hi = vdupq_n_s16(0);
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                uint8x16_t w = vld1q_u8(wp);
+                uint8x16_t i0 = vandq_u8(w, mask0f);
+                uint8x16_t i1 = vshrq_n_u8(w, 4);
+#if defined(__aarch64__)
+                uint8x16_t lo0 = vqtbl1q_u8(vld1q_u8(lp), i0);
+                uint8x16_t hi0 = vqtbl1q_u8(vld1q_u8(hp), i0);
+                uint8x16_t lo1 = vqtbl1q_u8(vld1q_u8(lp + 16U), i1);
+                uint8x16_t hi1 = vqtbl1q_u8(vld1q_u8(hp + 16U), i1);
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo0, hi0)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo0, hi0)));
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo1, hi1)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo1, hi1)));
+#else
+                uint8x8x2_t tl0 = { { vld1_u8(lp), vld1_u8(lp + 8) } };
+                uint8x8x2_t th0 = { { vld1_u8(hp), vld1_u8(hp + 8) } };
+                uint8x8x2_t tl1 = { { vld1_u8(lp + 16), vld1_u8(lp + 24) } };
+                uint8x8x2_t th1 = { { vld1_u8(hp + 16), vld1_u8(hp + 24) } };
+                uint8x16_t lo0 = vcombine_u8(vtbl2_u8(tl0, vget_low_u8(i0)), vtbl2_u8(tl0, vget_high_u8(i0)));
+                uint8x16_t hi0 = vcombine_u8(vtbl2_u8(th0, vget_low_u8(i0)), vtbl2_u8(th0, vget_high_u8(i0)));
+                uint8x16_t lo1 = vcombine_u8(vtbl2_u8(tl1, vget_low_u8(i1)), vtbl2_u8(tl1, vget_high_u8(i1)));
+                uint8x16_t hi1 = vcombine_u8(vtbl2_u8(th1, vget_low_u8(i1)), vtbl2_u8(th1, vget_high_u8(i1)));
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo0, hi0)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo0, hi0)));
+                s_lo = vaddq_s16(s_lo, vreinterpretq_s16_u8(vzip1q_u8(lo1, hi1)));
+                s_hi = vaddq_s16(s_hi, vreinterpretq_s16_u8(vzip2q_u8(lo1, hi1)));
+#endif
+            }
+            acc0 = vaddw_s16(acc0, vget_low_s16(s_lo));
+            acc1 = vaddw_s16(acc1, vget_high_s16(s_lo));
+            acc2 = vaddw_s16(acc2, vget_low_s16(s_hi));
+            acc3 = vaddw_s16(acc3, vget_high_s16(s_hi));
+            pp += chunk;
+        }
+
+        size_t r0 = rb << 4U;
+        if (r0 + 16U <= rows) {
+            float32x4_t vs = vdupq_n_f32(scale);
+            vst1q_f32(y + r0 +  0U, vmulq_f32(vcvtq_f32_s32(acc0), vs));
+            vst1q_f32(y + r0 +  4U, vmulq_f32(vcvtq_f32_s32(acc1), vs));
+            vst1q_f32(y + r0 +  8U, vmulq_f32(vcvtq_f32_s32(acc2), vs));
+            vst1q_f32(y + r0 + 12U, vmulq_f32(vcvtq_f32_s32(acc3), vs));
+        } else {
+            int32_t tmp[16];
+            vst1q_s32(tmp +  0, acc0);
+            vst1q_s32(tmp +  4, acc1);
+            vst1q_s32(tmp +  8, acc2);
+            vst1q_s32(tmp + 12, acc3);
+            size_t lim = rows - r0;
+            for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
+        }
+    }
+}
+
 #endif /* __ARM_NEON || __aarch64__ */
 
 /* --- Source: kernels_avx2.c --- */
@@ -7466,6 +7741,114 @@ void rcre_avx2_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     for (; i < len; ++i) {
         uint8_t c = src[i];
         dst[i] = ((uint8_t)(c - (uint8_t)'a') <= 25U) ? (uint8_t)(c & (uint8_t)~0x20U) : c;
+    }
+}
+
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Kernels (x86 AVX2)   */
+/* ========================================================================= */
+
+static inline __m256i avx2_i2_u8_fix(__m256i c, __m256i v3, __m256i v2) {
+    return _mm256_xor_si256(c, _mm256_and_si256(_mm256_cmpeq_epi8(c, v3), v2));
+}
+
+int32_t rcre_avx2_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const __m256i v3 = _mm256_set1_epi8(3);
+    const __m256i v2 = _mm256_set1_epi8(2);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    __m256i acc = _mm256_setzero_si256();
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        __m256i b = _mm256_loadu_si256((const __m256i*)wp);
+        __m256i u0 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 6), v3), v3, v2);
+        __m256i u1 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 4), v3), v3, v2);
+        __m256i u2 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 2), v3), v3, v2);
+        __m256i u3 = avx2_i2_u8_fix(_mm256_and_si256(b, v3), v3, v2);
+        __m256i p0 = _mm256_maddubs_epi16(u0, _mm256_loadu_si256((const __m256i*)(xp +  0U)));
+        __m256i p1 = _mm256_maddubs_epi16(u1, _mm256_loadu_si256((const __m256i*)(xp + 32U)));
+        __m256i p2 = _mm256_maddubs_epi16(u2, _mm256_loadu_si256((const __m256i*)(xp + 64U)));
+        __m256i p3 = _mm256_maddubs_epi16(u3, _mm256_loadu_si256((const __m256i*)(xp + 96U)));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p0, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p1, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p2, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p3, ones16));
+    }
+    __m128i lo = _mm256_castsi256_si128(acc);
+    __m128i hi = _mm256_extracti128_si256(acc, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_hadd_epi32(s, s);
+    s = _mm_hadd_epi32(s, s);
+    int32_t total = _mm_cvtsi128_si32(s);
+    if (i < n) {
+        size_t rem = n - i;
+        const int8_t* xp = x_q + i;
+        int32_t rem_x = 0;
+        static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+        for (size_t k = 0; k < rem; ++k) rem_x += (int32_t)xp[k];
+        total -= (sum_x - rem_x);
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            if (j +  0U < rem) total += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            if (j + 32U < rem) total += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            if (j + 64U < rem) total += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            if (j + 96U < rem) total += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    } else {
+        total -= sum_x;
+    }
+    return total;
+}
+
+void rcre_avx2_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const __m128i mask0f = _mm_set1_epi8(0x0F);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        __m128i acc0 = _mm_setzero_si128(), acc1 = _mm_setzero_si128();
+        __m128i acc2 = _mm_setzero_si128(), acc3 = _mm_setzero_si128();
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            __m128i s_lo = _mm_setzero_si128(), s_hi = _mm_setzero_si128();
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                __m128i w = _mm_loadu_si128((const __m128i*)wp);
+                __m128i i0 = _mm_and_si128(w, mask0f);
+                __m128i i1 = _mm_and_si128(_mm_srli_epi16(w, 4), mask0f);
+                __m128i lo0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)lp), i0);
+                __m128i hi0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)hp), i0);
+                __m128i lo1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(lp + 16U)), i1);
+                __m128i hi1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(hp + 16U)), i1);
+                s_lo = _mm_add_epi16(s_lo, _mm_unpacklo_epi8(lo0, hi0));
+                s_hi = _mm_add_epi16(s_hi, _mm_unpackhi_epi8(lo0, hi0));
+                s_lo = _mm_add_epi16(s_lo, _mm_unpacklo_epi8(lo1, hi1));
+                s_hi = _mm_add_epi16(s_hi, _mm_unpackhi_epi8(lo1, hi1));
+            }
+            acc0 = _mm_add_epi32(acc0, _mm_cvtepi16_epi32(s_lo));
+            acc1 = _mm_add_epi32(acc1, _mm_cvtepi16_epi32(_mm_srli_si128(s_lo, 8)));
+            acc2 = _mm_add_epi32(acc2, _mm_cvtepi16_epi32(s_hi));
+            acc3 = _mm_add_epi32(acc3, _mm_cvtepi16_epi32(_mm_srli_si128(s_hi, 8)));
+            pp += chunk;
+        }
+        int32_t tmp[16];
+        _mm_storeu_si128((__m128i*)(tmp +  0), acc0);
+        _mm_storeu_si128((__m128i*)(tmp +  4), acc1);
+        _mm_storeu_si128((__m128i*)(tmp +  8), acc2);
+        _mm_storeu_si128((__m128i*)(tmp + 12), acc3);
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
     }
 }
 
@@ -8493,6 +8876,60 @@ void rcre_wasm_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+int32_t rcre_wasm_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    return rcre_scalar_dot_i2_i8(w_i2_s, x_q, n, sum_x);
+}
+
+void rcre_wasm_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const v128_t mask0f = wasm_u8x16_splat(0x0FU);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        v128_t acc0 = wasm_i32x4_splat(0), acc1 = wasm_i32x4_splat(0);
+        v128_t acc2 = wasm_i32x4_splat(0), acc3 = wasm_i32x4_splat(0);
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            v128_t s_lo = wasm_i16x8_splat(0), s_hi = wasm_i16x8_splat(0);
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                v128_t w = wasm_v128_load(wp);
+                v128_t i0 = wasm_v128_and(w, mask0f);
+                v128_t i1 = wasm_u8x16_shr(w, 4);
+                v128_t lo0 = wasm_i8x16_swizzle(wasm_v128_load(lp), i0);
+                v128_t hi0 = wasm_i8x16_swizzle(wasm_v128_load(hp), i0);
+                v128_t lo1 = wasm_i8x16_swizzle(wasm_v128_load(lp + 16U), i1);
+                v128_t hi1 = wasm_i8x16_swizzle(wasm_v128_load(hp + 16U), i1);
+                s_lo = wasm_i16x8_add(s_lo, wasm_i8x16_shuffle(lo0, hi0, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23));
+                s_hi = wasm_i16x8_add(s_hi, wasm_i8x16_shuffle(lo0, hi0, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31));
+                s_lo = wasm_i16x8_add(s_lo, wasm_i8x16_shuffle(lo1, hi1, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23));
+                s_hi = wasm_i16x8_add(s_hi, wasm_i8x16_shuffle(lo1, hi1, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31));
+            }
+            acc0 = wasm_i32x4_add(acc0, wasm_i32x4_extend_low_i16x8(s_lo));
+            acc1 = wasm_i32x4_add(acc1, wasm_i32x4_extend_high_i16x8(s_lo));
+            acc2 = wasm_i32x4_add(acc2, wasm_i32x4_extend_low_i16x8(s_hi));
+            acc3 = wasm_i32x4_add(acc3, wasm_i32x4_extend_high_i16x8(s_hi));
+            pp += chunk;
+        }
+        int32_t tmp[16];
+        wasm_v128_store(tmp +  0, acc0);
+        wasm_v128_store(tmp +  4, acc1);
+        wasm_v128_store(tmp +  8, acc2);
+        wasm_v128_store(tmp + 12, acc3);
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
+    }
+}
+
 #endif /* __wasm_simd128__ */
 
 /* --- Source: cpu_probe.c --- */
@@ -8952,7 +9389,10 @@ RCRE_HalDispatch rcre_hal = {
     .ascii_to_upper  = rcre_scalar_ascii_to_upper,
     /* BLIS-style packed & transposed GEMM extensions */
     .gemm_f32_ex     = rcre_scalar_gemm_f32_ex,
-    .gemm_f64_ex     = rcre_scalar_gemm_f64_ex
+    .gemm_f64_ex     = rcre_scalar_gemm_f64_ex,
+    /* BitNet 1.58-bit ternary I2_S & TL1 LUT kernels */
+    .dot_i2_i8       = rcre_scalar_dot_i2_i8,
+    .gemv_tl1_i8     = rcre_scalar_gemv_tl1_i8
 };
 
 /*
@@ -9017,6 +9457,14 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_neon_find_substr;
         rcre_hal.ascii_to_lower = rcre_neon_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_neon_ascii_to_upper;
+#if RCRE_BUILD_ARM_DOTPROD
+        rcre_hal.dot_i2_i8      = (feats & RCRE_CPU_FEAT_ARM_DOTPROD)
+                                    ? rcre_neon_dot_i2_i8_sdot
+                                    : rcre_neon_dot_i2_i8;
+#else
+        rcre_hal.dot_i2_i8      = rcre_neon_dot_i2_i8;
+#endif
+        rcre_hal.gemv_tl1_i8    = rcre_neon_gemv_tl1_i8;
         return;
     }
 #endif
@@ -9053,6 +9501,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_avx2_find_substr;
         rcre_hal.ascii_to_lower = rcre_avx2_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_avx2_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_avx2_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_avx2_gemv_tl1_i8;
         return;
     }
 #endif
@@ -9085,6 +9535,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_avx2_find_substr;
         rcre_hal.ascii_to_lower = rcre_avx2_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_avx2_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_avx2_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_avx2_gemv_tl1_i8;
         return;
     }
 #endif
@@ -9109,6 +9561,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_wasm_find_substr;
         rcre_hal.ascii_to_lower = rcre_wasm_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_wasm_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_wasm_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_wasm_gemv_tl1_i8;
         return;
     }
 #endif
@@ -9131,6 +9585,8 @@ static void rcre_hal_select_backend(void) {
     rcre_hal.ascii_to_upper = rcre_scalar_ascii_to_upper;
     rcre_hal.gemm_f32_ex    = rcre_scalar_gemm_f32_ex;
     rcre_hal.gemm_f64_ex    = rcre_scalar_gemm_f64_ex;
+    rcre_hal.dot_i2_i8      = rcre_scalar_dot_i2_i8;
+    rcre_hal.gemv_tl1_i8    = rcre_scalar_gemv_tl1_i8;
 }
 
 void rcre_hal_init(void) {

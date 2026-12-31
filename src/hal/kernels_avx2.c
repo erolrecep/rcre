@@ -880,6 +880,114 @@ void rcre_avx2_ascii_to_upper(const uint8_t* src, uint8_t* dst, size_t len) {
     }
 }
 
+/* ========================================================================= */
+/* BitNet 1.58-bit Ternary I2_S & Multiply-Free TL1 LUT Kernels (x86 AVX2)   */
+/* ========================================================================= */
+
+static inline __m256i avx2_i2_u8_fix(__m256i c, __m256i v3, __m256i v2) {
+    return _mm256_xor_si256(c, _mm256_and_si256(_mm256_cmpeq_epi8(c, v3), v2));
+}
+
+int32_t rcre_avx2_dot_i2_i8(const uint8_t* w_i2_s, const int8_t* x_q,
+                            size_t n, int32_t sum_x) {
+    if (!w_i2_s || !x_q || n == 0) return 0;
+    const __m256i v3 = _mm256_set1_epi8(3);
+    const __m256i v2 = _mm256_set1_epi8(2);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    __m256i acc = _mm256_setzero_si256();
+    size_t i = 0;
+    const uint8_t* wp = w_i2_s;
+    for (; i + 128U <= n; i += 128U, wp += 32U) {
+        const int8_t* xp = x_q + i;
+        __m256i b = _mm256_loadu_si256((const __m256i*)wp);
+        __m256i u0 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 6), v3), v3, v2);
+        __m256i u1 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 4), v3), v3, v2);
+        __m256i u2 = avx2_i2_u8_fix(_mm256_and_si256(_mm256_srli_epi16(b, 2), v3), v3, v2);
+        __m256i u3 = avx2_i2_u8_fix(_mm256_and_si256(b, v3), v3, v2);
+        __m256i p0 = _mm256_maddubs_epi16(u0, _mm256_loadu_si256((const __m256i*)(xp +  0U)));
+        __m256i p1 = _mm256_maddubs_epi16(u1, _mm256_loadu_si256((const __m256i*)(xp + 32U)));
+        __m256i p2 = _mm256_maddubs_epi16(u2, _mm256_loadu_si256((const __m256i*)(xp + 64U)));
+        __m256i p3 = _mm256_maddubs_epi16(u3, _mm256_loadu_si256((const __m256i*)(xp + 96U)));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p0, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p1, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p2, ones16));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p3, ones16));
+    }
+    __m128i lo = _mm256_castsi256_si128(acc);
+    __m128i hi = _mm256_extracti128_si256(acc, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_hadd_epi32(s, s);
+    s = _mm_hadd_epi32(s, s);
+    int32_t total = _mm_cvtsi128_si32(s);
+    if (i < n) {
+        size_t rem = n - i;
+        const int8_t* xp = x_q + i;
+        int32_t rem_x = 0;
+        static const int8_t k_trit[4] = { -1, 0, 1, 0 };
+        for (size_t k = 0; k < rem; ++k) rem_x += (int32_t)xp[k];
+        total -= (sum_x - rem_x);
+        for (size_t j = 0; j < 32U; ++j) {
+            uint8_t b = wp[j];
+            if (j +  0U < rem) total += (int32_t)k_trit[(b >> 6) & 3U] * (int32_t)xp[j +  0U];
+            if (j + 32U < rem) total += (int32_t)k_trit[(b >> 4) & 3U] * (int32_t)xp[j + 32U];
+            if (j + 64U < rem) total += (int32_t)k_trit[(b >> 2) & 3U] * (int32_t)xp[j + 64U];
+            if (j + 96U < rem) total += (int32_t)k_trit[ b       & 3U] * (int32_t)xp[j + 96U];
+        }
+    } else {
+        total -= sum_x;
+    }
+    return total;
+}
+
+void rcre_avx2_gemv_tl1_i8(size_t rows, size_t k_pairs_pad,
+                           const uint8_t* w_tl1,
+                           const uint8_t* lut_lo, const uint8_t* lut_hi,
+                           float scale, float* y) {
+    if (!w_tl1 || !lut_lo || !lut_hi || !y || rows == 0) return;
+    const __m128i mask0f = _mm_set1_epi8(0x0F);
+    size_t num_pp = k_pairs_pad >> 1U;
+    size_t num_rb = (rows + 15U) >> 4U;
+
+    for (size_t rb = 0; rb < num_rb; ++rb) {
+        __m128i acc0 = _mm_setzero_si128(), acc1 = _mm_setzero_si128();
+        __m128i acc2 = _mm_setzero_si128(), acc3 = _mm_setzero_si128();
+        const uint8_t* wp = w_tl1 + rb * num_pp * 16U;
+        const uint8_t* lp = lut_lo;
+        const uint8_t* hp = lut_hi;
+        size_t pp = 0;
+        while (pp < num_pp) {
+            size_t chunk = (num_pp - pp < 32U) ? (num_pp - pp) : 32U;
+            __m128i s_lo = _mm_setzero_si128(), s_hi = _mm_setzero_si128();
+            for (size_t c = 0; c < chunk; ++c, wp += 16U, lp += 32U, hp += 32U) {
+                __m128i w = _mm_loadu_si128((const __m128i*)wp);
+                __m128i i0 = _mm_and_si128(w, mask0f);
+                __m128i i1 = _mm_and_si128(_mm_srli_epi16(w, 4), mask0f);
+                __m128i lo0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)lp), i0);
+                __m128i hi0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)hp), i0);
+                __m128i lo1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(lp + 16U)), i1);
+                __m128i hi1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(hp + 16U)), i1);
+                s_lo = _mm_add_epi16(s_lo, _mm_unpacklo_epi8(lo0, hi0));
+                s_hi = _mm_add_epi16(s_hi, _mm_unpackhi_epi8(lo0, hi0));
+                s_lo = _mm_add_epi16(s_lo, _mm_unpacklo_epi8(lo1, hi1));
+                s_hi = _mm_add_epi16(s_hi, _mm_unpackhi_epi8(lo1, hi1));
+            }
+            acc0 = _mm_add_epi32(acc0, _mm_cvtepi16_epi32(s_lo));
+            acc1 = _mm_add_epi32(acc1, _mm_cvtepi16_epi32(_mm_srli_si128(s_lo, 8)));
+            acc2 = _mm_add_epi32(acc2, _mm_cvtepi16_epi32(s_hi));
+            acc3 = _mm_add_epi32(acc3, _mm_cvtepi16_epi32(_mm_srli_si128(s_hi, 8)));
+            pp += chunk;
+        }
+        int32_t tmp[16];
+        _mm_storeu_si128((__m128i*)(tmp +  0), acc0);
+        _mm_storeu_si128((__m128i*)(tmp +  4), acc1);
+        _mm_storeu_si128((__m128i*)(tmp +  8), acc2);
+        _mm_storeu_si128((__m128i*)(tmp + 12), acc3);
+        size_t r0 = rb << 4U;
+        size_t lim = (rows - r0 < 16U) ? (rows - r0) : 16U;
+        for (size_t r = 0; r < lim; ++r) y[r0 + r] = (float)tmp[r] * scale;
+    }
+}
+
 #if defined(RCRE_NEED_POP_AVX2)
   #if RCRE_NEED_POP_AVX2 == 2
     #pragma clang attribute pop

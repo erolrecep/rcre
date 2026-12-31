@@ -39,7 +39,10 @@ RCRE_HalDispatch rcre_hal = {
     .ascii_to_upper  = rcre_scalar_ascii_to_upper,
     /* BLIS-style packed & transposed GEMM extensions */
     .gemm_f32_ex     = rcre_scalar_gemm_f32_ex,
-    .gemm_f64_ex     = rcre_scalar_gemm_f64_ex
+    .gemm_f64_ex     = rcre_scalar_gemm_f64_ex,
+    /* BitNet 1.58-bit ternary I2_S & TL1 LUT kernels */
+    .dot_i2_i8       = rcre_scalar_dot_i2_i8,
+    .gemv_tl1_i8     = rcre_scalar_gemv_tl1_i8
 };
 
 /*
@@ -104,6 +107,14 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_neon_find_substr;
         rcre_hal.ascii_to_lower = rcre_neon_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_neon_ascii_to_upper;
+#if RCRE_BUILD_ARM_DOTPROD
+        rcre_hal.dot_i2_i8      = (feats & RCRE_CPU_FEAT_ARM_DOTPROD)
+                                    ? rcre_neon_dot_i2_i8_sdot
+                                    : rcre_neon_dot_i2_i8;
+#else
+        rcre_hal.dot_i2_i8      = rcre_neon_dot_i2_i8;
+#endif
+        rcre_hal.gemv_tl1_i8    = rcre_neon_gemv_tl1_i8;
         return;
     }
 #endif
@@ -140,6 +151,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_avx2_find_substr;
         rcre_hal.ascii_to_lower = rcre_avx2_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_avx2_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_avx2_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_avx2_gemv_tl1_i8;
         return;
     }
 #endif
@@ -172,6 +185,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_avx2_find_substr;
         rcre_hal.ascii_to_lower = rcre_avx2_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_avx2_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_avx2_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_avx2_gemv_tl1_i8;
         return;
     }
 #endif
@@ -196,6 +211,8 @@ static void rcre_hal_select_backend(void) {
         rcre_hal.find_substr    = rcre_wasm_find_substr;
         rcre_hal.ascii_to_lower = rcre_wasm_ascii_to_lower;
         rcre_hal.ascii_to_upper = rcre_wasm_ascii_to_upper;
+        rcre_hal.dot_i2_i8      = rcre_wasm_dot_i2_i8;
+        rcre_hal.gemv_tl1_i8    = rcre_wasm_gemv_tl1_i8;
         return;
     }
 #endif
@@ -218,6 +235,8 @@ static void rcre_hal_select_backend(void) {
     rcre_hal.ascii_to_upper = rcre_scalar_ascii_to_upper;
     rcre_hal.gemm_f32_ex    = rcre_scalar_gemm_f32_ex;
     rcre_hal.gemm_f64_ex    = rcre_scalar_gemm_f64_ex;
+    rcre_hal.dot_i2_i8      = rcre_scalar_dot_i2_i8;
+    rcre_hal.gemv_tl1_i8    = rcre_scalar_gemv_tl1_i8;
 }
 
 void rcre_hal_init(void) {

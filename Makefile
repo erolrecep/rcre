@@ -215,6 +215,7 @@ SRCS = src/core/arena.c \
        src/transformer/generate.c \
        src/transformer/gguf.c \
        src/transformer/llm.c \
+       src/transformer/bitnet.c \
        src/gen/ae.c \
        src/gen/vae.c \
        src/gen/diffusion.c \
@@ -303,7 +304,7 @@ EXAMPLE_BINS = $(addprefix bin/,$(EXAMPLES))
 
 .DEFAULT_GOAL := help
 
-.PHONY: default help prep all clean core lint-core-budget test-core bench_ir_fusion test test-sanitizers test-conformance lint-hygiene test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_gbdt_test project_gbdt_demo project_gbdt_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all
+.PHONY: default help prep all clean core lint-core-budget test-core bench_ir_fusion test test-sanitizers test-conformance lint-hygiene test-portable test-all test-fuzz test-http test-tsan test-mpi2 audit-tests bench bench_h5 bench_io bench_regression bench-regression bench_kv_cache bench_bitnet conformance-zarr profile bench_h6 bench_h7 bench_h8 examples dist docs up_docs sync_blog up_web_app webcam_test webcam_test_gui webcam_test_terminal webcam_test_dummy gbdt_test hnsw_test mlp_train gpt_demo gpt_train sparse_bench project_lens_test project_lens_demo project_facex_test project_facex_demo project_mobilenet_test project_mobilenet_demo project_perf_test project_perf_demo project_perf_bench project_sr_test project_sr_demo project_wavelet_test project_wavelet_demo project_gbdt_test project_gbdt_demo project_gbdt_bench project_omnisearch_test project_omnisearch_demo project_omnisearch_bench project_galton_test project_galton_demo project_galton_bench project_emeans_test project_emeans_demo project_emeans_bench project_manifold_test project_manifold_demo project_manifold_animate project_manifold_swiss project_manifold_pacmap project_manifold_san project_gen_test project_gen_demo project_gen_san project_gen_pipeline project_gen_deploy project_rcvc_sync project_rcvc_test project_rcvc_san project_rcvc_all project_bitnet_build project_bitnet_test project_bitnet_demo project_bitnet_bench project_bitnet_san project_bitnet_clean
 
 default: help
 
@@ -613,6 +614,27 @@ project_cam_stream_clean:
 	@$(MAKE) -C projects/rcre_cam_stream clean
 
 # ---------------------------------------------------------------------------
+# Project 17: RCRE BitNet 1.58-bit Inference & QAT Engine (rcre-bitnet)
+# ---------------------------------------------------------------------------
+project_bitnet_build: $(LIB)
+	@$(MAKE) -C projects/rcre_bitnet build
+
+project_bitnet_test: $(LIB)
+	@$(MAKE) -C projects/rcre_bitnet test
+
+project_bitnet_demo: $(LIB)
+	@$(MAKE) -C projects/rcre_bitnet demo
+
+project_bitnet_bench: $(LIB)
+	@$(MAKE) -C projects/rcre_bitnet bench
+
+project_bitnet_san: $(LIB)
+	@$(MAKE) -C projects/rcre_bitnet san
+
+project_bitnet_clean:
+	@$(MAKE) -C projects/rcre_bitnet clean
+
+# ---------------------------------------------------------------------------
 # RCVC: High-Performance Computer Vision Engine (Archived / Retired)
 # ---------------------------------------------------------------------------
 project_rcvc_sync: dist
@@ -649,6 +671,13 @@ bin/bench_kv_cache: benchmarks/bench_kv_cache.c $(LIB)
 
 bench_kv_cache: bin/bench_kv_cache
 	@bin/bench_kv_cache
+
+bin/bench_bitnet: benchmarks/bench_bitnet.c $(LIB)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< $(ZSTD_OBJ) $(LIB) $(CAM_LDFLAGS) $(ZSTD_LIBS) -lm -lpthread -o $@
+
+bench_bitnet: bin/bench_bitnet
+	@bin/bench_bitnet
 
 bin/bench_regression: benchmarks/bench_regression.c $(LIB)
 	@mkdir -p bin
@@ -1004,6 +1033,11 @@ help:
 	@echo "  make t2i-inference            Run local C23 FLUX.1-schnell Text-to-Image (supports PROMPT/WIDTH/HEIGHT/STEPS/SEED/OUT)"
 	@echo "  make t2i-serve                Start local FLUX.1-schnell HTTP daemon (127.0.0.1:8090) for playground.html Tier 4"
 	@echo "  make t2i-test                 Run FLUX.1-schnell C23 ops, RoPE, Flash-Attention & tokenizer ASan/UBSan tests"
+	@echo "  make project_bitnet_demo      Run BitNet b1.58 (rcre-bitnet) parity, GGUF & decode demo"
+	@echo "  make project_bitnet_test      Run BitNet b1.58 demo + native STE QAT training smoke test"
+	@echo "  make project_bitnet_bench     Run 30-layer BitNet-b1.58-2B-4T projection benchmark"
+	@echo "  make project_bitnet_san       Run BitNet b1.58 project under ASan + UBSan sanitizers"
+	@echo "  make bench_bitnet             Run core HAL I2_S / TL1 LUT SIMD projection benchmark"
 	@echo ""
 	@echo "Build & Documentation Targets:"
 	@echo "  make prep               Detect OS/Arch/Bitness and prepare build environment"

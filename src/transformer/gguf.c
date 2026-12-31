@@ -224,6 +224,13 @@ static size_t gguf_tensor_byte_size(RCRE_QuantType t, const uint64_t dims[4], ui
         case RCRE_QTYPE_F64:  return numel * 8;
         case RCRE_QTYPE_Q8_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ8_0);
         case RCRE_QTYPE_Q4_0: return ((numel + 31U) / 32U) * sizeof(RCRE_BlockQ4_0);
+        case RCRE_QTYPE_TQ1_0: return ((numel + 255U) / 256U) * 54U;
+        case RCRE_QTYPE_TQ2_0: return ((numel + 255U) / 256U) * 66U;
+        case RCRE_QTYPE_I2_S: {
+            size_t cols = (size_t)dims[0];
+            size_t rows = (n_dims >= 2U) ? (numel / cols) : 1U;
+            return rows * (((cols + 127U) / 128U) * 32U) + sizeof(float);
+        }
         default: return 0;
     }
 }

@@ -170,6 +170,7 @@ C_FILES = [
     SRC_DIR / "transformer" / "generate.c",
     SRC_DIR / "transformer" / "gguf.c",
     SRC_DIR / "transformer" / "llm.c",
+    SRC_DIR / "transformer" / "bitnet.c",
     SRC_DIR / "gen" / "ae.c",
     SRC_DIR / "gen" / "vae.c",
     SRC_DIR / "gen" / "diffusion.c",
